@@ -134,8 +134,9 @@ using Result = std::expected<PageEvent, std::string_view>;
     const std::size_t space = rest.find(' ');
     const std::string_view word = rest.substr(0, space);
     bool known = false;
-    for (const PageError kind : {PageError::Token, PageError::NotFound, PageError::NotPlayable,
-                                 PageError::Network, PageError::License, PageError::Other}) {
+    for (const PageError kind :
+         {PageError::Token, PageError::NotFound, PageError::NotPlayable, PageError::Network,
+          PageError::License, PageError::SignIn, PageError::TooManyRequests, PageError::Other}) {
         if (word == page_error_name(kind)) {
             event.error = kind;
             known = true;

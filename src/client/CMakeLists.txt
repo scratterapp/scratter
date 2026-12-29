@@ -16,6 +16,14 @@ set(SDL_AUDIO OFF CACHE BOOL "" FORCE)
 set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
 set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
 set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
+set(SDL_JOYSTICK OFF CACHE BOOL "" FORCE)
+set(SDL_HIDAPI OFF CACHE BOOL "" FORCE)
+set(SDL_POWER OFF CACHE BOOL "" FORCE)
+set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
+set(SDL_TRAY OFF CACHE BOOL "" FORCE) # the tray icon is the daemon's
+# SDL_GPU, the API for shaders, and the renderer built on it. SDL_Renderer itself draws with
+# Direct3D, OpenGL or Vulkan.
+set(SDL_GPU OFF CACHE BOOL "" FORCE)
 
 # ImGui has no CMakeLists.txt of its own, so this only downloads it.
 FetchContent_MakeAvailable(SDL3 imgui)
@@ -157,11 +165,13 @@ add_executable(am-ui
     views/cover_art.cpp
     views/cover_tile.cpp
     views/auth_chip.cpp
+    views/backdrop.cpp
     views/autoplay_button.cpp
     views/drawing.cpp
     views/equalizer_panel.cpp
     views/home_view.cpp
     views/library_view.cpp
+    views/library_sleeve.cpp
     views/mini_view.cpp
     views/now_playing.cpp
     views/queue_view.cpp
@@ -183,6 +193,7 @@ am_enable_warnings(am-ui)
 # The daemon it starts when none is running (#407): its file name, with .exe on
 # Windows. The two sit side by side, as AM_UI_NAME relies on too.
 target_compile_definitions(am-ui PRIVATE AM_DAEMON_FILE="$<TARGET_FILE_NAME:${AM_DAEMON_TARGET}>"
+                                         AM_CLIENT_FILE="$<TARGET_FILE_NAME:am-ui>"
                                          # For About:
                                          AM_CLIENT_VERSION="${PROJECT_VERSION}"
                                          AM_REPO_URL="https://github.com/scratterapp/scratter")

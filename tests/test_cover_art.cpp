@@ -1,7 +1,6 @@
-// am-ui's covers as textures (src/client/views/cover_art.hpp, #320): decoded
-// with SDL_image onto SDL's software renderer, so no window or GPU is needed,
-// and fetched from the local HTTP server in http_test_server.hpp.
+// Cover-art texture decoding (SDL software renderer) and local HTTP fetch tests (#320).
 
+#include "client/views/backdrop.hpp"
 #include "client/views/cover_art.hpp"
 #include "client/views/imgui_flags.hpp"
 
@@ -56,7 +55,6 @@ std::string read_cover(std::string_view name) {
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
-// The bytes, checked the way the fetcher checks them.
 CoverBytes checked(std::string_view text) {
     const auto bytes = std::as_bytes(std::span(text));
     const auto info = am::client::check_cover_bytes(bytes);
@@ -70,8 +68,6 @@ CoverBytes checked(std::string_view text) {
 // here needs video.
 [[maybe_unused]] const bool kSdlVideo = SDL_Init(SDL_INIT_VIDEO);
 
-// An ImGui context for one test, at a window size of `size`, drawing nothing
-// (the same as test_library_view.cpp's).
 class Headless {
   public:
     explicit Headless(ImVec2 size) {
@@ -87,7 +83,6 @@ class Headless {
     ~Headless() { ImGui::DestroyContext(); }
 };
 
-// SDL's software renderer, drawing into a surface in memory.
 struct SoftwareRenderer {
     struct SurfaceDeleter {
         void operator()(SDL_Surface* s) const noexcept { SDL_DestroySurface(s); }
@@ -107,7 +102,6 @@ bool local_or_apple(std::string_view url) {
 
 const CoverFetcherOptions kLocal{.max_in_flight = 4, .allowed = &local_or_apple};
 
-// Draws frames, asking for `urls` in each, until `done`, 10 s or `frames`.
 void frames_until(CoverArt& covers, SDL_Renderer& renderer, const std::vector<std::string>& urls,
                   const std::function<bool()>& done, int frames = 1'000'000) {
     const auto deadline = std::chrono::steady_clock::now() + 10s;
@@ -134,14 +128,14 @@ TEST_CASE("JPEGs and PNGs decode to square textures", "[cover]") {
         REQUIRE(texture);
         float width = 0;
         float height = 0;
-        REQUIRE(SDL_GetTextureSize(texture->get(), &width, &height));
+        REQUIRE(SDL_GetTextureSize(texture->texture.get(), &width, &height));
         const auto side = static_cast<float>(std::min(cover.info.width, cover.info.height));
         CHECK(width == side);
         CHECK(height == side);
         // A JPEG has no alpha, so SDL would leave blending off, and the soft
         // edge ImGui draws around a rounded corner would come out solid.
         SDL_BlendMode blend = SDL_BLENDMODE_NONE;
-        REQUIRE(SDL_GetTextureBlendMode(texture->get(), &blend));
+        REQUIRE(SDL_GetTextureBlendMode(texture->texture.get(), &blend));
         CHECK(blend == SDL_BLENDMODE_BLEND);
     }
 }
@@ -150,13 +144,11 @@ TEST_CASE("a cover that isn't square keeps its middle, and a big one is shrunk",
     struct Size {
         int width;
         int height;
-        int side; // of what's drawn
+        int side;
     };
-    // The second is the size of the picture in #460.
     for (const Size size : {Size{300, 200, 200}, Size{1904, 3374, kMaxTextureSide},
                             Size{641, 641, kMaxTextureSide}, Size{4096, 90, 90}}) {
         INFO(size.width << " x " << size.height);
-        // Red, with the square in the middle green.
         SurfacePtr picture{SDL_CreateSurface(size.width, size.height, SDL_PIXELFORMAT_RGB24)};
         REQUIRE(picture);
         const int middle = std::min(size.width, size.height);
@@ -209,7 +201,6 @@ TEST_CASE("a picture that isn't what its header says isn't shown", "[cover]") {
     SoftwareRenderer soft;
     REQUIRE(soft.renderer);
 
-    // A header that lies about the size the decoder finds.
     const std::string jpeg = read_cover("baseline_4x3.jpg");
     CoverBytes lying = checked(jpeg);
     lying.info.width = 8;
@@ -224,7 +215,6 @@ TEST_CASE("a broken PNG isn't shown", "[cover]") {
     SoftwareRenderer soft;
     REQUIRE(soft.renderer);
 
-    // A PNG header followed by nothing a decoder can use.
     std::string png = read_cover("rgb_3x4.png").substr(0, 33);
     png.append(64, '\0');
     CHECK(upload_cover(*soft.renderer, checked(png)).error() == CoverRefusal::Undecodable);
@@ -247,7 +237,6 @@ TEST_CASE("a cover asked for in a frame is fetched, decoded and then drawn", "[c
     CHECK(covers.texture(good) != ImTextureID{});
     CHECK(covers.texture_bytes() == std::size_t{4} * 3 * 3);
     CHECK(covers.failed(missing));
-    // Failed once, it isn't fetched again.
     const int requests = server.requests();
     frames_until(covers, *soft.renderer, {missing}, [] { return false; }, 20);
     CHECK(server.requests() == requests);
@@ -270,14 +259,13 @@ TEST_CASE("a cover that got no answer is fetched again (#499)", "[cover]") {
         CHECK(server.requests() == 2);
         frames_until(covers, *soft.renderer, {cover}, [] { return false; }, 20);
         CHECK(server.requests() == 2);
-        // It says when to draw again, or an idle window would never ask (#544).
+        // Keeps retry timer set so an idle window wakes up (#544).
         const auto retry = covers.next_retry();
         CHECK(retry.has_value());
         if (retry) {
             CHECK(*retry > std::chrono::steady_clock::now() + 50min);
             CHECK(*retry <= std::chrono::steady_clock::now() + 1h);
         }
-        // Off screen, there's nothing to wake for.
         frames_until(covers, *soft.renderer, {}, [] { return false; }, 1);
         CHECK_FALSE(covers.next_retry().has_value());
     }
@@ -306,8 +294,8 @@ TEST_CASE("a cover scrolled away before its fetch started isn't fetched", "[cove
     (void)covers.texture(server.url("/1"));
     (void)covers.texture(server.url("/2"));
     (void)covers.texture(server.url("/3"));
-    covers.update(*soft.renderer); // one fetch starts; the other two wait
-    covers.update(*soft.renderer); // a frame without them: they're dropped
+    covers.update(*soft.renderer);
+    covers.update(*soft.renderer);
     CHECK(covers.entries() == 1);
     REQUIRE(server.wait_for_requests(1, 5s));
     std::this_thread::sleep_for(600ms);
@@ -323,7 +311,6 @@ TEST_CASE("past the memory cap, the covers used longest ago go first", "[cover]"
     server.answer("/new.jpg", Answer{.body = read_cover("progressive_5x2.jpg")});
     const std::string old_url = server.url("/old.png");
     const std::string new_url = server.url("/new.jpg");
-    // Room for the 3x4 or the 5x2, not both. They're kept as 3x3 and 2x2.
     CoverArt covers{kLocal, {}, std::size_t{4} * 12};
 
     frames_until(covers, *soft.renderer, {old_url},
@@ -356,17 +343,13 @@ TEST_CASE("a cover is asked for only while its square is on screen", "[cover]") 
     ImGui::Begin("covers");
     ImDrawList& draw = *ImGui::GetWindowDrawList();
 
-    // Off screen: nothing asked for.
     am::client::draw_cover(draw, {1000.0f, 1000.0f}, 64.0f, 0, &covers, kTemplate);
     CHECK(covers.entries() == 0);
 
-    // No link, or no CoverArt: the stand-in, and nothing asked for.
     am::client::draw_cover(draw, {10.0f, 10.0f}, 64.0f, 0, &covers, "");
     am::client::draw_cover(draw, {10.0f, 10.0f}, 64.0f, 0, nullptr, kTemplate);
     CHECK(covers.entries() == 0);
 
-    // On screen it's asked for once however often it's drawn, and the
-    // stand-in is drawn until it's there.
     const int before = draw.VtxBuffer.Size;
     am::client::draw_cover(draw, {10.0f, 10.0f}, 64.0f, 0, &covers, kTemplate);
     am::client::draw_cover(draw, {80.0f, 10.0f}, 64.0f, 1, &covers, kTemplate);
@@ -375,4 +358,90 @@ TEST_CASE("a cover is asked for only while its square is on screen", "[cover]") 
 
     ImGui::End();
     ImGui::EndFrame();
+}
+
+TEST_CASE("a cover's colors come with its texture, and no sooner (#839)", "[cover]") {
+    SoftwareRenderer soft;
+    REQUIRE(soft.renderer);
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/a.jpg", Answer{.body = read_cover("baseline_4x3.jpg")});
+    CoverArt covers{kLocal, {}};
+    const std::string url = server.url("/a.jpg");
+    CHECK_FALSE(covers.colors(url).has_value()); // and that asks for it
+    frames_until(covers, *soft.renderer, {}, [&] { return covers.colors(url).has_value(); });
+    CHECK(covers.colors(url).has_value());
+    CHECK(server.requests() == 1);
+}
+
+TEST_CASE(
+    "the backdrop fades to the next cover's colors, and keeps the last ones until then (#839)",
+    "[cover]") {
+    const Headless imgui{{640.0f, 400.0f}};
+    SoftwareRenderer soft;
+    REQUIRE(soft.renderer);
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/a.jpg", Answer{.body = read_cover("baseline_4x3.jpg")});
+    server.answer("/b.png", Answer{.body = read_cover("rgb_3x4.png")});
+    server.answer("/missing.jpg", Answer{.status = 404, .body = ""});
+    CoverArt covers{kLocal, {}};
+    am::client::Backdrop backdrop{covers};
+    int drawn = 0; // quads, over each other
+    const auto frame = [&](const std::string& url, float seconds = 0.01f) {
+        ImGui::GetIO().DeltaTime = seconds;
+        ImGui::NewFrame();
+        backdrop.draw(*soft.renderer, url);
+        drawn = ImGui::GetBackgroundDrawList()->VtxBuffer.Size / 4;
+        covers.update(*soft.renderer);
+        ImGui::Render();
+    };
+    const auto frames = [&](const std::string& url, const auto& done) {
+        for (int i = 0; i < 1000 && !done(); ++i) {
+            frame(url, 0.001f);
+            std::this_thread::sleep_for(2ms);
+        }
+    };
+
+    // Plain dark at once: there's nothing to fade from.
+    frame("");
+    CHECK(drawn == 1);
+    CHECK_FALSE(backdrop.fading());
+    CHECK_FALSE(backdrop.colors().has_value());
+
+    const std::string first = server.url("/a.jpg");
+    frames(first, [&] { return backdrop.colors().has_value(); });
+    REQUIRE(backdrop.colors().has_value());
+    const auto colors = backdrop.colors();
+    CHECK(backdrop.fading());
+    frame(first, 0.3f);
+    CHECK(drawn == 2);
+    frame(first, 2.0f);
+    CHECK_FALSE(backdrop.fading());
+    CHECK(drawn == 1);
+
+    // Not dark in between.
+    const std::string second = server.url("/b.png");
+    frame(second);
+    CHECK(backdrop.colors() == colors);
+    CHECK_FALSE(backdrop.fading());
+    frames(second, [&] { return backdrop.colors() != colors; });
+    CHECK(backdrop.colors().has_value());
+    CHECK(backdrop.colors() != colors);
+    CHECK(backdrop.fading());
+    // The first again, before the fade is over.
+    frame(first, 0.3f);
+    CHECK(backdrop.colors() == colors);
+    frame(first, 0.3f);
+    CHECK(drawn == 3);
+    frame(first, 2.0f);
+    CHECK(drawn == 1);
+
+    // A cover that can't be had, and then no song.
+    const std::string missing = server.url("/missing.jpg");
+    frames(missing, [&] { return covers.failed(missing) && !backdrop.colors(); });
+    CHECK_FALSE(backdrop.colors().has_value());
+    frame("", 2.0f);
+    CHECK(drawn == 1);
+    CHECK_FALSE(backdrop.fading());
 }

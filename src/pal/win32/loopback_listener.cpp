@@ -1,13 +1,8 @@
-// Windows implementation of LoopbackListener and LoopbackConnection
-// (src/pal/interfaces/loopback_listener.hpp), on Winsock.
-//
-// Every socket is non-blocking, with an event Winsock sets when something
-// happens on it (WSAEventSelect). A call tries its operation, and when that
-// would block, waits for the socket's event or the listener's stop event,
-// whichever comes first, until the deadline. The event is reset before each
-// try, never after, so news that comes in between is still there to wait for.
+// Winsock LoopbackListener/LoopbackConnection using non-blocking sockets and
+// WSAEventSelect. Each event is reset before trying the op, never after, so
+// readiness arriving in between isn't lost. The listener's two sockets share one event.
 
-// winsock2.h has to come before windows.h, which would pull in the old winsock.h.
+// winsock2.h must precede windows.h to avoid pulling in winsock.h.
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
@@ -34,7 +29,6 @@ std::unexpected<std::error_code> fail(std::errc code) {
     return std::unexpected(std::make_error_code(code));
 }
 
-// Winsock, for as long as this lives. Windows counts the uses.
 class Winsock {
   public:
     Winsock() noexcept {
@@ -56,7 +50,6 @@ class Winsock {
     int error_ = 0;
 };
 
-// A manual-reset event.
 class Event {
   public:
     Event() noexcept : event_(::WSACreateEvent()) {}
@@ -78,9 +71,13 @@ class Event {
 
 class Socket {
   public:
+    Socket() noexcept = default;
     explicit Socket(SOCKET socket) noexcept : socket_(socket) {}
     Socket(Socket&& other) noexcept : socket_(std::exchange(other.socket_, INVALID_SOCKET)) {}
-    Socket& operator=(Socket&&) = delete;
+    Socket& operator=(Socket&& other) noexcept {
+        std::swap(socket_, other.socket_);
+        return *this;
+    }
     Socket(const Socket&) = delete;
     Socket& operator=(const Socket&) = delete;
     ~Socket() {
@@ -92,25 +89,73 @@ class Socket {
     [[nodiscard]] SOCKET get() const noexcept { return socket_; }
 
   private:
-    SOCKET socket_;
+    SOCKET socket_ = INVALID_SOCKET;
 };
 
-// The milliseconds until `deadline`, rounded up so a wait never ends just
-// before it.
+SOCKADDR_INET loopback(LoopbackFamily family, std::uint16_t port) {
+    SOCKADDR_INET address{};
+    if (family == LoopbackFamily::IPv6) {
+        address.Ipv6.sin6_family = AF_INET6;
+        address.Ipv6.sin6_port = htons(port);
+        address.Ipv6.sin6_addr = IN6ADDR_LOOPBACK_INIT;
+    } else {
+        address.Ipv4.sin_family = AF_INET;
+        address.Ipv4.sin_port = htons(port);
+        address.Ipv4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    }
+    return address;
+}
+
+bool is_loopback(const SOCKADDR_INET& peer) {
+    return peer.si_family == AF_INET6
+               ? IN6_IS_ADDR_LOOPBACK(&peer.Ipv6.sin6_addr) != FALSE
+               : peer.si_family == AF_INET && peer.Ipv4.sin_addr.s_addr == htonl(INADDR_LOOPBACK);
+}
+
+// Port 0 takes any free one. The error is Winsock's.
+std::expected<Socket, int> listen_on(LoopbackFamily family, std::uint16_t port, WSAEVENT ready) {
+    const SOCKADDR_INET address = loopback(family, port);
+    Socket socket(::WSASocketW(address.si_family, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
+                               WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT));
+    if (!socket.valid()) {
+        return std::unexpected(::WSAGetLastError());
+    }
+    // Block other processes using SO_REUSEADDR from hijacking the port.
+    const BOOL exclusive = TRUE;
+    const int length =
+        family == LoopbackFamily::IPv6 ? int{sizeof(sockaddr_in6)} : int{sizeof(sockaddr_in)};
+    constexpr int kBacklog = 8;
+    if (::setsockopt(socket.get(), SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                     reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) != 0 ||
+        ::bind(socket.get(), reinterpret_cast<const sockaddr*>(&address), length) != 0 ||
+        ::WSAEventSelect(socket.get(), ready, FD_ACCEPT) != 0 ||
+        ::listen(socket.get(), kBacklog) != 0) {
+        return std::unexpected(::WSAGetLastError());
+    }
+    return socket;
+}
+
+std::expected<std::uint16_t, int> port_of(const Socket& socket) {
+    sockaddr_in address{};
+    int length = sizeof(address);
+    if (::getsockname(socket.get(), reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+        return std::unexpected(::WSAGetLastError());
+    }
+    return ntohs(address.sin_port);
+}
+
+// Round up so waits never return before `deadline`.
 DWORD wait_ms(Deadline deadline) {
     const auto left =
         std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
-    // A longer wait only goes round again.
     constexpr long long kMost = std::numeric_limits<int>::max();
     return static_cast<DWORD>(std::clamp<long long>(left.count(), 0, kMost));
 }
 
-// Calls `attempt` until it doesn't fail with WSAEWOULDBLOCK, waiting for
-// `ready` in between. `attempt` gives a std::expected with a Winsock error.
 template <typename Attempt>
 auto wait_for(WSAEVENT stop, WSAEVENT ready, Deadline deadline, Attempt attempt)
     -> std::expected<typename decltype(attempt())::value_type, std::error_code> {
-    const std::array<WSAEVENT, 2> events{stop, ready}; // the first one set wins
+    const std::array<WSAEVENT, 2> events{stop, ready};
     while (true) {
         if (::WaitForSingleObject(stop, 0) == WAIT_OBJECT_0) {
             return fail(std::errc::operation_canceled);
@@ -136,22 +181,22 @@ auto wait_for(WSAEVENT stop, WSAEVENT ready, Deadline deadline, Attempt attempt)
 } // namespace
 
 struct LoopbackConnection::Impl {
-    Impl(Socket client, std::uint16_t port, WSAEVENT stop_event) noexcept
-        : socket(std::move(client)), peer_port(port), stop(stop_event) {}
+    Impl(Socket client, std::uint16_t port, LoopbackFamily family, WSAEVENT stop_event) noexcept
+        : socket(std::move(client)), peer_port(port), peer_family(family), stop(stop_event) {}
 
     Event ready;
     Socket socket;
     std::uint16_t peer_port;
+    LoopbackFamily peer_family;
     WSAEVENT stop; // the listener's, which outlives this
 };
 
 struct LoopbackListener::Impl {
-    Winsock winsock; // first in, last out
+    Winsock winsock; // must outlive sockets/events
     Event stop;
     Event ready;
-    // Not inherited by programs the daemon starts.
-    Socket socket{::WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
-                               WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT)};
+    Socket ipv4;
+    Socket ipv6; // not valid where the PC has no ::1
     std::uint16_t port = 0;
 };
 
@@ -162,6 +207,7 @@ LoopbackConnection::LoopbackConnection(LoopbackConnection&&) noexcept = default;
 LoopbackConnection& LoopbackConnection::operator=(LoopbackConnection&&) noexcept = default;
 
 std::uint16_t LoopbackConnection::peer_port() const noexcept { return impl_->peer_port; }
+LoopbackFamily LoopbackConnection::peer_family() const noexcept { return impl_->peer_family; }
 
 std::expected<std::size_t, std::error_code> LoopbackConnection::read(std::span<char> buffer,
                                                                      Deadline deadline) {
@@ -182,9 +228,7 @@ std::expected<std::size_t, std::error_code> LoopbackConnection::read(std::span<c
 
 std::expected<void, std::error_code> LoopbackConnection::write(std::string_view bytes,
                                                                Deadline deadline) {
-    // In pieces: Windows takes a single send() of any size into its own memory
-    // at once, and only holds up the next one, so the deadline would mean
-    // nothing.
+    // Chunk writes so a single large send() isn't buffered whole past the deadline.
     constexpr std::size_t kPiece = std::size_t{64} * 1024;
     while (!bytes.empty()) {
         const int size = static_cast<int>(std::min(bytes.size(), kPiece));
@@ -214,60 +258,63 @@ std::expected<LoopbackListener, std::error_code> LoopbackListener::open() {
     if (impl->winsock.error() != 0) {
         return os_error(impl->winsock.error());
     }
-    if (!impl->stop.valid() || !impl->ready.valid() || !impl->socket.valid()) {
+    if (!impl->stop.valid() || !impl->ready.valid()) {
         return last_error();
     }
-    const SOCKET socket = impl->socket.get();
-    // Without this, a program that sets SO_REUSEADDR could listen on the same
-    // port and take the browser's connections.
-    const BOOL exclusive = TRUE;
-    if (::setsockopt(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
-                     reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) != 0) {
-        return last_error();
+    constexpr int kTries = 20;
+    int error = 0;
+    for (int i = 0; i < kTries; ++i) {
+        auto ipv4 = listen_on(LoopbackFamily::IPv4, 0, impl->ready.get());
+        if (!ipv4) {
+            return os_error(ipv4.error());
+        }
+        const auto port = port_of(*ipv4);
+        if (!port) {
+            return os_error(port.error());
+        }
+        auto ipv6 = listen_on(LoopbackFamily::IPv6, *port, impl->ready.get());
+        if (ipv6) {
+            impl->ipv6 = *std::move(ipv6);
+        } else if (ipv6.error() == WSAEADDRINUSE || ipv6.error() == WSAEACCES) {
+            error = ipv6.error();
+            continue; // another program has this port on ::1
+        } else if (ipv6.error() != WSAEAFNOSUPPORT && ipv6.error() != WSAEADDRNOTAVAIL) {
+            return os_error(ipv6.error());
+        }
+        impl->ipv4 = *std::move(ipv4);
+        impl->port = *port;
+        return LoopbackListener(std::move(impl));
     }
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    int length = sizeof(address);
-    // A few tabs at most: the page, the browser's favicon request.
-    constexpr int kBacklog = 8;
-    if (::bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
-        ::getsockname(socket, reinterpret_cast<sockaddr*>(&address), &length) != 0 ||
-        // Makes it non-blocking too.
-        ::WSAEventSelect(socket, impl->ready.get(), FD_ACCEPT) != 0 ||
-        ::listen(socket, kBacklog) != 0) {
-        return last_error();
-    }
-    impl->port = ntohs(address.sin_port);
-    return LoopbackListener(std::move(impl));
+    return os_error(error);
 }
 
 std::uint16_t LoopbackListener::port() const noexcept { return impl_->port; }
+bool LoopbackListener::has_ipv6() const noexcept { return impl_->ipv6.valid(); }
 
 std::expected<LoopbackConnection, std::error_code> LoopbackListener::accept(Deadline deadline) {
-    sockaddr_in peer{};
-    auto client = wait_for(
-        impl_->stop.get(), impl_->ready.get(), deadline, [&]() -> std::expected<Socket, int> {
-            while (true) {
-                int length = sizeof(peer);
-                Socket socket(
-                    ::accept(impl_->socket.get(), reinterpret_cast<sockaddr*>(&peer), &length));
-                if (socket.valid()) {
-                    // Only from 127.0.0.1 (see accept() in the interface). Another
-                    // client may be waiting: accept() has set the event again if so,
-                    // and going round checks the deadline, however many of these
-                    // come.
-                    if (peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
-                        return std::unexpected(WSAEWOULDBLOCK);
-                    }
-                    return socket;
+    SOCKADDR_INET peer{};
+    const auto accept_on = [&](const Socket& server) -> std::expected<Socket, int> {
+        while (server.valid()) {
+            int length = sizeof(peer);
+            Socket socket(::accept(server.get(), reinterpret_cast<sockaddr*>(&peer), &length));
+            if (socket.valid()) {
+                if (!is_loopback(peer)) {
+                    break;
                 }
-                // It has gone again; there may be another behind it.
-                if (const int error = ::WSAGetLastError(); error != WSAECONNRESET) {
-                    return std::unexpected(error);
-                }
+                return socket;
             }
-        });
+            if (const int error = ::WSAGetLastError(); error != WSAECONNRESET) {
+                return std::unexpected(error);
+            }
+        }
+        return std::unexpected(WSAEWOULDBLOCK);
+    };
+    // Both are tried each time: the event they share was just reset.
+    auto client = wait_for(impl_->stop.get(), impl_->ready.get(), deadline, [&] {
+        auto socket = accept_on(impl_->ipv4);
+        return socket || socket.error() != WSAEWOULDBLOCK ? std::move(socket)
+                                                          : accept_on(impl_->ipv6);
+    });
     if (!client) {
         return std::unexpected(client.error());
     }
@@ -276,10 +323,11 @@ std::expected<LoopbackConnection, std::error_code> LoopbackListener::accept(Dead
         0) {
         return os_error(static_cast<int>(::GetLastError()));
     }
-    auto impl = std::make_unique<LoopbackConnection::Impl>(*std::move(client), ntohs(peer.sin_port),
-                                                           impl_->stop.get());
-    // An accepted socket starts out with the listener's event; this gives it
-    // its own.
+    auto impl = std::make_unique<LoopbackConnection::Impl>(
+        *std::move(client), ntohs(SS_PORT(&peer)),
+        peer.si_family == AF_INET6 ? LoopbackFamily::IPv6 : LoopbackFamily::IPv4,
+        impl_->stop.get());
+    // Give the accepted socket its own event (it inherits the listener's).
     if (!impl->ready.valid() || ::WSAEventSelect(impl->socket.get(), impl->ready.get(),
                                                  FD_READ | FD_WRITE | FD_CLOSE) != 0) {
         return last_error();

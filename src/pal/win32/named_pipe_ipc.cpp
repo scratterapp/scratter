@@ -1,45 +1,12 @@
-// Windows implementation of am::pal::IpcChannel and IpcListener
-// (src/pal/interfaces/ipc_channel.hpp).
+// Overlapped message-mode named pipe (\\.\pipe\<endpoint>.<SID>) implementing
+// IpcChannel and IpcListener on the IOCP reactor.
 //
-// Both are an overlapped, message-mode named pipe, \\.\pipe\<endpoint>.<SID>.
-// PIPE_TYPE_MESSAGE keeps each WriteFile as one message, the way SOCK_SEQPACKET
-// does on Linux.
-//
-// Each pipe handle is a PipeEnd, watched by the IOCP reactor from creation to
-// close. The reactor ties a callback to a handle once, when it is watched, so a
-// server-side PipeEnd keeps that one callback when it changes role: it starts
-// out listening (ConnectNamedPipe pending, owned by the listener) and becomes
-// the accepted channel when a client connects.
-//
-// I/O, per PipeEnd:
-//
-//   - Reading: one ReadFile is always pending into a kMaxFrameBytes buffer. Its
-//     completion fires the readable callback; receive() copies the message out
-//     and starts the next ReadFile.
-//   - Writing: send() copies the message and starts a WriteFile. One may be in
-//     flight; a send() while it is returns WouldBlock, and the writable
-//     callback runs when it finishes.
-//   - The handle has FILE_SKIP_COMPLETION_PORT_ON_SUCCESS set, so an operation
-//     that finishes at once is handled where it was started and queues no
-//     packet. Only ERROR_IO_PENDING ones are reported by the reactor.
-//
-// receive(), send() and accept() don't wait for the reactor to report a pending
-// operation that has finished: they check the OVERLAPPED (HasOverlappedIoCompleted)
-// and take the result straight away, as the Linux calls do with the kernel's
-// queue. That operation's packet still arrives later, so each operation keeps a
-// count of results taken early, and that many of its packets are dropped.
-// Packets for one OVERLAPPED arrive in the order the operations finished, which
-// is what makes counting enough.
-//
-// Some things happen without any packet (ConnectNamedPipe finding the client
-// already there, a ReadFile that finished at once while nobody is in receive()),
-// so a PipeEnd can post itself a "kick" through Reactor::post() to get its
-// callbacks run from the loop.
-//
-// Closing cancels whatever is in flight and waits for it to finish before
-// freeing the OVERLAPPEDs and buffers (a cancelled pipe operation finishes at
-// once). A message still pending in a WriteFile at that point is lost; one that
-// WriteFile finished is in the pipe and the other end still reads it.
+// Each PipeEnd keeps one reactor callback across its listening->connected
+// transition. Handles use FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, so synchronous
+// completions skip the port. receive()/send()/accept() also harvest completed
+// OVERLAPPEDs early and increment early_results so the delayed IOCP packet is
+// dropped (packets for one OVERLAPPED arrive in completion order). ~PipeEnd()
+// cancels and waits for pending I/O before freeing OVERLAPPEDs and buffers.
 
 #include "ipc_channel.hpp"
 #include "reactor.hpp"
@@ -69,16 +36,9 @@ namespace am::pal {
 
 namespace {
 
-// Pipe instances kept listening, so clients connecting close together don't
-// find the pipe busy before the listener has made the next one.
 constexpr std::size_t kBacklog = 4;
-
-// Each direction's buffer, a hint to the pipe driver. A WriteFile that doesn't
-// fit stays pending until the reader catches up.
 constexpr DWORD kPipeBufferBytes = 128 * 1024;
-
-// The whole name, \\.\pipe\ included, can be up to 256 characters.
-constexpr std::size_t kMaxPipeNameChars = 256;
+constexpr std::size_t kMaxPipeNameChars = 256; // includes \\.\pipe\ prefix
 
 constexpr std::wstring_view kPipePrefix = L"\\\\.\\pipe\\";
 
@@ -98,7 +58,6 @@ NativeHandle handle_of(HANDLE h) noexcept {
     return NativeHandle{reinterpret_cast<std::intptr_t>(h)};
 }
 
-// The other end has closed, or is closing, the pipe.
 bool is_hang_up(DWORD err) noexcept {
     return err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED || err == ERROR_NO_DATA;
 }
@@ -117,7 +76,6 @@ bool is_valid_endpoint(std::string_view endpoint) {
     return true;
 }
 
-// Closes a HANDLE on scope exit unless released.
 class HandleGuard {
   public:
     explicit HandleGuard(HANDLE h) noexcept : h_(h) {}
@@ -135,7 +93,6 @@ class HandleGuard {
     HANDLE h_;
 };
 
-// A TOKEN_USER and the SID it points into, read from a token.
 struct UserSid {
     alignas(TOKEN_USER) unsigned char buf[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
     [[nodiscard]] PSID sid() noexcept { return reinterpret_cast<TOKEN_USER*>(buf)->User.Sid; }
@@ -149,7 +106,6 @@ std::expected<void, std::error_code> read_token_user(HANDLE token, UserSid& out)
     return {};
 }
 
-// \\.\pipe\<endpoint>.<SID of the current user>
 std::expected<std::wstring, std::error_code> pipe_name(std::string_view endpoint) {
     if (!is_valid_endpoint(endpoint)) {
         return fail(std::errc::invalid_argument);
@@ -163,7 +119,7 @@ std::expected<std::wstring, std::error_code> pipe_name(std::string_view endpoint
         return last_error();
     }
     std::wstring name(kPipePrefix);
-    name.append(endpoint.begin(), endpoint.end()); // checked above: plain ASCII
+    name.append(endpoint.begin(), endpoint.end());
     name += L'.';
     name += sid_text;
     ::LocalFree(sid_text);
@@ -174,9 +130,7 @@ std::expected<std::wstring, std::error_code> pipe_name(std::string_view endpoint
     return name;
 }
 
-// Whether `pipe` is owned by `user`. Our listener makes the user the owner
-// even when it runs elevated, and nobody can make another user the owner of
-// what they create without SeRestorePrivilege, which only administrators have.
+// Setting another user as owner requires SeRestorePrivilege (admins only).
 bool pipe_owned_by(HANDLE pipe, PSID user) {
     PSID owner = nullptr;
     PSECURITY_DESCRIPTOR sd = nullptr;
@@ -189,9 +143,7 @@ bool pipe_owned_by(HANDLE pipe, PSID user) {
     return ours;
 }
 
-// Fails with permission_denied unless the process serving `pipe` runs as
-// `user`. When we may not look at that process's token, which is what happens
-// when the daemon is elevated and we aren't, the pipe's owner decides instead.
+// Fall back to pipe owner when we can't open the server token (e.g. elevated daemon).
 std::expected<void, std::error_code> verify_server_user(HANDLE pipe, PSID user) {
     ULONG pid = 0;
     if (::GetNamedPipeServerProcessId(pipe, &pid) == 0) {
@@ -214,11 +166,8 @@ std::expected<void, std::error_code> verify_server_user(HANDLE pipe, PSID user) 
     return {};
 }
 
-// A security descriptor that makes the current user the pipe's owner and gives
-// only that user access, the same shape as the telemetry page (win32_shm.cpp).
-// The explicit owner matters when the daemon runs elevated: objects would
-// otherwise belong to BUILTIN\Administrators. Holds pointers into itself, so it
-// stays where it was made.
+// Owner=current user (avoids BUILTIN\Administrators when elevated), protected DACL.
+// Self-referential pointers; non-movable.
 class PipeSecurity {
   public:
     PipeSecurity() = default;
@@ -237,7 +186,6 @@ class PipeSecurity {
             ::SetSecurityDescriptorDacl(&sd_, TRUE, dacl, FALSE) == 0) {
             return last_error();
         }
-        // No inheritable ACE from elsewhere can widen a protected DACL.
         ::SetSecurityDescriptorControl(&sd_, SE_DACL_PROTECTED, SE_DACL_PROTECTED);
         attributes_.nLength = sizeof(attributes_);
         attributes_.lpSecurityDescriptor = &sd_;
@@ -255,8 +203,7 @@ class PipeSecurity {
     SECURITY_ATTRIBUTES attributes_{};
 };
 
-// One server-side instance of the pipe. Only the first may pass `first`, so
-// that a pipe someone else already created under our name is refused.
+// Only the first instance sets FILE_FLAG_FIRST_PIPE_INSTANCE to reject hijacked names.
 std::expected<HANDLE, std::error_code> create_pipe_instance(const std::wstring& name, bool first) {
     PipeSecurity security;
     if (auto ready = security.init(); !ready) {
@@ -271,8 +218,6 @@ std::expected<HANDLE, std::error_code> create_pipe_instance(const std::wstring& 
                            kPipeBufferBytes, kPipeBufferBytes, 0, security.attributes());
     if (pipe == INVALID_HANDLE_VALUE) {
         const DWORD err = ::GetLastError();
-        // FILE_FLAG_FIRST_PIPE_INSTANCE fails this way when the name is taken,
-        // by another daemon or by anyone else.
         if (first && err == ERROR_ACCESS_DENIED) {
             return fail(std::errc::address_in_use);
         }
@@ -283,12 +228,11 @@ std::expected<HANDLE, std::error_code> create_pipe_instance(const std::wstring& 
 
 class PipeServer;
 
-// One pipe handle and everything in flight on it. See the top of the file.
 class PipeEnd {
   public:
     using Callback = IpcChannel::Callback;
 
-    // Takes ownership of `pipe`, also when it fails.
+    // Takes ownership of `pipe`, even on failure.
     static std::expected<std::unique_ptr<PipeEnd>, std::error_code> open(Reactor& reactor,
                                                                          HANDLE pipe);
 
@@ -297,9 +241,6 @@ class PipeEnd {
     PipeEnd& operator=(const PipeEnd&) = delete;
     ~PipeEnd();
 
-    // --- Channel ---------------------------------------------------------
-
-    // Starts the first ReadFile. Called once the pipe is connected.
     void start_channel() {
         server_ = nullptr;
         listening_ = false;
@@ -311,7 +252,6 @@ class PipeEnd {
 
     void set_readable_callback(Callback callback) {
         on_readable_ = std::make_shared<Callback>(std::move(callback));
-        // A message may have arrived before there was anyone to tell.
         if (ready_ != Ready::Nothing || read_finished_early()) {
             post_kick();
         }
@@ -321,29 +261,21 @@ class PipeEnd {
         on_writable_ = std::make_shared<Callback>(std::move(callback));
     }
 
-    // --- Listening (server side) -------------------------------------------
-
-    // Waits for a client with ConnectNamedPipe. `server` hears about it.
     std::expected<void, std::error_code> listen(PipeServer& server) {
         server_ = &server;
         listening_ = true;
         return start_connect();
     }
 
-    // Whether a client has connected. A client that connected and left again
-    // is forgotten and the end listens again; that only fails if listening
-    // again does.
     std::expected<bool, std::error_code> poll_connected();
 
   private:
-    // One kind of overlapped operation.
     struct Op {
         OVERLAPPED ov{};
-        bool pending = false;  // started, and its result not taken yet
-        int early_results = 0; // results taken before their packet arrived
+        bool pending = false;
+        int early_results = 0;
     };
 
-    // What receive() hands out next.
     enum class Ready : std::uint8_t { Nothing, Message, Oversized, Closed, Failed };
 
     struct Result {
@@ -370,14 +302,11 @@ class PipeEnd {
 
     void take_early_write();
     void write_finished(DWORD error) noexcept {
-        // The message may or may not have arrived; either way nothing more can
-        // be sent. The only error that isn't a hang-up is our own cancel.
         if (error != 0) {
             write_closed_ = true;
         }
     }
 
-    // Takes the result of `op`, which has finished, outside of its packet.
     Result take_early(Op& op) {
         op.pending = false;
         ++op.early_results;
@@ -400,7 +329,7 @@ class PipeEnd {
     }
 
     static void call(const std::shared_ptr<Callback>& stored) {
-        const std::shared_ptr<Callback> callback = stored; // our own reference
+        const std::shared_ptr<Callback> callback = stored;
         if (callback && *callback) {
             (*callback)();
         }
@@ -413,11 +342,10 @@ class PipeEnd {
     Op connect_;
     Op read_;
     Op write_;
-    // Only its address is used, to tell a kick from a real completion.
+    // Sentinel address distinguishing posted kicks from real completions.
     OVERLAPPED kick_{};
     bool kick_posted_ = false;
 
-    // Server side, until a client connects.
     PipeServer* server_ = nullptr;
     bool listening_ = false;
     bool connect_done_ = false;
@@ -428,18 +356,15 @@ class PipeEnd {
     Ready ready_ = Ready::Nothing;
     DWORD ready_bytes_ = 0;
     DWORD failure_ = ERROR_SUCCESS;
-    bool discarding_ = false; // reading the rest of a message too big for read_buf_
+    bool discarding_ = false;
     bool write_closed_ = false;
     bool want_writable_ = false;
 
-    // Behind a shared_ptr so on_event() can keep the callback it is running
-    // alive, even if that callback destroys the channel and this PipeEnd.
+    // shared_ptr keeps callback alive if it destroys this PipeEnd.
     std::shared_ptr<Callback> on_readable_;
     std::shared_ptr<Callback> on_writable_;
 };
 
-// The listener's state: kBacklog instances waiting for clients, and the
-// connected ones waiting for accept().
 class PipeServer {
   public:
     using Callback = IpcListener::Callback;
@@ -462,8 +387,6 @@ class PipeServer {
         return {};
     }
 
-    // Moves the ends that have a client to ready_ and makes new ones to keep
-    // kBacklog listening. Returns the last error, if any.
     std::error_code collect() {
         std::error_code error;
         for (std::size_t i = 0; i < listening_.size();) {
@@ -492,7 +415,6 @@ class PipeServer {
     std::expected<std::unique_ptr<PipeEnd>, std::error_code> accept() {
         const std::error_code error = collect();
         if (ready_.empty()) {
-            // Report an error only when it has left nothing listening.
             if (error && listening_.empty()) {
                 return std::unexpected(error);
             }
@@ -503,12 +425,11 @@ class PipeServer {
         return end;
     }
 
-    // A listening end has news. May destroy any end, including the caller,
-    // and the user's callback may destroy this server: touch nothing after.
+    // Callback may destroy this server; touch nothing after.
     void on_instance_event() {
         [[maybe_unused]] const std::error_code error = collect();
         if (!ready_.empty()) {
-            const std::shared_ptr<Callback> callback = on_accept_; // our own reference
+            const std::shared_ptr<Callback> callback = on_accept_;
             if (callback && *callback) {
                 (*callback)();
             }
@@ -530,10 +451,9 @@ class PipeServer {
 std::expected<std::unique_ptr<PipeEnd>, std::error_code> PipeEnd::open(Reactor& reactor,
                                                                        HANDLE pipe) {
     auto end = std::make_unique<PipeEnd>(reactor, pipe);
-    PipeEnd* self = end.get(); // stays put: the PipeEnd never moves, only the unique_ptr does
+    PipeEnd* self = end.get();
 
-    // Manual-reset events, so the destructor can wait for a cancelled
-    // operation to finish. Completions still go to the port as well.
+    // Manual-reset events let ~PipeEnd() wait for CancelIoEx.
     for (Op* op : {&self->connect_, &self->read_, &self->write_}) {
         op->ov.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (op->ov.hEvent == nullptr) {
@@ -554,8 +474,6 @@ std::expected<std::unique_ptr<PipeEnd>, std::error_code> PipeEnd::open(Reactor& 
 
 PipeEnd::~PipeEnd() {
     if (watching_) {
-        // Packets still on their way carry a key nobody owns now and are
-        // dropped without touching our OVERLAPPEDs.
         [[maybe_unused]] auto ignored = reactor_->unwatch(handle_of(pipe_));
     }
     if (connect_.pending || read_.pending || write_.pending) {
@@ -574,8 +492,7 @@ PipeEnd::~PipeEnd() {
     }
 }
 
-// Runs at most one user callback, as its last step, because the callback may
-// destroy this PipeEnd.
+// Runs at most one callback last, since it may destroy this PipeEnd.
 void PipeEnd::on_event(const IoEvent& event) {
     if (event.overlapped == &kick_) {
         kick_posted_ = false;
@@ -600,7 +517,7 @@ void PipeEnd::on_event(const IoEvent& event) {
         return;
     }
     if (op->early_results > 0) {
-        --op->early_results; // its result was taken already
+        --op->early_results;
         return;
     }
     op->pending = false;
@@ -644,14 +561,12 @@ std::expected<void, std::error_code> PipeEnd::start_connect() {
             return {};
         }
         if (err == ERROR_PIPE_CONNECTED) {
-            // The client got here between CreateNamedPipe and now. Nothing is
-            // queued for that, so post the news to ourselves.
+            // No IOCP packet is queued when a client is already waiting.
             connect_done_ = true;
             post_kick();
             return {};
         }
         if (err == ERROR_NO_DATA) {
-            // A client connected and closed again before we got to it.
             ::DisconnectNamedPipe(pipe_);
             continue;
         }
@@ -671,7 +586,6 @@ std::expected<bool, std::error_code> PipeEnd::poll_connected() {
         if (connect_error_ == ERROR_SUCCESS || connect_error_ == ERROR_PIPE_CONNECTED) {
             return true;
         }
-        // The client left before the connection was taken. Listen again.
         ::DisconnectNamedPipe(pipe_);
         if (auto restarted = start_connect(); !restarted) {
             return std::unexpected(restarted.error());
@@ -679,8 +593,6 @@ std::expected<bool, std::error_code> PipeEnd::poll_connected() {
     }
 }
 
-// Starts a ReadFile into read_buf_. Returns its result if it finished at once,
-// or nothing if it is pending and a packet will report it.
 std::optional<PipeEnd::Result> PipeEnd::issue_read() {
     if (::ReadFile(pipe_, read_buf_.data(), static_cast<DWORD>(read_buf_.size()), nullptr,
                    &read_.ov) != 0) {
@@ -694,11 +606,8 @@ std::optional<PipeEnd::Result> PipeEnd::issue_read() {
         return std::nullopt;
     }
     if (err == ERROR_MORE_DATA) {
-        // Part of a message too big for the buffer. This is a warning status,
-        // not a success, so FILE_SKIP_COMPLETION_PORT_ON_SUCCESS doesn't apply
-        // and a packet is queued for it as well: drop that one. (In testing
-        // the pipe answered such reads with ERROR_IO_PENDING instead, even
-        // with the message already waiting, so the tests don't reach this.)
+        // ERROR_MORE_DATA is a warning, so FILE_SKIP_COMPLETION_PORT_ON_SUCCESS
+        // does not suppress its IOCP packet; drop that packet.
         ++read_.early_results;
         DWORD bytes = 0;
         ::GetOverlappedResult(pipe_, &read_.ov, &bytes, FALSE);
@@ -708,13 +617,11 @@ std::optional<PipeEnd::Result> PipeEnd::issue_read() {
 }
 
 void PipeEnd::read_finished(DWORD error, DWORD bytes) {
-    // A message longer than kMaxFrameBytes: read and throw away the rest, then
-    // report it as one oversized message.
     while (error == ERROR_MORE_DATA) {
         discarding_ = true;
         const auto next = issue_read();
         if (!next) {
-            return; // pending; its packet carries on from here
+            return;
         }
         error = next->error;
         bytes = next->bytes;
@@ -760,16 +667,14 @@ std::expected<IoStatus, std::error_code> PipeEnd::send(std::span<const std::byte
         return IoStatus::WouldBlock;
     }
 
-    // The buffer must outlive a WriteFile that goes pending.
     std::memcpy(write_buf_.data(), message.data(), message.size());
     want_writable_ = false;
     if (::WriteFile(pipe_, write_buf_.data(), static_cast<DWORD>(message.size()), nullptr,
                     &write_.ov) != 0) {
-        return IoStatus::Done; // a message-mode pipe takes the whole message
+        return IoStatus::Done;
     }
     const DWORD err = ::GetLastError();
     if (err == ERROR_IO_PENDING) {
-        // The pipe's buffer is full, but the message is the OS's now.
         write_.pending = true;
         return IoStatus::Done;
     }
@@ -786,8 +691,6 @@ std::expected<ReceiveResult, std::error_code> PipeEnd::receive(std::span<std::by
     case Ready::Nothing:
         return ReceiveResult{IoStatus::WouldBlock, 0};
     case Ready::Closed:
-        // Reads come out in order, so everything sent before the hang-up has
-        // been received by now.
         return ReceiveResult{IoStatus::PeerClosed, 0};
     case Ready::Failed:
         return std::unexpected(os_error(failure_));
@@ -812,8 +715,6 @@ std::expected<ReceiveResult, std::error_code> PipeEnd::receive(std::span<std::by
 
 } // namespace
 
-// --- IpcChannel ------------------------------------------------------------
-
 struct IpcChannel::Impl {
     std::unique_ptr<PipeEnd> end;
 };
@@ -830,14 +731,12 @@ std::expected<IpcChannel, std::error_code> IpcChannel::connect(Reactor& reactor,
         return std::unexpected(name.error());
     }
 
-    // SECURITY_IDENTIFICATION: the daemon may learn who we are, but can't act
-    // as us.
+    // SECURITY_IDENTIFICATION prevents the daemon from impersonating the client.
     HandleGuard pipe{::CreateFileW(
         name->c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
         FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr)};
     if (pipe.get() == INVALID_HANDLE_VALUE) {
-        // Not waiting (WaitNamedPipe) when every instance is taken: connect()
-        // never blocks, the caller retries.
+        // Non-blocking: return busy instead of WaitNamedPipe().
         switch (const DWORD err = ::GetLastError()) {
         case ERROR_FILE_NOT_FOUND:
             return fail(std::errc::no_such_file_or_directory);
@@ -888,8 +787,6 @@ void IpcChannel::set_readable_callback(Callback callback) {
 void IpcChannel::set_writable_callback(Callback callback) {
     impl_->end->set_writable_callback(std::move(callback));
 }
-
-// --- IpcListener -----------------------------------------------------------
 
 struct IpcListener::Impl {
     std::unique_ptr<PipeServer> server;

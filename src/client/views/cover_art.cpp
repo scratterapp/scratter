@@ -27,15 +27,9 @@ std::expected<SurfacePtr, CoverRefusal> decode_cover(const CoverBytes& cover) {
     if (!stream) {
         return std::unexpected(CoverRefusal::Undecodable);
     }
-    // The decoder for the format the header named, not IMG_Load_IO(), which
-    // would try every format SDL_image was built with. On Linux that's libjpeg
-    // or libpng and nothing else. On Windows both are WIC, which sniffs the
-    // bytes and takes any format the system has a codec for (BMP, GIF, TIFF,
-    // ICO...), so there check_cover_bytes()'s signature check is what keeps
-    // those out.
-    //
-    // Call this on the window's thread: WIC needs COM, SDL_image never sets it
-    // up, and SDL_Init(SDL_INIT_VIDEO) does so only on the thread that ran it.
+    // Avoid IMG_Load_IO() sniffing extra formats. On Windows, WIC still sniffs bytes, so
+    // check_cover_bytes() filters formats. Call on the window thread: SDL_Init(SDL_INIT_VIDEO)
+    // only initializes COM there.
     SurfacePtr surface{cover.info.format == ImageFormat::Png ? IMG_LoadPNG_IO(stream.get())
                                                              : IMG_LoadJPG_IO(stream.get())};
     if (!surface || surface->w != static_cast<int>(cover.info.width) ||
@@ -51,8 +45,7 @@ SurfacePtr fit_cover(SurfacePtr picture) {
         return picture;
     }
     SDL_Rect from{.x = (picture->w - side) / 2, .y = (picture->h - side) / 2, .w = side, .h = side};
-    // Halved until one more step does it: SDL's scaling looks at 2 x 2 pixels, so
-    // going further at once would skip some and look grainy.
+    // Halve iteratively so SDL's 2x2 linear filter doesn't skip pixels.
     while (true) {
         const int to = std::max(from.w / 2, std::min(from.w, kMaxTextureSide));
         SurfacePtr smaller{SDL_CreateSurface(to, to, SDL_PIXELFORMAT_RGBA32)};
@@ -70,8 +63,27 @@ SurfacePtr fit_cover(SurfacePtr picture) {
     }
 }
 
-std::expected<TexturePtr, CoverRefusal> upload_cover(SDL_Renderer& renderer,
-                                                     const CoverBytes& cover) {
+namespace {
+
+// Null on SDL failure. Takes a picture fit_cover() made square.
+std::optional<CoverColors> colors_of(SDL_Surface& square) {
+    constexpr auto kSide = static_cast<int>(kColorSample);
+    const SurfacePtr small{SDL_CreateSurface(kSide, kSide, SDL_PIXELFORMAT_RGBA32)};
+    // Black under a cover's see-through parts, not their hidden colors. RGBA32 rows have no
+    // padding, so the pixels are one block.
+    if (!small || small->pitch != kSide * 4 ||
+        !SDL_FillSurfaceRect(small.get(), nullptr, SDL_MapSurfaceRGBA(small.get(), 0, 0, 0, 255)) ||
+        !SDL_BlitSurfaceScaled(&square, nullptr, small.get(), nullptr, SDL_SCALEMODE_LINEAR)) {
+        return std::nullopt;
+    }
+    return cover_colors(CoverSample{static_cast<const std::uint8_t*>(small->pixels),
+                                    kColorSample * kColorSample * 4});
+}
+
+} // namespace
+
+std::expected<UploadedCover, CoverRefusal> upload_cover(SDL_Renderer& renderer,
+                                                        const CoverBytes& cover) {
     auto decoded = decode_cover(cover);
     if (!decoded) {
         return std::unexpected(decoded.error());
@@ -81,13 +93,15 @@ std::expected<TexturePtr, CoverRefusal> upload_cover(SDL_Renderer& renderer,
         return std::unexpected(CoverRefusal::Undecodable);
     }
     TexturePtr texture{SDL_CreateTextureFromSurface(&renderer, surface.get())};
-    // SDL turns blending on only for pictures with alpha, and covers have
-    // none. Without it, the soft edge ImGui draws around a rounded corner
-    // comes out solid and the corner looks jagged.
+    // Force BLEND even for opaque covers so ImGui's rounded-corner AA isn't jagged.
     if (!texture || !SDL_SetTextureBlendMode(texture.get(), SDL_BLENDMODE_BLEND)) {
         return std::unexpected(CoverRefusal::Undecodable);
     }
-    return texture;
+    const std::optional<CoverColors> colors = colors_of(*surface);
+    if (!colors) {
+        return std::unexpected(CoverRefusal::Undecodable);
+    }
+    return UploadedCover{.texture = std::move(texture), .colors = *colors};
 }
 
 CoverArt::CoverArt(CoverFetcherOptions options, std::function<void()> wake,
@@ -111,6 +125,13 @@ ImTextureID CoverArt::texture(std::string_view url) {
     }
     // SDL_Renderer's ImGui backend takes the SDL_Texture* as the id.
     return static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(entry.texture.get()));
+}
+
+std::optional<CoverColors> CoverArt::colors(std::string_view url) {
+    if (texture(url) == ImTextureID{}) {
+        return std::nullopt;
+    }
+    return entries_.find(url)->second.colors;
 }
 
 bool CoverArt::failed(std::string_view url) const {
@@ -159,7 +180,7 @@ void CoverArt::take_fetched() {
 void CoverArt::no_answer(Entry& entry) const {
     ++entry.no_answers;
     if (entry.no_answers == 1) {
-        entry.stage = Stage::Wanted; // start_fetches() asks again right away
+        entry.stage = Stage::Wanted;
         return;
     }
     entry.stage = Stage::Failed;
@@ -180,21 +201,21 @@ void CoverArt::decode(SDL_Renderer& renderer) {
             break;
         }
         ++decoded;
-        auto texture = upload_cover(renderer, entry.fetched);
+        auto uploaded = upload_cover(renderer, entry.fetched);
         pixels += std::uint64_t{entry.fetched.info.width} * entry.fetched.info.height;
         entry.fetched = {};
-        if (!texture) {
+        if (!uploaded) {
             entry.stage = Stage::Failed;
             continue;
         }
-        entry.texture = std::move(*texture);
+        entry.texture = std::move(uploaded->texture);
+        entry.colors = uploaded->colors;
         entry.bytes = std::size_t{4} * static_cast<std::size_t>(entry.texture->w) *
                       static_cast<std::size_t>(entry.texture->h);
         texture_bytes_ += entry.bytes;
         entry.stage = Stage::Ready;
     }
-    // A new texture shows from the next frame; covers still waiting to be
-    // decoded want one too.
+    // Wake to display new textures or finish remaining decodes next frame.
     if ((decoded != 0 || more) && wake_) {
         wake_();
     }
@@ -207,14 +228,14 @@ void CoverArt::start_fetches() {
             ++it;
             continue;
         }
-        // Asked for in a frame before this one and not since: scrolled away.
+        // Scrolled off-screen.
         if (entry.last_used != frame_) {
             it = entries_.erase(it);
             continue;
         }
         if (!fetcher_.has_room()) {
             ++it;
-            continue; // asked for again next frame, when a fetch has finished
+            continue;
         }
         entry.stage = fetcher_.fetch(it->first) ? Stage::Fetching : Stage::Failed;
         ++it;
@@ -233,7 +254,7 @@ void CoverArt::evict() {
             }
         }
         if (oldest == entries_.end()) {
-            return; // everything left is drawn this frame or on its way
+            return;
         }
         texture_bytes_ -= oldest->second.bytes;
         entries_.erase(oldest);
@@ -241,19 +262,20 @@ void CoverArt::evict() {
 }
 
 void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which, CoverArt* covers,
-                std::string_view url_template, std::uint32_t original_width) {
+                std::string_view url_template, std::uint32_t original_width,
+                std::optional<float> rounding) {
     const ImVec2 far{corner.x + side, corner.y + side};
     if (covers != nullptr && !url_template.empty() && ImGui::IsRectVisible(corner, far)) {
         const float pixels = side * ImGui::GetIO().DisplayFramebufferScale.x;
         if (const auto url = artwork_url(url_template, cover_pixels(pixels), original_width)) {
             if (const ImTextureID texture = covers->texture(*url); texture != ImTextureID{}) {
                 draw.AddImageRounded(texture, corner, far, {0, 0}, {1, 1}, IM_COL32_WHITE,
-                                     cover_rounding(side));
+                                     rounding.value_or(cover_rounding(side)));
                 return;
             }
         }
     }
-    draw_cover(draw, corner, side, which);
+    draw_cover(draw, corner, side, which, rounding);
 }
 
 } // namespace am::client

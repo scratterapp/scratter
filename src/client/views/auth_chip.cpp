@@ -56,7 +56,7 @@ void confirm_sign_out(const DaemonState& state, DaemonLink& link, bool new_conne
               ImGuiWindowFlags_NoMove, ImGuiWindowFlags_NoSavedSettings);
     // A step darker than the popup's usual kRaised, so the Cancel chip
     // (kRaised) shows on it.
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, kSurface);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, opaque(kSurface));
     ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, ImVec4{}); // the shade above instead
     const bool open = ImGui::BeginPopupModal(kConfirmSignOut, nullptr, kQuestionFlags);
     ImGui::PopStyleColor(2);

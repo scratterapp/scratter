@@ -1,9 +1,4 @@
-// How the ALSA sink (src/pal/linux/alsa_sink.cpp) gets sound going again after an underrun, a
-// suspend or an unplugged card.
-//
-// This program defines the alsa-lib calls the playback thread makes, so the linker uses these and
-// not alsa-lib's. They play a sound card that breaks when a test says so. Opening and setting up
-// the device still goes through alsa-lib, on its "null" device.
+// ALSA sink recovery tests using linked fake alsa-lib playback calls over the "null" device.
 
 #include "audio_sink.hpp"
 #include "pal/linux/alsa_sink_internal.hpp"
@@ -36,11 +31,9 @@ constexpr unsigned kChannels = 2;
 constexpr snd_pcm_sframes_t kRoom = 480;
 constexpr long kTickNs = 2'000'000;
 
-// Where the playback thread finds out that the card stopped.
 enum class FoundBy : std::uint8_t { Nothing, Poll, Avail, Write };
 
 struct FakeCard {
-    // Its poll descriptor: readable each time there is room for more sound.
     int timer_fd = -1;
 
     std::atomic<snd_pcm_state_t> state{SND_PCM_STATE_SETUP};
@@ -64,7 +57,6 @@ struct FakeCard {
         }
     }
 
-    // What alsa-lib's calls answer in the card's state.
     [[nodiscard]] int error() const {
         switch (state.load()) {
         case SND_PCM_STATE_PREPARED:
@@ -111,7 +103,6 @@ template <typename Condition> [[nodiscard]] bool wait_until(Condition condition)
     return true;
 }
 
-// A sink playing on a fresh fake card.
 class PlayingSink {
   public:
     PlayingSink() {
@@ -165,8 +156,6 @@ class PlayingSink {
 };
 
 } // namespace
-
-// --- The alsa-lib calls the playback thread makes ---
 
 snd_pcm_type_t snd_pcm_type(snd_pcm_t* /*pcm*/) {
     return SND_PCM_TYPE_HW; // the sink paces a "null" device itself, without polling it
@@ -244,8 +233,6 @@ int snd_pcm_drop(snd_pcm_t* /*pcm*/) {
     return 0;
 }
 
-// --- Tests ---
-
 TEST_CASE("playback goes on after an underrun, with no sound lost or repeated", "[audio][alsa]") {
     const FoundBy where = GENERATE(FoundBy::Poll, FoundBy::Avail, FoundBy::Write);
     CAPTURE(static_cast<int>(where));
@@ -266,7 +253,7 @@ TEST_CASE("playback goes on once a suspended card resumes", "[audio][alsa]") {
     CAPTURE(static_cast<int>(where));
     const PlayingSink sink;
 
-    card->resume_result = -EAGAIN; // still waking up
+    card->resume_result = -EAGAIN;
     PlayingSink::break_card(where, SND_PCM_STATE_SUSPENDED);
     REQUIRE(wait_until([] { return card->resumes >= 3; }));
     CHECK(card->state == SND_PCM_STATE_SUSPENDED);
@@ -340,7 +327,6 @@ TEST_CASE("a card that can't be recovered stops the sound until start works agai
     PlayingSink::break_card(where, into);
     REQUIRE(wait_until([&] { return card->state == into; }));
 
-    // Every start() tries the card again, and says it's gone.
     const auto refused = sink->start();
     REQUIRE_FALSE(refused);
     CHECK(refused.error() == std::errc::no_such_device);

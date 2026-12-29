@@ -164,6 +164,11 @@ float contrast(ImVec4 a, ImVec4 b) {
     const float lb = luminance(b);
     return (std::max(la, lb) + 0.05f) / (std::min(la, lb) + 0.05f);
 }
+// What `top`, maybe see-through, looks like on `under`.
+ImVec4 over(ImVec4 top, ImVec4 under) {
+    const auto mix = [&](float a, float b) { return b + (a - b) * top.w; };
+    return {mix(top.x, under.x), mix(top.y, under.y), mix(top.z, under.z), 1.0f};
+}
 
 } // namespace
 
@@ -172,16 +177,20 @@ TEST_CASE("text can be read in every theme (#470)", "[theme]") {
     for (const am::client::Theme& theme : am::client::kThemes) {
         CAPTURE(theme.key);
         const am::client::Palette& p = theme.colors;
-        // WCAG AA (docs/release-checklist.md).
-        for (const ImVec4 behind : {p.background, p.surface, p.raised}) {
+        // WCAG AA (docs/release-checklist.md). Over a cover's colors: test_cover_colors.cpp.
+        const ImVec4 surface = over(p.surface, p.background);
+        for (const ImVec4 behind : {p.background, surface, over(p.raised, p.background),
+                                    over(p.hover, p.background), p.popup}) {
             CAPTURE(behind.x);
             CHECK(contrast(p.text, behind) >= 4.5f);
-            CHECK(contrast(p.text_dim, behind) >= 4.5f);
+            CHECK(contrast(over(p.text_dim, behind), behind) >= 4.5f);
             CHECK(contrast(p.accent, behind) >= 3.0f);
         }
         CHECK(contrast(p.alert, p.background) >= 4.5f);
-        CHECK(contrast(p.alert, p.surface) >= 4.5f);
+        CHECK(contrast(p.alert, surface) >= 4.5f);
         CHECK(contrast(p.deep, p.text) >= 4.5f);
+        CHECK(p.background.w == 1.0f);
+        CHECK(p.popup.w == 1.0f);
     }
 }
 
@@ -207,6 +216,32 @@ TEST_CASE("a theme put on changes the colors the views and ImGui draw with (#470
     CHECK(ImGui::GetStyle().WindowPadding.x == padding);
     am::client::use_theme(am::client::kThemes[0].id);
     CHECK(am::client::palette::kText.x == am::client::kThemes[0].colors.text.x);
+}
+
+TEST_CASE("Sleeve is the usual theme, lets the backdrop through and has no serif (#839)",
+          "[theme]") {
+    using am::client::Layout;
+    const HeadlessImGui imgui;
+    CHECK(am::client::kThemes[0].id == am::client::ThemeId::Sleeve);
+    am::client::apply_style(1.0f);
+    CHECK(am::client::layout() == Layout::SideBar); // until a theme is put on
+    CHECK(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].w == 1.0f);
+
+    am::client::use_theme(am::client::ThemeId::Sleeve);
+    CHECK(am::client::layout() == Layout::Sleeve);
+    CHECK(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].w == 0.0f);
+    CHECK(ImGui::GetStyle().Colors[ImGuiCol_PopupBg].w == 1.0f);
+    CHECK(am::client::opaque(am::client::palette::kSurface).w == 1.0f);
+
+    const am::client::Fonts loaded = am::client::load_fonts();
+    const am::client::Fonts sleeve = am::client::fonts_for(loaded, Layout::Sleeve);
+    CHECK(sleeve.display == loaded.body_bold);
+    CHECK(sleeve.display_italic == loaded.body);
+    CHECK(am::client::fonts_for(loaded, Layout::SideBar).display == loaded.display);
+
+    am::client::use_theme(am::client::ThemeId::Green);
+    CHECK(am::client::layout() == Layout::SideBar);
+    CHECK(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].w == 1.0f);
 }
 
 TEST_CASE("the style put on again doesn't scale what was scaled (#683)", "[theme]") {

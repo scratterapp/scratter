@@ -160,9 +160,8 @@ check_cover_bytes(std::span<const std::byte> bytes) noexcept {
     return *info;
 }
 
-// Also allows people's own playlist pictures on blobstore.apple.com (#460). Only for the window:
-// such a link works for anyone who has it, so it isn't in the common list the daemon shares with
-// other programs.
+// Also allows blobstore.apple.com playlist covers (#460) only in the client,
+// since those URLs carry implicit access.
 [[nodiscard]] constexpr bool may_fetch_cover(std::string_view url) noexcept {
     if (common::is_cover_art_url(url)) {
         return true;
@@ -189,8 +188,7 @@ inline constexpr std::array<std::uint32_t, 4> kCoverSizes{96, 192, 320, 640};
     return kCoverSizes.back();
 }
 
-// `pixels` is cut down to the original's `width` (0 if unknown), as Apple asks. nullopt unless
-// may_fetch_cover() allows the result.
+// Clamps pixels to original width (0 = unknown); nullopt if disallowed by may_fetch_cover().
 [[nodiscard]] constexpr std::optional<std::string>
 artwork_url(std::string_view url_template, std::uint32_t pixels, std::uint32_t width = 0) {
     if (width != 0 && width < pixels) {

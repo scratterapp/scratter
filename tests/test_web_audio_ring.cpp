@@ -1,8 +1,4 @@
-// Tests for the ring the Windows web view's audio comes over
-// (src/pal/win32/web_audio_ring.hpp, #200 step 4). The header has no Windows
-// types, so these run on every platform. The writer here does what the page's
-// script (web_audio_bridge.hpp) does; tests/web_audio_bridge.test.js checks
-// the script itself against the same layout.
+// Tests for the WebView2 audio ring (web_audio_ring.hpp); JS side is in web_audio_bridge.test.js.
 
 #include "pal/win32/web_audio_ring.hpp"
 
@@ -27,7 +23,6 @@ using web_audio::RingReader;
 
 namespace {
 
-// The shared memory: aligned like a mapped view, and zeroed.
 class Memory {
   public:
     Memory() : bytes_(new std::byte[web_audio::kRingBytes + 64]()) {}
@@ -52,17 +47,14 @@ class Memory {
     std::unique_ptr<std::byte[]> bytes_;
 };
 
-// The page's side, as web_audio_bridge.hpp writes it, counting its pokes.
 struct Writer {
     const Memory& memory;
     std::uint32_t generation = 0;
     int pokes = 0;
 
-    // Writes `frames` frames, left = base + i, right = -(base + i), scaled
-    // into -1..1 so the reader passes them through untouched.
     bool write(std::uint32_t frames, std::uint32_t base) {
         if (memory.word(web_audio::kGenerationWord) != generation) {
-            return false; // not ours any more: the writer stops
+            return false;
         }
         const std::uint32_t capacity = memory.word(web_audio::kCapacityWord);
         const std::uint32_t head = memory.word(web_audio::kWriteWord);
@@ -93,9 +85,7 @@ struct Writer {
     static float sample(std::uint32_t n) { return static_cast<float>(n % 1000) / 1000.0f; }
 };
 
-// What drain() handed over. drain() is AM_NONBLOCKING, so under linux-rtsan
-// `deliver` mustn't allocate either: the room is made up front, more than
-// any case here takes (the two-thread one reserves its own).
+// Pre-reserved because drain() is AM_NONBLOCKING (checked under linux-rtsan).
 struct Got {
     Got() {
         left.reserve(kRoom);
@@ -118,8 +108,6 @@ struct Got {
         };
     }
 
-    // Whether frames [from, from + count) of the writer's sequence are what
-    // came, in order, from `offset` on.
     [[nodiscard]] bool matches(std::size_t offset, std::uint32_t from, std::uint32_t count) const {
         if (left.size() < offset + count) {
             return false;
@@ -151,16 +139,12 @@ TEST_CASE("the web audio ring lays out its header for the page") {
     CHECK(memory.word(web_audio::kReadWord) == 0);
     CHECK(memory.word(web_audio::kPokeWord) == 0);
     CHECK(memory.word(web_audio::kDroppedWord) == 0);
-    // "AMRG" in memory order, so the page can spot a ring that isn't one.
     CHECK(std::memcmp(memory.span().data(), "AMRG", 4) == 0);
-    // The indexes each have a cache line of their own.
     CHECK(web_audio::kWriteWord * 4 % 64 == 0);
     CHECK(web_audio::kReadWord * 4 % 64 == 0);
     CHECK(web_audio::kPokeWord * 4 % 64 == 0);
 }
 
-// What the page relies on: it checks the magic first, and the rest of the
-// header is in place once it's there.
 TEST_CASE("a page that sees the web audio ring's magic sees the whole header") {
     const Memory memory;
     std::vector<std::uint32_t> seen;
@@ -216,21 +200,19 @@ TEST_CASE("the web audio ring hands over what was written, in order") {
         CHECK(got.two_channels);
         CHECK(got.chunks_fit);
         CHECK(memory.word(web_audio::kReadWord) == 556);
-        // Nothing twice.
         CHECK(reader->drain(got.deliver()) == 0);
         CHECK(got.left.size() == 556);
     }
 
     SECTION("across the end of the ring") {
         std::uint32_t at = 0;
-        // Fill and drain to just short of the end.
         while (at + 512 <= web_audio::kCapacityFrames - 100) {
             CHECK(writer.write(512, at));
             at += 512;
         }
         CHECK(reader->drain(got.deliver()) == at);
         const std::size_t before = got.left.size();
-        CHECK(writer.write(512, at)); // wraps
+        CHECK(writer.write(512, at));
         CHECK(reader->drain(got.deliver()) == 512);
         CHECK(got.matches(before, at, 512));
         CHECK(got.chunks_fit);
@@ -238,13 +220,11 @@ TEST_CASE("the web audio ring hands over what was written, in order") {
 
     SECTION("across the wrap of the 32-bit indexes") {
         const std::uint32_t near = std::numeric_limits<std::uint32_t>::max() - 50;
-        // As if the page had been writing for a long time: both indexes there.
         auto fresh = RingReader::create(memory.span(), 2, 48000);
         REQUIRE(fresh);
         memory.set_word(web_audio::kWriteWord, near);
         memory.set_word(web_audio::kReadWord, near);
-        // The reader keeps its own read index, so drain once to catch up:
-        // that's a reset, as a writer that jumps ahead is.
+        // Reader keeps its own read index, so draining once catches up via reset.
         CHECK(fresh->drain(got.deliver()) == 0);
         CHECK(fresh->resets() == 1);
         Writer late{memory, 2};
@@ -268,12 +248,10 @@ TEST_CASE("the web audio ring drops what doesn't fit, and counts it") {
         CHECK(writer.write(128, at));
         at += 128;
     }
-    // Full: the next block is dropped whole, and counted.
     CHECK(!writer.write(128, at));
     CHECK(memory.word(web_audio::kDroppedWord) == 128);
     CHECK(memory.word(web_audio::kWriteWord) == web_audio::kCapacityFrames);
 
-    // A full ring is still read in full, and then there's room again.
     CHECK(reader->drain(got.deliver()) == web_audio::kCapacityFrames);
     CHECK(got.matches(0, 0, web_audio::kCapacityFrames));
     CHECK(writer.write(128, at + 128));
@@ -295,9 +273,8 @@ TEST_CASE("the web audio ring reads the page's dropped count, and a new ring sta
     CHECK(reader->dropped() == 384);
     Got got;
     CHECK(reader->drain(got.deliver()) == web_audio::kCapacityFrames);
-    CHECK(reader->dropped() == 384); // draining leaves the count alone
+    CHECK(reader->dropped() == 384);
 
-    // The next page's ring, retired or not, counts from 0.
     reader->retire();
     auto next = RingReader::create(memory.span(), 2, 48000);
     REQUIRE(next);
@@ -312,31 +289,23 @@ TEST_CASE(
     const Clock::time_point start{};
     web_audio::DropReport report;
 
-    // Nothing dropped: nothing to say.
     CHECK(!report.update(0, start));
     CHECK(report.total() == 0);
 
-    // The first drops are reported at once.
     CHECK(report.update(128, start + 10ms) == 128u);
-    // More within the second wait; the same count says nothing.
     CHECK(!report.update(256, start + 500ms));
     CHECK(report.total() == 256);
-    // Grown since the last report, and a second on: reported, even with no
-    // new drops since.
     CHECK(report.update(256, start + 2s) == 256u);
     CHECK(!report.update(384, start + 2500ms));
     CHECK(report.update(384, start + 3500ms) == 384u);
     CHECK(!report.update(384, start + 5s));
 
-    // A new ring's count starts at 0 again; the total carries on.
     report.new_ring();
     CHECK(!report.update(0, start + 6s));
     CHECK(report.total() == 384);
     CHECK(report.update(100, start + 6s) == 484u);
 
-    // A count near 2^32 adds up in 64 bits. Going back down from it (a
-    // wrap, or the page rewriting its word) is a restart: nothing is added,
-    // and counting goes on from the new value.
+    // Decreases near 2^32 are treated as restarts, not 64-bit wraps.
     report.new_ring();
     constexpr std::uint32_t kMax = std::numeric_limits<std::uint32_t>::max();
     CHECK(report.update(kMax, start + 8s) == std::uint64_t{484} + kMax);
@@ -385,11 +354,8 @@ TEST_CASE("the page's drops on a real ring reach the report, and its next ring c
     const web_audio::DropReport::Clock::time_point start{};
     CHECK(report.update(reader->dropped(), start) == 128u);
 
-    // What the web view does when a page goes: the last count is flushed,
-    // within the second or not, then the ring is retired and the next one
-    // starts from 0.
     CHECK(!writer.write(64, 0));
-    CHECK(!report.update(reader->dropped(), start)); // too soon to say again
+    CHECK(!report.update(reader->dropped(), start));
     CHECK(report.flush(reader->dropped(), start) == 192u);
     reader->retire();
     report.new_ring();
@@ -409,17 +375,16 @@ TEST_CASE("the web audio ring pokes once until it's drained") {
 
     CHECK(writer.write(128, 0));
     CHECK(writer.pokes == 1);
-    CHECK(writer.write(128, 128)); // a poke is on its way already
+    CHECK(writer.write(128, 128));
     CHECK(writer.pokes == 1);
     CHECK(memory.word(web_audio::kPokeWord) == 1);
 
-    // drain() clears the poke, so the next block pokes again.
     CHECK(reader->drain(got.deliver()) == 256);
     CHECK(memory.word(web_audio::kPokeWord) == 0);
     CHECK(writer.write(128, 256));
     CHECK(writer.pokes == 2);
 
-    // Over half full, every block pokes, in case a poke went missing.
+    // Over half full, every block pokes in case an earlier poke was missed.
     std::uint32_t at = 384;
     auto fill = [&] {
         return memory.word(web_audio::kWriteWord) - memory.word(web_audio::kReadWord);
@@ -443,8 +408,6 @@ TEST_CASE("the web audio ring starts over when the writer breaks the rules") {
     Got got;
 
     CHECK(writer.write(128, 0));
-    // A write index more than a ring ahead: nothing is read, the ring starts
-    // over from there, and the page's next block comes through.
     memory.set_word(web_audio::kWriteWord, web_audio::kCapacityFrames + 129);
     CHECK(reader->drain(got.deliver()) == 0);
     CHECK(got.calls == 0);
@@ -496,9 +459,6 @@ TEST_CASE("a new web audio ring leaves the old page's writer out") {
     Writer old_page{memory, 1};
     CHECK(old_page.write(128, 0));
 
-    // The next page's ring, on the same memory (the web view makes new memory
-    // for each page, but a ring has to stand on its own either way): empty,
-    // with the new number, and the old writer stops writing into it.
     auto second = RingReader::create(memory.span(), 2, 48000);
     REQUIRE(second);
     CHECK(memory.word(web_audio::kGenerationWord) == 2);
@@ -513,8 +473,6 @@ TEST_CASE("a new web audio ring leaves the old page's writer out") {
 }
 
 TEST_CASE("a retired web audio ring stops the page's writer") {
-    // What the web view does when a page goes: the page keeps its own
-    // mapping, so the header is what tells its writer to stop.
     const Memory memory;
     auto reader = RingReader::create(memory.span(), 5, 48000);
     REQUIRE(reader);
@@ -548,8 +506,6 @@ TEST_CASE("a poke names its ring's generation, and nothing else is a poke") {
 }
 
 TEST_CASE("the web audio ring carries a stream from one thread to another intact") {
-    // The page and the web view's thread, as two threads: every frame
-    // arrives once, in order, whatever the timing.
     const Memory memory;
     auto reader = RingReader::create(memory.span(), 1, 48000);
     REQUIRE(reader);
@@ -590,28 +546,23 @@ TEST_CASE(
     // Windows' ~15.6 ms timer tick.
     STATIC_REQUIRE(DrainSchedule::kEveryMs >= 10);
     STATIC_REQUIRE(DrainSchedule::kEveryMs <= 20);
-    // Stops only after a second or more of nothing (~1.5 s on Windows' timer
-    // tick), so a page busy for a
-    // quarter of a second (#316) never stops it.
+    // Stops after >= 1 s of silence so 250 ms main-thread stalls (#316) don't stop it.
     STATIC_REQUIRE(DrainSchedule::kIdleTicks * DrainSchedule::kEveryMs >= 1000);
 
     DrainSchedule schedule;
     schedule.poked();
-    // The page's main thread is busy, so no pokes; the worklet writes on.
     for (int tick = 0; tick < 1000; ++tick) {
         REQUIRE(schedule.keep_running(tick % 2 == 0 ? 480 : 0));
     }
-    REQUIRE(schedule.keep_running(480)); // the last of it
-    // Nothing comes: it runs on for kIdleTicks drains, then stops.
+    REQUIRE(schedule.keep_running(480));
     for (std::uint32_t tick = 1; tick < DrainSchedule::kIdleTicks; ++tick) {
         CHECK(schedule.keep_running(0));
     }
     CHECK_FALSE(schedule.keep_running(0));
-    // A poke starts it again, with the count from 0.
     schedule.poked();
     for (std::uint32_t tick = 1; tick < DrainSchedule::kIdleTicks; ++tick) {
         CHECK(schedule.keep_running(0));
     }
-    CHECK(schedule.keep_running(1)); // audio again
+    CHECK(schedule.keep_running(1));
     CHECK(schedule.keep_running(0));
 }

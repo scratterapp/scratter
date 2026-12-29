@@ -1,88 +1,19 @@
-// Windows implementation of src/pal/interfaces/web_view.hpp: WebView2, the
-// Edge runtime that ships with Windows (#200, spec 3.1.1).
+// WebView2 implementation of web_view.hpp (#200, spec 3.1.1).
 //
-// WebView2 is bound to one thread: a COM single-threaded apartment with a
-// message loop, which every WebView2 call and event goes through. So the web
-// view has a thread of its own, the view thread, and it owns everything
-// WebView2: the environment, the controller and its ICoreWebView2, the
-// popup's, and the windows they sit in.
+// WebView2 is bound to a COM STA thread with a message loop (the view thread),
+// which owns every WebView2 object and window; the reactor thread only queues
+// Tasks and posts kRunTasks. All Options callbacks (including page/allows) run
+// on the view thread.
 //
-//   reactor thread  create(), navigate(), run_script(), close_popup() and the
-//                   destructor. The calls queue a Task and post the hidden
-//                   window kRunTasks; they never touch WebView2.
-//   view thread     runs the queued tasks, and every WebView2 event, so every
-//                   callback in Options (page() and allows() too: WebView2
-//                   asks both on this thread).
+// The page window is a hidden top-level window with IsVisible=TRUE and unmuted:
+// hiding the controller or using HWND_MESSAGE stops playback (#200), and muting
+// switches Chromium to a stalling timer-driven fake sink (#316). Audio is
+// tapped into an outputless AudioWorklet so only a sub-audible constant reaches
+// the page output; the popup is muted. Both run InPrivate (#293).
 //
-// The page's window is a top-level window that's never shown, with the
-// controller left visible (IsVisible TRUE). A controller hidden from the
-// start never starts playing, and an HWND_MESSAGE parent doesn't either
-// (#200's probe). Nothing it plays may be heard: the bridge takes every
-// media element into a worklet with no outputs, so the page window's own
-// output is only a constant far below anything audible, and its audio only
-// ever comes out through on_audio(). The page window isn't muted
-// (ICoreWebView2_8::put_IsMuted): Chromium plays a muted page into a fake,
-// timer-driven output that runs slow and stalls (#316). The popup is muted.
-//
-// Audio (step 4 of #200, spec 3.1.2, "route 2"): every page of the window
-// gets the audio bridge script (web_audio_bridge.hpp) before its own scripts
-// run. Once a page has loaded, this thread makes it a ring of its own
-// (web_audio_ring.hpp) in a shared buffer, numbered with the next generation,
-// and posts it to the page. The bridge taps what the page plays through Web
-// Audio, at Options::sample_rate_hz, and its worklet writes it into the ring
-// from the renderer's audio thread (or the page's main thread, if WebView2
-// won't hand the buffer over); the page pokes us with postMessage(<generation>),
-// a number, which is never a page line. A poke for this ring drains it into
-// on_audio(), here on the view thread; any other is ignored. While audio is
-// coming, a timer (kDrainTimer, web_audio::DrainSchedule) drains it every
-// 10 ms too, so the audio doesn't wait for a poke that a busy page main thread
-// holds up (#316). A page that goes (a new one, its renderer
-// or the browser ending, shutting down) takes its ring with it: retired, so
-// the page's writer stops, and closed here, so whatever is left of the page
-// can't reach the next one. The drain doesn't allocate or
-// lock; WebView2's own event handling around it does, as CEF's audio thread
-// does around OnAudioStreamPacket.
-//
-// Our pages are served from memory: a WebResourceRequested filter for every
-// address asks allows() first, then page() for anything under page_origin.
-// A refused fetch gets a 403 made here, so nothing goes out. A page page()
-// has no answer for is left alone, and the browser is told that page_origin's
-// host doesn't exist (--host-resolver-rules), so it fails at once with no
-// response (status 0) and never asks DNS. Navigations of the window and its
-// frames are checked again in NavigationStarting and FrameNavigationStarting,
-// before anything is requested. Downloads are cancelled.
-//
-// Loads: ContentLoading is when a new page (or the browser's error page) has
-// replaced the old one, so it gives the next number. NavigationCompleted for
-// the same navigation id is the load's end; one for a navigation that never
-// got that far, or that another replaced first, is dropped. The page's lines
-// come from ICoreWebView2's WebMessageReceived, which only the window's main
-// frame raises: frames have their own event on ICoreWebView2Frame, which isn't
-// listened to, and so has the popup.
-//
-// Scripts: navigate() stops scripts for the page on show before it starts
-// the navigation, since WebView2 runs a script issued during a navigation in
-// the new page. A navigation the page starts itself (location.href = ...)
-// only stops them once its NavigationStarting reaches this thread, so a
-// script issued just before that can still run in the next page. Our player
-// page never navigates by itself, so that gap is left open for now.
-//
-// Profile: both windows run InPrivate (ICoreWebView2ControllerOptions), so
-// the page's cookies, local storage, IndexedDB and HTTP cache stay in memory
-// and go when the browser does (#293). The Apple ID sign-in never reaches the
-// disk; the Music-User-Token lives in Credential Manager, and the browser host
-// hands it to the page at each load. The user data folder still holds what
-// WebView2 keeps for itself (its settings, crash reports, components). The
-// popup has to share the page's profile (put_NewWindow), so it's InPrivate
-// too. The folder older builds kept, with a normal profile, is deleted at
-// create() (webview2_profile.hpp).
-//
-// Shutting down: the destructor posts kQuit. The view thread closes the popup
-// and the controller, then keeps pumping messages until the browser's
-// processes have exited (BrowserProcessExited), or kBrowserExitWaitMs, so no
-// msedgewebview2.exe outlives the web view and the next one can open the same
-// profile at once. Every COM object is released on the view thread before it
-// leaves the apartment.
+// On shutdown, the view thread closes the controllers and pumps until
+// BrowserProcessExited (or kBrowserExitWaitMs) before releasing COM objects on
+// the apartment thread.
 
 #include "web_view.hpp"
 
@@ -129,34 +60,20 @@ namespace {
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
 
-// Messages the reactor thread posts to the hidden window.
-constexpr UINT kRunTasks = WM_APP + 1; // tasks are waiting
-constexpr UINT kQuit = WM_APP + 2;     // shut down and end the thread
+constexpr UINT kRunTasks = WM_APP + 1;
+constexpr UINT kQuit = WM_APP + 2;
 
-// How long the view thread waits for the browser to exit when shutting down
-// before it gives up and leaves anyway.
 constexpr UINT_PTR kBrowserExitTimer = 1;
-
-// While the page's audio is coming, the ring is drained on this timer too,
-// not only when the page pokes, so a poke that's lost or late doesn't hold
-// up the audio (web_audio_ring.hpp). When it runs and stops is
-// web_audio::DrainSchedule's.
 constexpr UINT_PTR kDrainTimer = 2;
 constexpr UINT kDrainEveryMs = web_audio::DrainSchedule::kEveryMs;
 constexpr UINT kBrowserExitWaitMs = 10000;
 
-// How long create() waits for the browser to start. It is a limit for a
-// browser that never answers, not an expected wait: a start takes about half
-// a second here, and under ten times more load than cores still under ten
-// seconds. The first start on a fresh CI runner has taken over 30 s (#365),
-// and a caller that gives up early fails for nothing.
+// Upper bound for a hung browser; cold starts on CI have exceeded 30 s (#365).
 constexpr auto kStartTimeout = std::chrono::seconds(120);
 
-// The page's window is never shown, but the page lays itself out to it.
 constexpr int kPageWidth = 1280;
 constexpr int kPageHeight = 720;
 
-// The sign-in popup's size, for Apple's sign-in page.
 constexpr int kPopupWidth = 520;
 constexpr int kPopupHeight = 720;
 
@@ -164,8 +81,7 @@ std::error_code os_error(DWORD code) noexcept {
     return {static_cast<int>(code), std::system_category()};
 }
 
-// A failed HRESULT as an error_code, as in the rest of src/pal/win32/: a
-// Win32 error carries its own code, anything else keeps the whole HRESULT.
+// Unwrap Win32 HRESULTs to plain OS codes; keep other HRESULTs verbatim.
 std::error_code hr_error(HRESULT hr) noexcept {
     if (HRESULT_FACILITY(hr) == FACILITY_WIN32) {
         return os_error(static_cast<DWORD>(HRESULT_CODE(hr)));
@@ -173,7 +89,6 @@ std::error_code hr_error(HRESULT hr) noexcept {
     return {static_cast<int>(hr), std::system_category()};
 }
 
-// UTF-8 to UTF-16, and back. Bad input becomes U+FFFD rather than failing.
 std::wstring widen(std::string_view text) {
     if (text.empty() || text.size() > 0x7fff'ffff) {
         return {};
@@ -204,14 +119,11 @@ std::string narrow(std::wstring_view text) {
     return result;
 }
 
-// A string WebView2 allocated with CoTaskMemAlloc.
 struct CoTaskFree {
     void operator()(wchar_t* text) const noexcept { ::CoTaskMemFree(text); }
 };
 using CoTaskString = std::unique_ptr<wchar_t, CoTaskFree>;
 
-// Calls `get` for a CoTaskMemAlloc'd string and returns it as UTF-8, or an
-// empty string if it fails.
 template <typename Get> std::string take_string(Get&& get) {
     wchar_t* raw = nullptr;
     if (FAILED(get(&raw)) || raw == nullptr) {
@@ -222,7 +134,6 @@ template <typename Get> std::string take_string(Get&& get) {
     return narrow(owned.get());
 }
 
-// The host part of an origin like "https://player.invalid/", or empty.
 std::string_view host_of(std::string_view origin) {
     const std::size_t scheme = origin.find("://");
     if (scheme == std::string_view::npos) {
@@ -233,8 +144,6 @@ std::string_view host_of(std::string_view origin) {
     return rest.substr(0, end);
 }
 
-// Whether `url` is under `origin`: "https://player.invalid" takes
-// "https://player.invalid/a.html" but not "https://player.invalid.example/".
 bool under_origin(std::string_view origin, std::string_view url) {
     if (!url.starts_with(origin)) {
         return false;
@@ -246,14 +155,8 @@ bool under_origin(std::string_view origin, std::string_view url) {
     return next == '/' || next == '?' || next == '#';
 }
 
-// The command line WebView2 adds to the browser's: autoplay without a
-// gesture, the host's switches, and one that makes page_origin's host fail
-// to resolve, so a page page() doesn't have fails at once instead of going to
-// DNS.
 std::wstring browser_arguments(const WebView::Options& options) {
-    // The audio bridge's AudioContext has no user gesture to start it, so
-    // without this it stays suspended and taps nothing (CEF's host passes the
-    // same switch, spec 3.1.1).
+    // AudioContext has no user gesture, so it would stay suspended otherwise.
     std::string line = "--autoplay-policy=no-user-gesture-required";
     for (const std::string& argument : options.browser_arguments) {
         line += ' ';
@@ -264,6 +167,7 @@ std::wstring browser_arguments(const WebView::Options& options) {
         if (!line.empty()) {
             line += ' ';
         }
+        // Fail missing page_origin URLs immediately instead of hitting DNS.
         line += "--host-resolver-rules=\"MAP ";
         line += host;
         line += " ~NOTFOUND\"";
@@ -271,9 +175,7 @@ std::wstring browser_arguments(const WebView::Options& options) {
     return widen(line);
 }
 
-// %LOCALAPPDATA%\<app>, which holds the user data folder when Options leaves
-// it empty (webview2_profile.hpp). Not CEF's profile (browser_profile_dir()):
-// two browsers can't share one.
+// Separate from CEF's profile dir because two browsers can't share one.
 std::expected<std::filesystem::path, std::error_code> app_data_dir() {
     PWSTR raw = nullptr;
     const HRESULT hr =
@@ -285,8 +187,6 @@ std::expected<std::filesystem::path, std::error_code> app_data_dir() {
     return std::filesystem::path(owned.get()) / widen(common::kAppName);
 }
 
-// Deletes the user data folder older builds kept in `app_dir`, with a warning
-// on stderr for whatever it leaves behind.
 void remove_old_profile(const std::filesystem::path& app_dir) {
     const std::filesystem::path old_dir = app_dir / webview2_profile::kOldFolder;
     const auto result = webview2_profile::remove_old(old_dir);
@@ -303,7 +203,6 @@ void remove_old_profile(const std::filesystem::path& app_dir) {
     }
 }
 
-// A stream over a copy of `bytes`, for a response.
 ComPtr<IStream> memory_stream(std::string_view bytes) {
     ComPtr<IStream> stream;
     if (FAILED(::CreateStreamOnHGlobal(nullptr, TRUE, &stream))) {
@@ -325,9 +224,7 @@ ComPtr<IStream> memory_stream(std::string_view bytes) {
     return stream;
 }
 
-// A queued call from the reactor thread. A script can hold a token, so the
-// text is wiped when the task goes, whether it ran or was dropped (a moved-
-// from task wipes whatever its short-string buffer kept, too).
+// Scripts may carry a token, so wipe on destruction/move-from SSO buffers.
 struct Task {
     enum class Kind : std::uint8_t { Navigate, RunScript, ClosePopup };
 
@@ -363,27 +260,21 @@ std::string_view reason_text(COREWEBVIEW2_PROCESS_FAILED_REASON reason) {
     }
 }
 
-// What the reactor thread and the view thread share: the options, the task
-// queue, and how the start went. WebView::Impl is this; it's its own type
-// because Impl is private to WebView, and the view thread's code needs it.
+// State shared between reactor and view threads (base of WebView::Impl).
 struct Shared {
     explicit Shared(WebView::Options view_options) : options(std::move(view_options)) {}
-    // Stops the view thread, if there is one, and waits for it.
     ~Shared();
     Shared(const Shared&) = delete;
     Shared& operator=(const Shared&) = delete;
     Shared(Shared&&) = delete;
     Shared& operator=(Shared&&) = delete;
 
-    // Reactor thread.
     void post(Task task);
 
-    // View thread.
     void thread_main();
     void started(std::error_code error);
     std::vector<Task> take_tasks();
 
-    // Read on the view thread only, once the thread has started.
     WebView::Options options;
     std::wstring profile_dir;
     std::wstring arguments;
@@ -392,7 +283,7 @@ struct Shared {
 
     std::mutex lock;
     std::condition_variable start_changed;
-    HWND window = nullptr; // the hidden window, once the view thread made it
+    HWND window = nullptr;
     bool thread_done = false;
     bool start_done = false;
     std::error_code start_error;
@@ -400,8 +291,7 @@ struct Shared {
     bool tasks_posted = false;
 };
 
-// The view thread's state: every WebView2 object, and the windows. Lives on
-// the view thread's stack, and only that thread touches it.
+// View-thread-only WebView2 objects and windows.
 class Browser {
   public:
     explicit Browser(Shared& impl) : impl_(impl) {}
@@ -411,28 +301,20 @@ class Browser {
     Browser(Browser&&) = delete;
     Browser& operator=(Browser&&) = delete;
 
-    // Makes the hidden window and starts creating the environment. Returns
-    // the window, or the error if it couldn't even start.
     [[nodiscard]] std::expected<HWND, std::error_code> start();
 
-    // The hidden window's messages.
     LRESULT on_message(UINT message, WPARAM wparam, LPARAM lparam);
-    // The popup window's.
     LRESULT on_popup_message(UINT message, WPARAM wparam, LPARAM lparam);
 
   private:
     void on_environment(HRESULT result, ICoreWebView2Environment* environment);
     void on_controller(HRESULT result, ICoreWebView2Controller* controller);
-    // Starts making an InPrivate controller in `parent`; `done` gets it.
     [[nodiscard]] HRESULT
     make_controller(HWND parent, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* done);
     [[nodiscard]] HRESULT set_up_page();
     void on_bridge_added(HRESULT result);
     void fail_start(HRESULT result);
 
-    // What both windows get: no downloads, our pages from memory (and the popup
-    // is muted),
-    // everything through allows().
     [[nodiscard]] HRESULT set_up_common(ICoreWebView2* webview, WebViewWindow which);
     void on_resource(WebViewWindow which, ICoreWebView2WebResourceRequestedEventArgs* args);
     void respond(ICoreWebView2WebResourceRequestedEventArgs* args, IStream* content, int status,
@@ -451,13 +333,8 @@ class Browser {
     void on_popup_controller(HRESULT result, ICoreWebView2Controller* controller,
                              const ComPtr<ICoreWebView2NewWindowRequestedEventArgs>& args,
                              const ComPtr<ICoreWebView2Deferral>& deferral);
-    // Closes the popup's window and controller, if it has them; `tell` says
-    // whether to say its Closed (popup_closed()) too.
     void close_popup(bool tell);
-    // Says the popup's Closed, if it's still owed.
     void popup_closed();
-    // Whether a popup being set up may still open: nothing closed it, and
-    // the browser is still there.
     [[nodiscard]] bool popup_can_open() const noexcept {
         return popup_window_ != nullptr && popup_live_ && !browser_gone_ && !closing_;
     }
@@ -466,18 +343,12 @@ class Browser {
     void shut_down();
     void forget_page() noexcept;
 
-    // The page's audio ring (see the top).
     void give_ring();
     void drop_ring() noexcept;
-    // Hands what's in the ring to on_audio(); returns how many frames.
     std::size_t drain_ring();
-    // Logs the frames the page dropped with its ring full, when there are
-    // new ones (web_audio_ring.hpp's DropReport); `last` for a ring that's
-    // going, whose count is logged whatever the time.
     void report_ring_drops(bool last = false) noexcept;
 
-    // The callbacks don't run once shutting down: the reactor is waiting in
-    // the destructor, and the contract says no callback runs after it.
+    // Contract forbids callbacks after destructor starts.
     [[nodiscard]] bool quiet() const noexcept { return closing_; }
 
     Shared& impl_;
@@ -486,44 +357,35 @@ class Browser {
 
     HWND window_ = nullptr;
     ComPtr<ICoreWebView2Environment> environment_;
-    ComPtr<ICoreWebView2Environment10> environment10_;          // made by make_controller()
-    ComPtr<ICoreWebView2ControllerOptions> controller_options_; // InPrivate, for both windows
+    ComPtr<ICoreWebView2Environment10> environment10_;
+    ComPtr<ICoreWebView2ControllerOptions> controller_options_;
     ComPtr<ICoreWebView2Controller> controller_;
     ComPtr<ICoreWebView2> webview_;
-    bool started_ = false;      // create() has heard it worked
-    bool closing_ = false;      // shut_down() has run
-    bool browser_gone_ = false; // the browser process exited or crashed
+    bool started_ = false;
+    bool closing_ = false;
+    bool browser_gone_ = false;
     bool browser_exited_ = false;
 
-    // Loads (see WebViewLoad). last_load_ is the number the newest page got,
-    // and the one its lines carry; script_load_ the load scripts may run in,
-    // or 0 once the page is going or gone.
     std::uint64_t last_load_ = 0;
     std::uint64_t script_load_ = 0;
-    std::optional<std::uint64_t> navigation_on_show_; // its NavigationCompleted is the load's end
+    std::optional<std::uint64_t> navigation_on_show_;
 
-    // The audio ring of the page on show, once it has one, and the number
-    // the last one got.
     ComPtr<ICoreWebView2SharedBuffer> ring_buffer_;
     std::optional<web_audio::RingReader> ring_;
     std::uint32_t ring_generation_ = 0;
-    // The frames every ring's page dropped, added up.
     web_audio::DropReport ring_drops_;
     web_audio::DrainSchedule drain_schedule_;
 
-    // The popup: its window, and its controller once it has one. Each popup
-    // allow_popup() let open gets at most one Opened, and then exactly one
-    // Closed, whatever order its failures and closes come in, re-entrant
-    // ones included: popup_live_ says the Closed is still owed, and
-    // popup_opened_ that the Opened has been said.
+    // Each popup allowed open emits at most one Opened and exactly one Closed;
+    // popup_live_ tracks whether Closed is still owed across re-entrant events.
     HWND popup_window_ = nullptr;
     ComPtr<ICoreWebView2Controller> popup_controller_;
     ComPtr<ICoreWebView2> popup_webview_;
-    bool popup_pending_ = false; // on_popup_controller() hasn't finished
+    bool popup_pending_ = false;
     bool popup_live_ = false;
     bool popup_opened_ = false;
 
-    bool environment_pending_ = false; // CreateCoreWebView2EnvironmentWithOptions hasn't answered
+    bool environment_pending_ = false;
 };
 
 std::wstring window_class_name(std::wstring_view what) {
@@ -569,9 +431,6 @@ const std::wstring& popup_class() {
 }
 
 Browser::~Browser() {
-    // Normally shut_down() has closed everything; this covers a start that
-    // failed half way. Released here, on the view thread, inside the
-    // apartment.
     close_popup(false);
     drop_ring();
     if (controller_) {
@@ -591,8 +450,7 @@ std::expected<HWND, std::error_code> Browser::start() {
         !register_class(popup_class(), popup_window_proc)) {
         return std::unexpected(os_error(::GetLastError()));
     }
-    // A plain top-level window, never shown. WS_EX_TOOLWINDOW keeps it off
-    // the taskbar and Alt-Tab even if something ever showed it.
+    // WS_EX_TOOLWINDOW keeps the hidden window off taskbar/Alt-Tab.
     const std::wstring title = widen(common::kAppName);
     window_ = ::CreateWindowExW(WS_EX_TOOLWINDOW, page_class().c_str(), title.c_str(),
                                 WS_OVERLAPPEDWINDOW, 0, 0, kPageWidth, kPageHeight, nullptr,
@@ -609,10 +467,9 @@ std::expected<HWND, std::error_code> Browser::start() {
     if (!impl_.arguments.empty()) {
         environment_options->put_AdditionalBrowserArguments(impl_.arguments.c_str());
     }
-    // Crash dumps stay here instead of going to Microsoft, and
-    // remove_crash_dumps() deletes them (#581).
+    // Keep crash dumps local so remove_crash_dumps() can delete them (#581).
     environment_options->put_IsCustomCrashReportingEnabled(TRUE);
-    // Set first: the answer can come before the call returns.
+    // Set before the call: completion can fire re-entrantly.
     environment_pending_ = true;
     const HRESULT hr = ::CreateCoreWebView2EnvironmentWithOptions(
         nullptr, impl_.profile_dir.c_str(), environment_options.Get(),
@@ -643,8 +500,6 @@ void Browser::fail_start(HRESULT result) {
         error = std::make_error_code(std::errc::no_such_file_or_directory);
     }
     impl_.started(error);
-    // The thread stays until the destructor's kQuit, which waits for the
-    // browser, if one started, to exit.
 }
 
 void Browser::on_environment(HRESULT result, ICoreWebView2Environment* environment) {
@@ -659,8 +514,6 @@ void Browser::on_environment(HRESULT result, ICoreWebView2Environment* environme
     }
     environment_ = environment;
 
-    // Known once the browser and everything it started have exited, so
-    // shut_down() can wait for it.
     ComPtr<ICoreWebView2Environment5> environment5;
     if (SUCCEEDED(environment_.As(&environment5))) {
         EventRegistrationToken token{};
@@ -683,9 +536,6 @@ void Browser::on_environment(HRESULT result, ICoreWebView2Environment* environme
         browser_exited_ = true; // can't tell, so don't wait for it
     }
     if (closing_) {
-        // create() gave up waiting and shut_down() is waiting for this
-        // browser: with no controller it exits, and BrowserProcessExited
-        // ends the thread (or the timer shut_down() set does).
         if (browser_exited_) {
             ::PostQuitMessage(0);
         }
@@ -706,10 +556,7 @@ void Browser::on_environment(HRESULT result, ICoreWebView2Environment* environme
 
 HRESULT Browser::make_controller(HWND parent,
                                  ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* done) {
-    // InPrivate, or not at all: a runtime too old for it would keep the
-    // sign-in on disk (see the top of this file). Such a runtime (older than
-    // 101, which Edge's updater replaced long ago) fails create() with
-    // E_NOINTERFACE.
+    // Require InPrivate so sign-in data never lands on disk (#293).
     if (!environment10_) {
         HRESULT hr = environment_.As(&environment10_);
         if (SUCCEEDED(hr)) {
@@ -744,7 +591,6 @@ void Browser::on_controller(HRESULT result, ICoreWebView2Controller* controller)
     if (FAILED(hr)) {
         fail_start(hr);
     }
-    // Started once the audio bridge is in (on_bridge_added()).
 }
 
 void Browser::on_bridge_added(HRESULT result) {
@@ -767,7 +613,6 @@ HRESULT Browser::set_up_page() {
     RECT bounds{};
     ::GetClientRect(window_, &bounds);
     controller_->put_Bounds(bounds);
-    // Visible, though its window never is: see the top of this file.
     hr = controller_->put_IsVisible(TRUE);
     if (FAILED(hr)) {
         return hr;
@@ -777,9 +622,7 @@ HRESULT Browser::set_up_page() {
         return hr;
     }
 
-    // Nobody would ever see a dialog in the hidden window, and while one is
-    // up the page is stuck. A "leave this page?" is answered yes, so
-    // navigate() always works; alert() and confirm() are dismissed.
+    // Dismiss dialogs in the hidden window; accept beforeunload so navigate() works.
     ComPtr<ICoreWebView2Settings> settings;
     hr = webview_->get_Settings(&settings);
     if (SUCCEEDED(hr)) {
@@ -863,8 +706,6 @@ HRESULT Browser::set_up_page() {
             &token);
     }
     if (SUCCEEDED(hr)) {
-        // Before every page's own scripts, so its play() hook is in before
-        // anything plays. create() returns once it's in.
         const std::wstring bridge = widen(web_audio::kBridgeScript);
         hr = webview_->AddScriptToExecuteOnDocumentCreated(
             bridge.c_str(),
@@ -879,25 +720,17 @@ HRESULT Browser::set_up_page() {
 }
 
 HRESULT Browser::set_up_common(ICoreWebView2* webview, WebViewWindow which) {
-    // Never out loud: the page's audio goes to on_audio() (see the top), the
-    // popup's nowhere.
     ComPtr<ICoreWebView2_8> webview8;
     HRESULT hr = webview->QueryInterface(IID_PPV_ARGS(&webview8));
     if (SUCCEEDED(hr)) {
-        // Not the page window (#316): Chromium plays a muted page into a
-        // fake, timer-driven output instead of the sound card, and the timer
-        // runs slow and stalls for up to half a second. The page's own output
-        // is silent anyway: the bridge takes every media element into a
-        // worklet with no outputs, and only adds a constant far below
-        // anything audible (web_audio_tap.hpp).
+        // Never mute the page window (#316): Chromium uses a stalling timer sink.
         hr = webview8->put_IsMuted(which == WebViewWindow::Page ? FALSE : TRUE);
     }
     if (FAILED(hr)) {
         return hr;
     }
 
-    // SmartScreen would send every address to Microsoft to check, and
-    // allows() already keeps both windows to Apple's sites and our own.
+    // Avoid sending visited URLs to SmartScreen; allows() filters all requests.
     ComPtr<ICoreWebView2Settings> settings;
     hr = webview->get_Settings(&settings);
     if (FAILED(hr)) {
@@ -908,7 +741,6 @@ HRESULT Browser::set_up_common(ICoreWebView2* webview, WebViewWindow which) {
         settings8->put_IsReputationCheckingRequired(FALSE);
     }
 
-    // A player saves nothing.
     ComPtr<ICoreWebView2_4> webview4;
     hr = webview->QueryInterface(IID_PPV_ARGS(&webview4));
     if (FAILED(hr)) {
@@ -928,9 +760,6 @@ HRESULT Browser::set_up_common(ICoreWebView2* webview, WebViewWindow which) {
         return hr;
     }
 
-    // Frames' navigations go through allows() too. The window's own are
-    // checked in on_navigation_starting() for the page, and below for the
-    // popup.
     hr = webview->add_FrameNavigationStarting(
         Callback<ICoreWebView2NavigationStartingEventHandler>(
             [this, which](ICoreWebView2*,
@@ -948,7 +777,6 @@ HRESULT Browser::set_up_common(ICoreWebView2* webview, WebViewWindow which) {
         return hr;
     }
 
-    // Every request, our pages' and workers' included, comes here first.
     ComPtr<ICoreWebView2_22> webview22;
     if (SUCCEEDED(webview->QueryInterface(IID_PPV_ARGS(&webview22)))) {
         hr = webview22->AddWebResourceRequestedFilterWithRequestSourceKinds(
@@ -1000,17 +828,14 @@ void Browser::on_resource(WebViewWindow which, ICoreWebView2WebResourceRequested
         context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT ? UrlUse::Navigate : UrlUse::Fetch;
 
     if (!allows(which, use, url)) {
-        // Answered here, so the request never leaves the machine.
         respond(args, nullptr, 403, L"Forbidden", L"");
         return;
     }
     if (!under_origin(options().page_origin, url)) {
-        return; // allowed, and not ours: the browser fetches it
+        return;
     }
     std::optional<std::string> page = options().page(url);
     if (!page) {
-        // No such page: left to the browser, which can't resolve our host
-        // (browser_arguments()), so it fails with no response.
         return;
     }
     const ComPtr<IStream> content = memory_stream(*page);
@@ -1060,19 +885,14 @@ void Browser::give_ring() {
 
 void Browser::drop_ring() noexcept {
     if (ring_) {
-        // Its last count goes into the total, and the log if it grew, before
-        // the next ring's starts from 0.
         report_ring_drops(true);
         ring_drops_.new_ring();
-        // The page's writer sees this and stops: it may outlive the ring
-        // (a page restored without a new load, say), and would otherwise
-        // fill it and poke for nothing.
+        // Retire so a lingering writer stops writing and poking.
         ring_->retire();
         ring_.reset();
         ::KillTimer(window_, kDrainTimer);
     }
     if (ring_buffer_) {
-        // Our view of it goes now; the page's is the page's.
         ring_buffer_->Close();
         ring_buffer_.Reset();
     }
@@ -1084,8 +904,7 @@ void Browser::on_navigation_starting(ICoreWebView2NavigationStartingEventArgs* a
         args->put_Cancel(TRUE);
         return;
     }
-    // The page on show is going: scripts for it are dropped from now on
-    // (run_script()). Its load still gets its end if that comes first.
+    // WebView2 runs scripts issued during navigation in the new page.
     script_load_ = 0;
 }
 
@@ -1095,7 +914,7 @@ void Browser::on_content_loading(ICoreWebView2ContentLoadingEventArgs* args) {
     ++last_load_;
     script_load_ = last_load_;
     navigation_on_show_ = navigation;
-    drop_ring(); // the old page's; this one gets its own once it has loaded
+    drop_ring();
     if (quiet() || !options().on_load_start) {
         return;
     }
@@ -1118,13 +937,11 @@ void Browser::on_navigation_completed(ICoreWebView2NavigationCompletedEventArgs*
     if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&args2)))) {
         args2->get_HttpStatusCode(&status);
     }
-    // A load that failed after its response (stopped part way, say) didn't
-    // load, whatever the status said.
     if (!success && load_succeeded(status)) {
         status = 0;
     }
     if (load_succeeded(status) && !closing_) {
-        give_ring(); // before on_load_end(), so it's there before the host's scripts run
+        give_ring(); // before on_load_end() so it exists before host scripts run
     }
     if (quiet() || !options().on_load_end) {
         return;
@@ -1165,8 +982,6 @@ void Browser::on_poke(ICoreWebView2WebMessageReceivedEventArgs* args) {
         return; // a ring that has gone, or not a poke
     }
     drain_ring();
-    // (Re)starts the timer: it drains again unless the next poke comes
-    // first, which starts it over.
     drain_schedule_.poked();
     ::SetTimer(window_, kDrainTimer, kDrainEveryMs, nullptr);
 }
@@ -1184,8 +999,6 @@ std::size_t Browser::drain_ring() {
 }
 
 void Browser::report_ring_drops(bool last) noexcept {
-    // Frames lost here never reach the audio path, so its "frames dropped"
-    // in the daemon's log doesn't count them: this line does.
     const auto now = web_audio::DropReport::Clock::now();
     const std::uint32_t dropped = ring_->dropped();
     if (const auto total =
@@ -1214,8 +1027,7 @@ void Browser::on_process_failed(ICoreWebView2ProcessFailedEventArgs* args) {
         browser_gone_ = true;
         browser_exited_ = true;
         forget_page();
-        // A popup still being made may never hear back from a dead browser,
-        // so its Closed is said here, and on_popup_controller() won't again.
+        // A pending popup may never hear back from a dead browser.
         close_popup(true);
         if (!quiet() && options().on_process_gone) {
             options().on_process_gone(WebViewGone::Browser, "browser " + why);
@@ -1224,19 +1036,14 @@ void Browser::on_process_failed(ICoreWebView2ProcessFailedEventArgs* args) {
             ::PostQuitMessage(0);
         }
     } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) {
-        // The page is blank, and stays so until the next navigate().
         forget_page();
         if (!quiet() && options().on_process_gone) {
             options().on_process_gone(WebViewGone::Renderer, "renderer " + why);
         }
     }
-    // The rest (a frame's renderer, the GPU process, a utility process, a
-    // renderer that stopped answering but still runs) leave the page as it
-    // is, and the browser starts what it needs again.
 }
 
 void Browser::on_new_window(ICoreWebView2NewWindowRequestedEventArgs* args) {
-    // Handled with no new window: window.open() returns null.
     args->put_Handled(TRUE);
     if (quiet() || browser_gone_ || popup_window_ != nullptr || popup_pending_ ||
         !options().allow_popup) {
@@ -1265,8 +1072,7 @@ void Browser::open_popup(ComPtr<ICoreWebView2NewWindowRequestedEventArgs> args) 
     if (SUCCEEDED(hr)) {
         ::SetWindowLongPtrW(popup_window_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
         popup_pending_ = true;
-        // The same InPrivate profile as the page's: put_NewWindow() takes
-        // only a web view with the opener's profile.
+        // put_NewWindow() requires the opener's InPrivate profile.
         hr = make_controller(
             popup_window_,
             Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
@@ -1288,18 +1094,16 @@ void Browser::open_popup(ComPtr<ICoreWebView2NewWindowRequestedEventArgs> args) 
 void Browser::on_popup_controller(HRESULT result, ICoreWebView2Controller* controller,
                                   const ComPtr<ICoreWebView2NewWindowRequestedEventArgs>& args,
                                   const ComPtr<ICoreWebView2Deferral>& deferral) {
-    // Every call below can run a close (the user's, window.close(), the
-    // browser going) before it returns, so popup_can_open() is asked again
-    // before each step that needs the popup still there.
+    // Calls below can close the popup re-entrantly; re-check popup_can_open().
     ComPtr<ICoreWebView2> webview;
     HRESULT hr = FAILED(result) ? result : E_UNEXPECTED;
     if (SUCCEEDED(result) && controller != nullptr) {
         hr = controller->get_CoreWebView2(&webview);
     }
     if (!popup_can_open()) {
-        hr = E_ABORT; // shutting down, or the popup already closed
+        hr = E_ABORT;
     }
-    bool adopted = false; // popup_controller_ took it, so close_popup() closes it
+    bool adopted = false;
     if (SUCCEEDED(hr)) {
         adopted = true;
         popup_controller_ = controller;
@@ -1311,7 +1115,6 @@ void Browser::on_popup_controller(HRESULT result, ICoreWebView2Controller* contr
     }
     EventRegistrationToken token{};
     if (SUCCEEDED(hr)) {
-        // The popup's own address goes through allows() as the popup's.
         hr = webview->add_NavigationStarting(
             Callback<ICoreWebView2NavigationStartingEventHandler>(
                 [this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* nav) -> HRESULT {
@@ -1326,7 +1129,6 @@ void Browser::on_popup_controller(HRESULT result, ICoreWebView2Controller* contr
             &token);
     }
     if (SUCCEEDED(hr)) {
-        // No windows of its own.
         hr = webview->add_NewWindowRequested(
             Callback<ICoreWebView2NewWindowRequestedEventHandler>(
                 [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* more) -> HRESULT {
@@ -1337,7 +1139,6 @@ void Browser::on_popup_controller(HRESULT result, ICoreWebView2Controller* contr
             &token);
     }
     if (SUCCEEDED(hr)) {
-        // window.close() in the popup.
         hr = webview->add_WindowCloseRequested(
             Callback<ICoreWebView2WindowCloseRequestedEventHandler>([this](ICoreWebView2*,
                                                                            IUnknown*) -> HRESULT {
@@ -1359,7 +1160,7 @@ void Browser::on_popup_controller(HRESULT result, ICoreWebView2Controller* contr
         close_popup(false);
         deferral->Complete();
         popup_pending_ = false;
-        popup_closed(); // unless a close during set-up said it already
+        popup_closed();
         return;
     }
     deferral->Complete();
@@ -1368,8 +1169,7 @@ void Browser::on_popup_controller(HRESULT result, ICoreWebView2Controller* contr
         close_popup(true);
         return;
     }
-    // The first ShowWindow() in a process can be swapped for the show state
-    // its starter asked for (hidden, for a daemon), so ask twice if needed.
+    // First ShowWindow() can be overridden by STARTUPINFO show state (hidden daemon).
     ::ShowWindow(popup_window_, SW_SHOWNORMAL);
     if (popup_can_open() && ::IsWindowVisible(popup_window_) == FALSE) {
         ::ShowWindow(popup_window_, SW_SHOWNORMAL);
@@ -1378,12 +1178,7 @@ void Browser::on_popup_controller(HRESULT result, ICoreWebView2Controller* contr
         close_popup(true);
         return;
     }
-    // The controller was made while its window was hidden, so it thinks it's
-    // hidden too and draws nothing (the page says visibilityState "hidden").
-    // Telling it now, after the window shows, is what makes it paint. It
-    // already reads TRUE, so TRUE alone would change nothing: FALSE first
-    // makes it hear the change. (A held reference: a close during the first
-    // call mustn't leave a null one.)
+    // Toggle IsVisible so the controller notices the newly shown window and paints.
     if (const ComPtr<ICoreWebView2Controller> shown = popup_controller_) {
         shown->put_IsVisible(FALSE);
         shown->put_IsVisible(TRUE);
@@ -1437,15 +1232,12 @@ LRESULT Browser::on_popup_message(UINT message, WPARAM wparam, LPARAM lparam) {
             RECT bounds{};
             ::GetClientRect(popup_window_, &bounds);
             popup_controller_->put_Bounds(bounds);
-            // Hidden while minimized, shown again when restored. Only once
-            // it's open: on_popup_controller() shows it the first time.
             if (popup_opened_) {
                 popup_controller_->put_IsVisible(wparam == SIZE_MINIMIZED ? FALSE : TRUE);
             }
         }
         return 0;
     case WM_CLOSE:
-        // The user closed it. One still being made waits until it's open.
         if (popup_opened_) {
             close_popup(true);
         }
@@ -1472,8 +1264,7 @@ LRESULT Browser::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     case WM_CLOSE:
-        // Not ours to allow: `taskkill` without /F sends it, and the daemon
-        // decides when its browser goes.
+        // Ignore `taskkill` without /F; the daemon owns the browser lifetime.
         return 0;
     default:
         return ::DefWindowProcW(window_, message, wparam, lparam);
@@ -1487,13 +1278,10 @@ void Browser::run_tasks() {
         }
         switch (task.kind) {
         case Task::Kind::Navigate: {
-            // Asked here as well as in NavigationStarting: once Navigate() is
-            // called, a script issued before NavigationStarting reaches us
-            // would run in the new page, so the page on show stops taking
-            // scripts now. A refused one leaves it as it is.
             if (!allows(WebViewWindow::Page, UrlUse::Navigate, task.text)) {
                 break;
             }
+            // Block scripts immediately; NavigationStarting may lag behind Navigate().
             script_load_ = 0;
             const std::wstring url = widen(task.text);
             webview_->Navigate(url.c_str());
@@ -1534,10 +1322,8 @@ void Browser::shut_down() {
         ::PostQuitMessage(0);
         return;
     }
-    // BrowserProcessExited posts the quit (or on_environment(), for a start
-    // still on its way); this is in case neither ever comes.
     if (::SetTimer(window_, kBrowserExitTimer, kBrowserExitWaitMs, nullptr) == 0) {
-        ::PostQuitMessage(0); // no timer, so don't risk waiting forever
+        ::PostQuitMessage(0);
     }
 }
 
@@ -1552,11 +1338,8 @@ void Shared::post(Task task) {
         tasks_posted = true;
         target = window;
     }
-    // A WebView exists only once the window does, and the window lasts until
-    // the destructor, so `target` is never null here. (PostMessageW to null
-    // would post to this thread instead.)
+    // PostMessageW(nullptr, ...) would target this thread instead.
     if (target == nullptr || ::PostMessageW(target, kRunTasks, 0, 0) == FALSE) {
-        // The queue is full: the next call tries again.
         std::lock_guard guard(lock);
         tasks_posted = false;
     }
@@ -1623,15 +1406,12 @@ Shared::~Shared() {
     }
     HWND target = nullptr;
     {
-        // After a create() that timed out, the window may still be on its
-        // way; the thread either makes it or ends.
+        // Wait if create() timed out before the view thread published window or exited.
         std::unique_lock guard(lock);
         start_changed.wait(guard, [&] { return window != nullptr || thread_done; });
         target = thread_done ? nullptr : window;
     }
     if (target != nullptr) {
-        // Retried only while the message queue is full; the window lives
-        // until the thread has handled kQuit.
         while (::PostMessageW(target, kQuit, 0, 0) == FALSE &&
                ::GetLastError() == ERROR_NOT_ENOUGH_QUOTA) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1647,8 +1427,6 @@ namespace webview2_profile {
 
 namespace {
 
-// Deletes `path`: a symlink or junction as itself, never followed, and a real
-// folder with everything in it.
 std::error_code remove_tree(const std::filesystem::path& path) {
     std::error_code error;
     const std::filesystem::file_status status = std::filesystem::symlink_status(path, error);
@@ -1658,8 +1436,6 @@ std::error_code remove_tree(const std::filesystem::path& path) {
     if (status.type() == std::filesystem::file_type::none) {
         return error;
     }
-    // MSVC's remove_all() deletes a symlink or junction inside as the link
-    // itself too (test_webview2_view.cpp checks it).
     if (status.type() == std::filesystem::file_type::directory) {
         std::filesystem::remove_all(path, error);
     } else {
@@ -1668,8 +1444,6 @@ std::error_code remove_tree(const std::filesystem::path& path) {
     return error;
 }
 
-// Whether a browser has the user data folder `dir` open: while it runs,
-// Chromium keeps EBWebView\lockfile open without letting anyone delete it.
 bool browser_has_open(const std::filesystem::path& dir) {
     const std::filesystem::path lock = dir / L"EBWebView" / L"lockfile";
     const HANDLE file =
@@ -1702,10 +1476,8 @@ std::expected<OldProfile, std::error_code> remove_old(const std::filesystem::pat
     if (status.type() == std::filesystem::file_type::directory && browser_has_open(old_dir)) {
         return OldProfile::in_use;
     }
-    // A browser that started after that check still can't lose files: the
-    // rename fails while it has any open.
-    // (Access denied, too, is what Windows says for a file open inside; asked
-    // again so a folder we may not change isn't taken for one in use.)
+    // Rename fails if a browser opened the profile after browser_has_open();
+    // ERROR_ACCESS_DENIED can also mean an open file inside.
     if (::MoveFileExW(old_dir.c_str(), aside.c_str(), 0) == FALSE) {
         const DWORD code = ::GetLastError();
         if (code == ERROR_SHARING_VIOLATION ||
@@ -1738,8 +1510,6 @@ std::expected<WebView, std::error_code> WebView::create(Options options) {
         return std::unexpected(std::make_error_code(std::errc::invalid_argument));
     }
 
-    // Is there a runtime at all? Cheaper and clearer than letting the
-    // environment fail.
     {
         LPWSTR version = nullptr;
         const HRESULT hr = ::GetAvailableCoreWebView2BrowserVersionString(nullptr, &version);
@@ -1755,22 +1525,18 @@ std::expected<WebView, std::error_code> WebView::create(Options options) {
         if (!app_dir) {
             return std::unexpected(app_dir.error());
         }
-        // Only the default folder's: a caller that names its own folder (a
-        // test) never touches the user's.
+        // Only clean up the default folder so custom dirs (tests) never touch the user's.
         remove_old_profile(*app_dir);
         impl->profile_dir = (*app_dir / webview2_profile::kFolder).native();
     } else {
         impl->profile_dir = impl->options.user_data_dir.native();
     }
     impl->arguments = browser_arguments(impl->options);
-    // Left by a daemon that didn't close its web view.
     webview2_profile::remove_crash_dumps(impl->profile_dir);
 
     Impl* raw = impl.get();
     impl->thread = std::thread([raw] { raw->thread_main(); });
 
-    // Started, and the window published too (or the thread gone), so the
-    // first post() has somewhere to post to.
     std::unique_lock guard(impl->lock);
     if (!impl->start_changed.wait_for(guard, kStartTimeout, [&] {
             return impl->start_done && (impl->window != nullptr || impl->thread_done);
@@ -1781,7 +1547,7 @@ std::expected<WebView, std::error_code> WebView::create(Options options) {
     if (impl->start_error) {
         const std::error_code error = impl->start_error;
         guard.unlock();
-        return std::unexpected(error); // ~Shared stops the thread
+        return std::unexpected(error);
     }
     guard.unlock();
     return WebView(std::move(impl));

@@ -1,5 +1,3 @@
-// Requests to the Apple Music API (music_api.hpp).
-
 #include "net/music_api.hpp"
 
 #include <simdjson.h>
@@ -64,7 +62,6 @@ std::vector<HttpHeader> auth_headers(std::string_view developer_token,
     return headers;
 }
 
-// `text` as the inside of a JSON string.
 void append_json_escaped(std::string& out, std::string_view text) {
     constexpr std::string_view kHex = "0123456789abcdef";
     for (const char c : text) {
@@ -214,7 +211,6 @@ HttpRequest catalog_song_parent_request(std::string_view developer_token,
     };
 }
 
-// GET {origin}/v1/me/library/{kind}, the first page of up to `limit`.
 static HttpRequest library_list_request(std::string_view developer_token,
                                         std::string_view user_token, std::string_view kind,
                                         std::uint32_t limit, std::string_view origin) {
