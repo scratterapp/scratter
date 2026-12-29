@@ -86,7 +86,7 @@ jobs:
           foreach ($file in 'scratterd.exe', 'am-ui.exe', 'LICENSE.txt', 'LEGAL.md', 'THIRD_PARTY_NOTICES.txt') {
             if (-not (Test-Path "$app/$file")) { throw "The installer left out $file" }
           }
-          $strays = Get-ChildItem $app -Recurse -Include *widevine*, libcef*, *.p8, *.token
+          $strays = Get-ChildItem $app -Recurse -Include *widevine*, *.p8, *.token
           if ($strays) { throw "These must never ship: $strays" }
           Invoke-Program "$app/am-ui.exe" '--frames', '5'
           Invoke-Program "$app/unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'

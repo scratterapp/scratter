@@ -21,7 +21,7 @@ concurrency:
 # Only main saves its cache: pull requests can read main's, and theirs would push
 # it out of the repo's 10 GB.
 
-# The fuzzers, the debug CEF build and the Windows ASan build run on main, not on
+# The fuzzers and the Windows ASan build run on main, not on
 # every pull request, to leave runners free. A pull request that changes only
 # documentation builds nothing. The main-branch ruleset requires most of these
 # jobs by name. A skipped job passes that, but only if its name has no
@@ -340,7 +340,7 @@ jobs:
 
   # clang-tidy with the repo's .clang-tidy, over our own code (src, tests,
   # tools, bench) as the linux-debug build compiles it. Any finding fails the
-  # job. Windows-only and CEF files aren't in that build, so they aren't checked.
+  # job. Windows-only and QtWebEngine files aren't in that build, so they aren't checked.
   # clang-tidy comes from apt.llvm.org at the same major version robbie runs
   # locally (23): Ubuntu's own archive stops at 22, and older versions miss
   # findings 23 reports. The build stays on clang-20 like the other jobs:
@@ -460,123 +460,6 @@ jobs:
           readelf -dW "$daemon" | grep -q BIND_NOW
           nm -D "$daemon" | grep -q __stack_chk_fail
           nm -D "$daemon" | grep -q '_chk@'
-
-  # Builds the daemon with CEF (the linux-cef preset) so the CEF host keeps
-  # compiling, in a debug build and in the optimized one we measure and listen
-  # with (linux-cef-release). It uses Google's prebuilt CEF of the same version
-  # as ours: that one can't decode AAC, but it builds and links the same.
-  # Nothing here plays anything; the hand test on a machine with our AAC build
-  # does that.
-  linux-cef-release-build:
-    name: Linux build (linux-cef-release)
-    needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    # A normal run takes about 5 minutes. Without a limit, a test that hangs
-    # holds the job for GitHub's 6 hours.
-    timeout-minutes: 30
-    env:
-      PRESET: linux-cef-release
-      CMAKE_C_COMPILER_LAUNCHER: ccache
-      CMAKE_CXX_COMPILER_LAUNCHER: ccache
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 500M
-      CEF_VERSION: 150.0.22
-    steps: &cef-steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install build tools
-        run: |
-          sudo apt-get update
-          # libx11-dev because CEF's Linux build links X11. The second line is
-          # for SDL3 (am-ui), as in linux-debug.
-          sudo apt-get install --no-install-recommends -y ccache clang-20 lld ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev libx11-dev dbus
-          sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
-      - name: Restore CEF cache
-        id: cache-cef
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: third_party/cef
-          key: cef-${{ env.CEF_VERSION }}-linux64-minimal
-      - name: Download CEF
-        if: steps.cache-cef.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p third_party/cef
-          cd third_party/cef
-          curl -fsSL https://cef-builds.spotifycdn.com/index.json -o index.json
-          # The "minimal" download of CEF_VERSION: release libraries only.
-          read -r name sha1 < <(python3 -I - <<'PY'
-          import json, os
-          wanted = os.environ["CEF_VERSION"] + "+"
-          for build in json.load(open("index.json"))["linux64"]["versions"]:
-              if build["cef_version"].startswith(wanted):
-                  for f in build["files"]:
-                      if f["type"] == "minimal":
-                          print(f["name"], f["sha1"])
-                          raise SystemExit
-          raise SystemExit("CEF " + wanted + " isn't in index.json")
-          PY
-          )
-          curl -fsSL "https://cef-builds.spotifycdn.com/${name//+/%2B}" -o "$name"
-          echo "$sha1  $name" | sha1sum -c -
-          mkdir linux64
-          tar -xjf "$name" -C linux64 --strip-components=1
-          rm "$name" index.json
-      - name: Save CEF cache
-        if: github.ref == 'refs/heads/main' && steps.cache-cef.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: third_party/cef
-          key: ${{ steps.cache-cef.outputs.cache-primary-key }}
-      - name: Restore ccache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .ccache
-          key: ccache-${{ env.PRESET }}-${{ github.sha }}
-          restore-keys: ccache-${{ env.PRESET }}-
-      - name: Configure
-        uses: ./.github/actions/configure
-        with:
-          preset: ${{ env.PRESET }}
-          options: -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
-      - name: Build
-        run: cmake --build --preset ${{ env.PRESET }}
-      - name: Save ccache
-        if: github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .ccache
-          key: ccache-${{ env.PRESET }}-${{ github.sha }}
-      - name: Test
-        # The usual tests, with a daemon that links CEF but plays the tone.
-        run: dbus-run-session -- ctest --preset ${{ env.PRESET }} -j "$(nproc)" --timeout 300
-      - name: Check hardening
-        # The only Release build in CI, so the only one with every flag from
-        # cmake/Hardening.cmake (FORTIFY_SOURCE needs optimization). Each grep
-        # fails the step if its mark is missing.
-        if: env.PRESET == 'linux-cef-release'
-        run: |
-          daemon=build/linux-cef-release/scratterd
-          readelf -hW "$daemon" | grep -q 'Position-Independent Executable'
-          readelf -lW "$daemon" | grep -q GNU_RELRO
-          readelf -dW "$daemon" | grep -q BIND_NOW
-          nm -D "$daemon" | grep -q __stack_chk_fail
-          nm -D "$daemon" | grep -q '_chk@'
-
-  linux-cef-build:
-    name: Linux build (linux-cef)
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      PRESET: linux-cef
-      CMAKE_C_COMPILER_LAUNCHER: ccache
-      CMAKE_CXX_COMPILER_LAUNCHER: ccache
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 500M
-      CEF_VERSION: 150.0.22
-    steps: *cef-steps
 
   windows-build:
     name: Windows build
