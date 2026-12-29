@@ -166,9 +166,12 @@ let turn = Promise.resolve(); // done once the MusicKit calls so far that stop o
 let stuck = 0;            // how many of those are past kCallLimitSeconds
 let tokenApplied = Promise.resolve(); // the sign-in changes queued so far; a load waits for them
 
+const errorCode = (error) =>
+  String(error?.errorCode ?? error?.code ?? error?.name ?? '').toUpperCase();
+
 // Sorts a MusicKit error into one of the contract's kinds by its code.
 function errorKind(error) {
-  const code = String(error?.errorCode ?? error?.code ?? error?.name ?? '').toUpperCase();
+  const code = errorCode(error);
   if (/TOKEN|UNAUTHORIZED|AUTHORIZATION|CONFIGURATION|ACCESS_DENIED/.test(code)) return 'token';
   if (/NOT_FOUND/.test(code)) return 'not-found';
   if (/CONTENT|RESTRICTED|UNSUPPORTED|SUBSCRIPTION|GEO|UPSELL/.test(code)) return 'not-playable';
@@ -195,13 +198,16 @@ function sayError(number, kind, error) {
 // the song on an am:error, so each load prints at most one, and only while it's
 // still the current load: MusicKit can report one failure more than once, and
 // can report the previous song's after amLoad has moved on.
-async function songError(mine, error, kind = errorKind(error)) {
+async function songError(mine, error, kind = songErrorKind(error)) {
   if (mine !== loads || errorSent === mine) return;
   errorSent = mine;
-  if ((kind === 'other' || kind === 'license') && !tooMany() && await tokenRefused()) {
+  if ((kind === 'other' || kind === 'license') && !tooMany() && await askApple() === 401) {
     kind = 'token';
+  } else if (kind === 'refused') {
+    kind = await refusedKind();
   }
-  if (kind !== 'token' && tooMany()) kind = 'too-many-requests';
+  // MusicKit's errors after a 429 are never about a token, so those two keep their kind.
+  if (kind !== 'token' && kind !== 'sign-in' && tooMany()) kind = 'too-many-requests';
   if (mine !== loads) return;
   if (mine === stopLoad && wanted !== 'play') {
     stopLoadFailed = true;
@@ -211,23 +217,24 @@ async function songError(mine, error, kind = errorKind(error)) {
   sayError(songLoad, kind, error);
 }
 
-// Whether Apple refuses the developer token. When it answers a load with 401,
+// What Apple says about the developer token: the answer's status, 401 when it refuses
+// the token, or null without an answer. When it answers a load with 401,
 // MusicKit's error doesn't say so: it's a TypeError, REQUEST_ERROR for an empty
 // body, or MEDIA_LICENSE for a licence. So this asks the address that Apple's
 // guide to developer tokens uses. Others, like /v1/storefronts/us, can be
 // answered from a cache, with 200 for any token. Not through music.api, which
 // keeps the token it had before a second amConfigure().
-async function tokenRefused() {
-  if (tokenRanOut()) return true;
+async function askApple() {
+  if (tokenRanOut()) return 401;
   try {
     const answer = await fetch('https://api.music.apple.com/v1/test', {
       headers: { Authorization: `Bearer ${music.developerToken}` },
       cache: 'no-store',
       signal: AbortSignal.timeout(5000),
     });
-    return answer.status === 401;
+    return answer.status;
   } catch {
-    return false; // no answer, or no MusicKit
+    return null;
   }
 }
 
@@ -243,6 +250,28 @@ function tokenRanOut() {
   } catch {
     return false; // no MusicKit, or not a token it can read
   }
+}
+
+// The codes errorKind() calls token can be about the user's sign-in as well (#828).
+function songErrorKind(error) {
+  const kind = errorKind(error);
+  return kind === 'token' && !/CONFIGURATION/.test(errorCode(error)) ? 'refused' : kind;
+}
+
+// Which one Apple refused. It's only called the sign-in if Apple takes the developer token, and
+// the sign-in is still the one from when the song failed.
+async function refusedKind() {
+  const signIn = userToken;
+  const status = await askApple();
+  if (status === 401) return 'token';
+  if (status === null) return 'network'; // Apple didn't answer
+  return status === 200 && signIn && signIn === userToken ? 'sign-in' : 'other';
+}
+
+// When Apple refuses a song, MusicKit can also drop the sign-in it was given,
+// whichever token it was about.
+function signInDropped() {
+  return userToken && appliedToken === userToken && !music?.musicUserToken;
 }
 
 // MusicKit renews the Music-User-Token by itself, and the daemon keeps the one
@@ -604,6 +633,9 @@ async function load() {
   underway = false;
   startsOver = false;
   if (asking) autoplayOff();
+  // MusicKit drops the sign-in when Apple refuses a song. It gets it back here, or this one
+  // would be a preview (#300).
+  if (signInDropped()) queueUserToken();
   // A sign-out finishes first, so the song doesn't load still signed in.
   await tokenApplied;
   if (mine !== loads) return;
@@ -750,19 +782,23 @@ async function play() {
 // changeToMediaAtIndex() succeed, and nothing plays (#767). They also answer
 // early when MusicKit is still busy with another call, and quick presses can
 // stop a good song for a moment. So silence is only an error if Apple refuses
-// the token, or has just answered 429 and the song is still silent a second later:
-// the 429 can be about the next song, which MusicKit fetches ahead.
+// the token, takes it and MusicKit has dropped the sign-in, or has just answered 429
+// and the song is still silent a second later: the 429 can be about the next song,
+// which MusicKit fetches ahead.
 async function checkSilent(mine, error) {
   const S = MusicKit.PlaybackStates;
   const silent = () => mine === loads && wanted === 'play' &&
     (music.playbackState === S.none || music.playbackState === S.stopped);
-  if (!silent()) return;
+  // MusicKit can drop the sign-in before it goes silent.
+  if (mine !== loads || wanted !== 'play' || (!silent() && !signInDropped())) return;
   if (tooMany()) {
     await new Promise((resolve) => { setTimeout(resolve, 1000); });
     if (silent()) songError(mine, error, 'too-many-requests');
-  } else if (await tokenRefused() && silent()) {
-    songError(mine, error, 'token');
+    return;
   }
+  const kind = await refusedKind();
+  if (!silent()) return;
+  if (kind === 'token' || (kind === 'sign-in' && signInDropped())) songError(mine, error, kind);
 }
 )html"
                                                 R"html(
@@ -900,7 +936,9 @@ window.amConfigure = async (developerToken) => {
       checkRenewedToken(); // in case a renewal came with no event of its own
     });
     configured.addEventListener('userTokenDidChange', () => {
-      if (music === configured) checkRenewedToken();
+      if (music !== configured) return;
+      checkRenewedToken();
+      if (ready && wanted === 'play' && signInDropped()) checkSilent(loads, kNotStarted);
     });
     const itemChanged = () => { if (music === configured) sendTrack(); };
     configured.addEventListener('nowPlayingItemDidChange', () => {

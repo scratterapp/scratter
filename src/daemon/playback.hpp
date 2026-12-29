@@ -77,6 +77,8 @@ struct PlaybackHooks {
         return PlaybackProblem::AccessRefused;
     case PageError::Network:
         return PlaybackProblem::NoConnection;
+    case PageError::SignIn:
+        return PlaybackProblem::SignInRefused;
     case PageError::TooManyRequests: // the one that says to try again in a few minutes
         return PlaybackProblem::ServiceFailed;
     case PageError::NotFound:
@@ -242,6 +244,7 @@ class Playback {
     void reload_page_if_silent();
     void find_similar_if_last();
     void set_problem(PlaybackProblem problem);
+    void sign_in_changed();
     [[nodiscard]] std::chrono::steady_clock::time_point now() const;
     void request_song(bool again);
     [[nodiscard]] bool note_press();
