@@ -1153,6 +1153,7 @@ test('a song that has been heard plays on after the developer token ran out', as
     const played = music.played;
     music.developerToken = tokenEnding(-1);
     p.page.amPause();
+    await settle();
     p.page.amPlay();
     await settle();
     assert.equal(music.played, played + 1);
@@ -2866,6 +2867,60 @@ test('a pause that comes again waits until MusicKit takes it (#798)', async () =
     p.passTime(160);
     p.runTimers(160);
     assert.equal(music.paused, 2);
+});
+
+// MusicKit answers a pause() from while the song starts once it plays, and pauses then.
+async function pauseWhileStarting(p, music) {
+    p.page.amLoad('1', '1');
+    await settle();
+    music.queues.at(-1).resolve(queueOf());
+    await settle();
+    const answer = deferred();
+    music.pause = () => { ++music.paused; return answer.promise; };
+    p.page.amPause();
+    return async () => {
+        music.state(S.playing);
+        answer.resolve();
+        await settle();
+        music.state(S.paused);
+    };
+}
+
+test('a pause MusicKit kept until the song\'s audio came doesn\'t undo a later play (#814)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    const answerPause = await pauseWhileStarting(p, music);
+    p.page.amPlay();
+    assert.equal(music.played, 2);
+    await answerPause();
+    assert.equal(music.played, 3);
+    assert.equal(music.paused, 1);
+});
+
+test('a play right after a kept pause waits until MusicKit takes it (#814)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    const answerPause = await pauseWhileStarting(p, music);
+    p.holdTime();
+    p.passTime(1000);
+    p.page.amPlay();
+    p.passTime(100);
+    await answerPause();
+    assert.equal(music.played, 2); // MusicKit would drop it
+    p.passTime(160);
+    p.runDueTimers();
+    assert.equal(music.played, 3);
+});
+
+test('a kept pause that still counts, or is about an earlier song, plays nothing (#814)', async () => {
+    for (const press of [() => {}, (p) => p.page.amStop(), (p) => { p.page.amLoad('2', '2'); p.page.amPlay(); }]) {
+        const p = openPage();
+        const music = await configure(p);
+        const answerPause = await pauseWhileStarting(p, music);
+        press(p);
+        await answerPause();
+        assert.equal(music.played, 1);
+    }
 });
 
 test('MusicKit moving on to the queued song without an end still ends the song', async () => {
