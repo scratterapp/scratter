@@ -1,18 +1,6 @@
-// The daemon's WebView2 host (src/daemon/browser_host/web_view_host.cpp,
-// #200) on the real WebView2, offline. Windows only: the host is only built
-// there. Its logic is tested with a fake view in test_web_view_page.cpp; this
-// checks it all holds together with WebView2: the page served from memory,
-// the setup script run once it has loaded, the page's am: lines coming back
-// as events through take_page_events(), the sign-in page's address and its
-// cancelling (#289), the web view refusing the page's popups, and the
-// page's Widevine warm-up (#390) running in a real browser.
-//
-// BrowserHostOptions::offline keeps the browser off the network, so MusicKit
-// JS never loads, and the page says so after its own 15-second wait
-// (musicKitLoaded() in player_page.hpp). Nothing plays, the web view is
-// muted, and no window opens. Each run gets a profile of its own in the temp
-// folder, never the real one. Skipped where the WebView2 runtime isn't
-// installed.
+// Integration tests for the daemon's WebView2 host offline (#200); Windows only.
+// BrowserHostOptions::offline blocks MusicKit JS so it times out after 15 s.
+// Uses a temp profile and skips via AM_TEST_SKIPPED if WebView2 is absent.
 
 #include "daemon/browser_host.hpp"
 
@@ -50,8 +38,6 @@ using namespace std::chrono_literals;
 
 namespace {
 
-// The page's own wait is 15 s; the browser's start and the page's load come
-// on top.
 constexpr auto kWait = 60s;
 
 class TempProfile {
@@ -78,7 +64,6 @@ class TempProfile {
     std::filesystem::path path_;
 };
 
-// on_page_event, from the web view's thread: wakes the "reactor" below.
 struct Wakes {
     std::mutex lock;
     std::condition_variable changed;
@@ -133,12 +118,8 @@ TEST_CASE("the WebView2 host runs the player page offline, and hears it") {
     }
     REQUIRE(host);
 
-    // Any token-shaped text will do: MusicKit never loads to check it.
     REQUIRE(host->set_developer_token(std::string("aaa.bbb.ccc")));
 
-    // The sign-in page is served to the user's own browser, so it doesn't
-    // wait for the player page: an address for each call, on one port (#289).
-    // Linux can't serve it yet, so there each call fails.
     const auto listener = am::pal::LoopbackListener::open();
     const bool serves = listener || listener.error() != std::errc::function_not_supported;
     host->sign_in();
@@ -154,12 +135,10 @@ TEST_CASE("the WebView2 host runs the player page offline, and hears it") {
         CHECK(events[0].text.substr(0, events[0].text.rfind('/')) ==
               events[1].text.substr(0, events[1].text.rfind('/')));
     }
-    // Cancelled, it says nothing, not even what nobody had taken yet.
     host->sign_in();
     host->cancel_sign_in();
     host->cancel_sign_in();
     CHECK(host->take_page_events().empty());
-    // Without the developer token there's no page to serve.
     host->forget_developer_token();
     CHECK_FALSE(host->has_developer_token());
     host->sign_in();
@@ -169,15 +148,13 @@ TEST_CASE("the WebView2 host runs the player page offline, and hears it") {
     CHECK(events[0].sign_in == PageSignIn::Failed);
     REQUIRE(host->set_developer_token(std::string("aaa.bbb.ccc")));
 
-    // The daemon's loop, as main_daemon.cpp runs it: take the events after
-    // every wake-up or idle pass.
     std::optional<PageEvent> error;
     const auto until = std::chrono::steady_clock::now() + kWait;
     int seen = 0;
     while (!error && std::chrono::steady_clock::now() < until) {
         wakes.wait_a_little(seen);
         for (PageEvent& event : host->take_page_events()) {
-            CHECK(event.kind != PageEventKind::SignIn); // no second answer
+            CHECK(event.kind != PageEventKind::SignIn);
             if (event.kind == PageEventKind::Error && !error) {
                 error = std::move(event);
             }
@@ -185,14 +162,11 @@ TEST_CASE("the WebView2 host runs the player page offline, and hears it") {
     }
     REQUIRE(error);
     CHECK(error->error == PageError::Network);
-    CHECK(error->load == 0); // about no song
+    CHECK(error->load == 0);
     CHECK(error->text.find("MusicKit JS did not load") != std::string::npos);
 }
 
 TEST_CASE("the WebView2 host's web view refuses every popup") {
-    // The host's own options (web_view_options()) on the real WebView2: the
-    // player page asks for a window, on Apple's sign-in and on our own page,
-    // and gets none, as allow_popup is left unset.
     const TempProfile profile;
     Wakes wakes;
     WebViewInbox inbox([&wakes] { wakes.wake(); });
@@ -210,7 +184,6 @@ TEST_CASE("the WebView2 host's web view refuses every popup") {
     REQUIRE(view);
     view->navigate(am::daemon::kPlayerUrl);
 
-    // Waits for news that `want` says yes to, and returns its load.
     const auto wait_for = [&](auto want) -> std::optional<am::pal::WebViewLoad> {
         const auto until = std::chrono::steady_clock::now() + kWait;
         int seen = 0;
@@ -242,14 +215,10 @@ TEST_CASE("the WebView2 host's web view refuses every popup") {
             return false;
         }).has_value();
     CHECK(answered);
-    CHECK(answer == "popup-test true true"); // window.open() gave null both times
+    CHECK(answer == "popup-test true true");
 }
 
 TEST_CASE("the player page warms Widevine up in WebView2 by itself") {
-    // As it loads, before any token or song (#390): it says how that went in
-    // a line the daemon logs. Whether this machine's runtime has Widevine
-    // isn't the point (an offline profile may have none), only that the
-    // warm-up runs and ends without a token, MusicKit or the network.
     const TempProfile profile;
     Wakes wakes;
     WebViewInbox inbox([&wakes] { wakes.wake(); });
@@ -287,5 +256,5 @@ TEST_CASE("the player page warms Widevine up in WebView2 by itself") {
     std::printf("%s\n", warm_up.c_str());
     CHECK(
         (warm_up == "widevine warm-up: ready" || warm_up.starts_with("widevine warm-up failed: ")));
-    CHECK(am_lines.empty()); // nothing for the daemon: it's only logged
+    CHECK(am_lines.empty());
 }

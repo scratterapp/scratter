@@ -1,8 +1,4 @@
-// The sign-in page's server in a daemon without CEF
-// (src/daemon/browser_host/sign_in_page_host.hpp, #289), on a fake listener:
-// what each client gets, how the sign-in ends, and that it stops at once.
-// What the page answers is in test_sign_in_server.cpp, and the real listener
-// in test_loopback_listener_linux.cpp and test_loopback_listener_win32.cpp.
+// SignInPageHost tests over a fake loopback listener (#289).
 
 #include "daemon/browser_host/sign_in_page_host.hpp"
 
@@ -81,21 +77,18 @@ constexpr std::string_view kDeveloperToken = "aaa.bbb.ccc";
 constexpr std::uint16_t kStranger = 666; // another user's client
 constexpr std::uint16_t kUnknown = 667;  // one the OS can't tell about
 
-// Far longer than anything here takes.
 constexpr auto kWait = 20s;
 
-// What one client sends, and what it got back.
 struct Client {
     std::uint16_t port = 1234;
-    std::deque<std::string> sends; // one piece per read
-    bool hangs = false;            // stays silent after them, instead of leaving
-    bool holds_back = false;       // sends nothing until the listener is stopped
+    std::deque<std::string> sends;
+    bool hangs = false;
+    bool holds_back = false;
     std::string got;
     bool read_from = false;
     bool closed = false;
 };
 
-// The network: clients waiting to be accepted, and a way to wait for things.
 struct Network {
     std::mutex mutex;
     std::condition_variable changed;
@@ -115,7 +108,6 @@ struct Network {
         }
         changed.notify_all();
     }
-    // Waits until `client` has been hung up on, and gives what it got.
     std::string answer_to(const std::shared_ptr<Client>& client) {
         connect(client);
         CHECK(wait([&] { return client->closed; }));
@@ -245,7 +237,6 @@ std::expected<bool, std::error_code> peer_is_ours(std::uint16_t server_port,
     return server_port == kPort && peer_port != kStranger;
 }
 
-// A sign-in on a fake network, with the events it pushed.
 struct SignIn {
     Network network;
     std::vector<PageEvent> events; // under network.mutex
@@ -263,7 +254,6 @@ struct SignIn {
               },
               times) {}
 
-    // The next event, or an empty one if none comes.
     PageEvent event() {
         if (!network.wait([this] { return !events.empty(); })) {
             return {};
@@ -300,7 +290,6 @@ struct SignIn {
         made->sends.push_back(std::move(request));
         return made;
     }
-    // Loads a new address, and gives the cookie it hands out.
     std::string load() {
         const std::string loaded = get(new_path());
         CHECK(loaded.starts_with("HTTP/1.1 303 "));
@@ -345,7 +334,6 @@ TEST_CASE("a sign-in from address to token, served without CEF", "[sign_in_page_
     CHECK(page.contains(kDeveloperToken));
     CHECK_FALSE(sign_in.host.ended());
 
-    // The token may come in any number of pieces.
     auto post = std::make_shared<Client>();
     for (const char c : SignIn::token_post(cookie)) {
         post->sends.emplace_back(1, c);
@@ -357,8 +345,6 @@ TEST_CASE("a sign-in from address to token, served without CEF", "[sign_in_page_
     CHECK(ended.user_token == "AkUhd+");
     CHECK(sign_in.host.ended());
 
-    // The done page is still served, and says when the token is saved. The page
-    // isn't, and there are no more addresses.
     CHECK(sign_in.host.saving());
     CHECK(sign_in.get("/done").contains("Saving your sign-in"));
     sign_in.host.saved(true);
@@ -381,7 +367,7 @@ TEST_CASE("the port closes a moment after the sign-in ends", "[sign_in_page_host
     CHECK(sign_in.get("/done").contains("Saving your sign-in"));
     sign_in.host.saved(false);
     CHECK(sign_in.network.wait([&] { return !sign_in.network.listening; }));
-    CHECK(sign_in.events_waiting() == 0); // running out then isn't a second ending
+    CHECK(sign_in.events_waiting() == 0);
 }
 
 TEST_CASE("a keyring that never answers doesn't keep the port open", "[sign_in_page_host]") {
@@ -405,7 +391,6 @@ TEST_CASE("only this user's programs are read from", "[sign_in_page_host]") {
         CHECK(sign_in.network.answer_to(theirs).empty());
         CHECK_FALSE(theirs->read_from);
     }
-    // They didn't use the address up.
     CHECK(sign_in.get(path).starts_with("HTTP/1.1 303 "));
 }
 
@@ -425,7 +410,6 @@ TEST_CASE("a request that isn't one is refused, and the next is served", "[sign_
     const std::string path = sign_in.new_path();
     CHECK(sign_in.network.answer_to(SignIn::client("nonsense\r\n\r\n"))
               .starts_with("HTTP/1.1 400 Bad Request\r\n"));
-    // One that leaves in the middle hears nothing.
     CHECK(sign_in.network.answer_to(SignIn::client("GET / HT")).empty());
     CHECK(sign_in.get(path).starts_with("HTTP/1.1 303 "));
     CHECK(sign_in.events_waiting() == 0);
@@ -492,7 +476,7 @@ TEST_CASE("a token that arrives while going away is wiped (#511)", "[sign_in_pag
     watching = true;
     sign_in.reset();
     watching = false;
-    CHECK(late->got.starts_with("HTTP/1.1 200 OK\r\n")); // it was read, and taken
+    CHECK(late->got.starts_with("HTTP/1.1 200 OK\r\n"));
     CHECK(freed_with_token == 0);
 }
 

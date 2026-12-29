@@ -1,41 +1,12 @@
-// MediaControls on Windows: SystemMediaTransportControls (SMTC), the API behind
-// the Windows 11 media flyout, the lock screen's player and the keyboard's media
-// keys (spec section 3.4.1, issue #9).
+// MediaControls via Windows SystemMediaTransportControls (SMTC, #9, spec 3.4.1).
 //
-// SMTC belongs to a window: a desktop program gets it with
-// ISystemMediaTransportControlsInterop::GetForWindow(hwnd). The daemon has no
-// window, so it makes a hidden one. Not a message-only window (HWND_MESSAGE),
-// which GetForWindow refuses with E_INVALIDARG, but a plain top-level window
-// that's never shown. A top-level window gets broadcast messages (a setting
-// changed, the session is ending), and a program that sends one waits for every
-// window to answer, so this one needs a thread pumping its messages. That's
-// the window thread below, and it owns everything SMTC.
-//
-// Three kinds of thread meet here:
-//
-//   reactor thread   calls open(), the setters and the callback. The setters
-//                    write what they want shown into `wanted` and post the
-//                    window a message; they never touch SMTC themselves.
-//   window thread    owns the hidden window and every SMTC object. On that
-//                    message it shows what `wanted` says.
-//   WinRT threads    SMTC raises ButtonPressed and
-//                    PlaybackPositionChangeRequested on threads from its own
-//                    pool. The handlers turn them into MediaRequests and drop
-//                    them in the Inbox.
-//
-// The Inbox has to reach the reactor thread, and the reactor's one cross-thread
-// door, wake(), already belongs to the Ctrl-C handler (console_shutdown.cpp).
-// So the Inbox has a pipe of its own: the reactor watches the read end with
-// one overlapped ReadFile always pending, and the first request since the last
-// drain writes a byte into the other end. The read finishes, the reactor runs
-// our callback on its thread, and that takes every request waiting and passes
-// them on. This is the self-pipe trick, done with a completion port.
-//
-// The WinRT calls go through the raw ABI with WRL (ComPtr, HString) rather than
-// C++/WinRT. C++/WinRT reports failures by throwing, and the project builds
-// with exceptions off; every ABI call returns an HRESULT instead. (WRL's
-// Callback() is spelled out in full below because MediaControls::Callback, our
-// request callback type, hides it inside the member functions.)
+// SMTC binds to a plain hidden top-level window (HWND_MESSAGE fails
+// GetForWindow with E_INVALIDARG), owned by a dedicated window thread that
+// pumps broadcast messages. The reactor thread only updates `wanted` and posts
+// kShowWanted. WinRT button/seek handlers run on pool threads and push into
+// Inbox, which wakes the reactor via a private self-pipe (Reactor::wake() is
+// owned by console_shutdown.cpp). Uses raw WRL ABI because exceptions are off;
+// Microsoft::WRL::Callback is qualified because MediaControls::Callback shadows it.
 
 #include "app_user_model_id.hpp"
 #include "media_controls.hpp"
@@ -87,19 +58,13 @@ using SeekHandler =
     foundation::ITypedEventHandler<media::SystemMediaTransportControls*,
                                    media::PlaybackPositionChangeRequestedEventArgs*>;
 
-// Messages the reactor thread posts to the window thread.
-constexpr UINT kShowWanted = WM_APP + 1; // `wanted` changed
-constexpr UINT kQuit = WM_APP + 2;       // tear down and end the thread
+constexpr UINT kShowWanted = WM_APP + 1;
+constexpr UINT kQuit = WM_APP + 2;
 
-// While playing, the window thread sends the position this often, so the
-// flyout's progress bar doesn't drift far from where playback is.
 constexpr UINT kTimelineTimerMs = 5000;
 constexpr UINT_PTR kTimelineTimer = 1;
 
-// Windows can miss a status and timeline sent in the first moments after a new
-// track (#323: the flyout found the session by its title and kept showing
-// Stopped with no length). So once after each track change, this long
-// afterwards, the window thread sends the status and timeline again.
+// Flyout can miss status/timeline sent right after a track change (#323).
 constexpr UINT kResendDelayMs = 300;
 constexpr UINT_PTR kResendTimer = 2;
 
@@ -109,8 +74,7 @@ std::error_code os_error(DWORD code) noexcept {
     return {static_cast<int>(code), std::system_category()};
 }
 
-// A failed HRESULT as an error_code: a Win32 error carries its own code, the
-// way GetLastError() would; anything else keeps the whole HRESULT.
+// Unwrap Win32 HRESULTs; keep other HRESULTs verbatim.
 std::error_code hr_error(HRESULT hr) noexcept {
     if (HRESULT_FACILITY(hr) == FACILITY_WIN32) {
         return os_error(static_cast<DWORD>(HRESULT_CODE(hr)));
@@ -122,8 +86,6 @@ NativeHandle handle_of(HANDLE h) noexcept {
     return NativeHandle{reinterpret_cast<std::intptr_t>(h)};
 }
 
-// UTF-8 to UTF-16. Bad bytes become U+FFFD instead of failing: a garbled
-// title is better than none.
 std::wstring widen(std::string_view text) {
     if (text.empty() || text.size() > 0x7fff'ffff) {
         return {};
@@ -147,7 +109,7 @@ HString hstring(std::string_view text) {
     return result;
 }
 
-// SMTC counts time in 100 ns ticks.
+// SMTC uses 100 ns ticks.
 foundation::TimeSpan ticks(std::chrono::microseconds time) noexcept {
     return foundation::TimeSpan{time.count() * 10};
 }
@@ -155,7 +117,7 @@ foundation::TimeSpan ticks(std::chrono::microseconds time) noexcept {
 media::MediaPlaybackStatus status_of(common::PlaybackState state) noexcept {
     switch (state) {
     case common::PlaybackState::Playing:
-    case common::PlaybackState::Buffering: // the same to the desktop, as on Linux
+    case common::PlaybackState::Buffering:
         return media::MediaPlaybackStatus_Playing;
     case common::PlaybackState::Paused:
         return media::MediaPlaybackStatus_Paused;
@@ -170,9 +132,7 @@ HRESULT activation_factory(PCWSTR class_name, ComPtr<Interface>& factory) {
     return ::RoGetActivationFactory(HStringReference(class_name).Get(), IID_PPV_ARGS(&factory));
 }
 
-// Requests from the WinRT threads, waiting for the reactor thread. Shared with
-// the event handlers, so a handler still running while the controls close
-// can't write into freed memory.
+// Shared with WinRT handlers so late callbacks don't outlive Inbox.
 class Inbox {
   public:
     explicit Inbox(HANDLE write_end) noexcept : write_end_(write_end) {}
@@ -180,8 +140,6 @@ class Inbox {
     Inbox(const Inbox&) = delete;
     Inbox& operator=(const Inbox&) = delete;
 
-    // Any thread. Only the first request since the last take() writes to the
-    // pipe; the reactor drains everything at once.
     void push(const MediaRequest& request) {
         bool signal = false;
         {
@@ -196,7 +154,6 @@ class Inbox {
         }
     }
 
-    // Reactor thread.
     std::vector<MediaRequest> take() {
         std::lock_guard guard(lock_);
         signalled_ = false;
@@ -210,9 +167,6 @@ class Inbox {
     bool signalled_ = false;
 };
 
-// A pipe only this user can open, both ends in this process. The read end is
-// overlapped so the reactor can watch it; the write end is a plain blocking
-// handle (a one-byte write into an empty pipe never waits).
 struct PipePair {
     HANDLE read = INVALID_HANDLE_VALUE;
     HANDLE write = INVALID_HANDLE_VALUE;
@@ -224,7 +178,7 @@ std::expected<PipePair, std::error_code> make_pipe() {
                               std::to_wstring(::GetCurrentProcessId()) + L"-" +
                               std::to_wstring(counter.fetch_add(1));
 
-    // Owner only, nobody else, and no inherited entries.
+    // Owner-only protected DACL.
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;OW)", SDDL_REVISION_1,
                                                                 &descriptor, nullptr)) {
@@ -233,8 +187,6 @@ std::expected<PipePair, std::error_code> make_pipe() {
     SECURITY_ATTRIBUTES attributes{sizeof(attributes), descriptor, FALSE};
 
     PipePair pipe;
-    // FILE_FLAG_FIRST_PIPE_INSTANCE and one instance: if anyone else had the
-    // name, this fails, and once our write end connects nobody else can.
     pipe.read = ::CreateNamedPipeW(
         name.c_str(), PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 64, 0,
@@ -253,8 +205,6 @@ std::expected<PipePair, std::error_code> make_pipe() {
     return pipe;
 }
 
-// What the reactor thread wants the desktop to show. The window thread copies
-// it under `lock` and shows the parts whose version moved.
 struct Wanted {
     std::optional<TrackInfo> track;
     std::uint64_t track_version = 0;
@@ -273,11 +223,9 @@ struct MediaControls::Impl {
     std::expected<void, std::error_code> start();
     void post_wanted();
 
-    // Reactor thread: the pipe and the requests that come through it.
     void read_next();
     void on_pipe(const IoEvent& event);
 
-    // Window thread.
     static DWORD WINAPI thread_main(void* self) noexcept;
     HRESULT set_up_smtc();
     void run_window();
@@ -297,16 +245,14 @@ struct MediaControls::Impl {
     bool reading = false;
     bool watching = false;
 
-    // The window thread, and what it says once it's ready (or failed).
     HANDLE thread = nullptr;
     HANDLE ready = nullptr;
     HWND window = nullptr;
     HRESULT setup_result = E_FAIL;
 
-    std::mutex lock; // guards wanted and show_posted
+    std::mutex lock;
     Wanted wanted;
     bool show_posted = false;
-    // set_position() runs every tick, so it skips the lock and the message.
     std::atomic<std::int64_t> position_us{0};
 
     // Window thread only.
@@ -317,7 +263,6 @@ struct MediaControls::Impl {
     EventRegistrationToken seek_token{};
     Wanted shown;
     bool shown_once = false;
-    // Whether the next resend_status() is for a first track (see there).
     SmtcFirstTrack first_track;
     bool timer_running = false;
 };
@@ -353,13 +298,9 @@ std::expected<void, std::error_code> MediaControls::Impl::start() {
     const HANDLE waits[] = {ready, thread};
     ::WaitForMultipleObjects(2, waits, FALSE, INFINITE);
     if (FAILED(setup_result)) {
-        // The thread cleaned up after itself and is ending.
         ::WaitForSingleObject(thread, INFINITE);
         ::CloseHandle(thread);
         thread = nullptr;
-        // Anything that kept us from getting SMTC for the window (no WinRT
-        // media on this edition, no desktop to make a window on) means there
-        // are no media controls here.
         return std::unexpected(make_error(std::errc::function_not_supported));
     }
     return {};
@@ -372,8 +313,6 @@ MediaControls::Impl::~Impl() {
         ::CloseHandle(thread);
     }
     if (watching) {
-        // A packet still on its way carries a key nobody owns now and is
-        // dropped without touching read_ov.
         [[maybe_unused]] auto ignored = reactor.unwatch(handle_of(read_end));
     }
     if (reading) {
@@ -392,8 +331,7 @@ MediaControls::Impl::~Impl() {
 
 void MediaControls::Impl::read_next() {
     ::ResetEvent(read_ov.hEvent);
-    // Without FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, a read that finishes at
-    // once still queues a packet, so both outcomes end up in on_pipe().
+    // Without FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, sync reads still queue an IOCP packet.
     const BOOL done = ::ReadFile(read_end, read_buffer, sizeof(read_buffer), nullptr, &read_ov);
     reading = done != 0 || ::GetLastError() == ERROR_IO_PENDING;
 }
@@ -404,18 +342,15 @@ void MediaControls::Impl::on_pipe(const IoEvent& event) {
     }
     reading = false;
     if (event.error != 0) {
-        return; // cancelled, or the pipe broke: no more requests
+        return;
     }
     read_next();
-    // Runs the callback last: it may do anything the reactor allows, but not
-    // destroy these controls (the header forbids that).
     for (const MediaRequest& request : inbox->take()) {
         on_request(request);
     }
 }
 
 void MediaControls::Impl::post_wanted() {
-    // Under the lock, so two setters in a row post one message.
     if (!show_posted) {
         show_posted = true;
         ::PostMessageW(window, kShowWanted, 0, 0);
@@ -427,7 +362,7 @@ DWORD WINAPI MediaControls::Impl::thread_main(void* raw) noexcept {
     const HRESULT init = ::RoInitialize(RO_INIT_MULTITHREADED);
     self->setup_result = FAILED(init) ? init : self->set_up_smtc();
     const bool ok = SUCCEEDED(self->setup_result);
-    ::SetEvent(self->ready); // after this, open() may return
+    ::SetEvent(self->ready);
     if (ok) {
         self->run_window();
     }
@@ -440,9 +375,7 @@ DWORD WINAPI MediaControls::Impl::thread_main(void* raw) noexcept {
 
 namespace {
 
-// The hidden window's messages. Closing it isn't ours to allow: `taskkill`
-// without /F sends WM_CLOSE to a program's windows, and losing the media keys
-// is all that would come of it.
+// Ignore `taskkill` without /F so we don't lose media keys.
 LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_CLOSE) {
         return 0;
@@ -486,10 +419,7 @@ HRESULT MediaControls::Impl::set_up_smtc() {
         return hr;
     }
 
-    // Next and previous are always on (#290): the daemon moves through its
-    // play queue, and decides what a press does when there's nothing to move
-    // to (Next on the last item stops, Previous starts the item over).
-    // Seeking is allowed whenever the track has a length (show_timeline).
+    // Always enable Next/Previous; the daemon handles queue boundaries (#290).
     smtc->put_IsPlayEnabled(true);
     smtc->put_IsPauseEnabled(true);
     smtc->put_IsStopEnabled(true);
@@ -499,8 +429,6 @@ HRESULT MediaControls::Impl::set_up_smtc() {
     display->put_Type(media::MediaPlaybackType_Music);
     display->Update();
 
-    // The keyboard's single play/pause key arrives as Play or Pause, whichever
-    // fits the status we last set, so PlayPause never comes from Windows.
     std::shared_ptr<Inbox> box = inbox;
     hr = smtc->add_ButtonPressed(
         Microsoft::WRL::Callback<ButtonHandler>(
@@ -528,7 +456,7 @@ HRESULT MediaControls::Impl::set_up_smtc() {
                     box->push({.kind = Kind::Previous});
                     break;
                 default:
-                    break; // record, fast forward, rewind, channel up/down
+                    break;
                 }
                 return S_OK;
             })
@@ -602,7 +530,7 @@ void MediaControls::Impl::show_wanted() {
     }
     if (track_changed) {
         first_track.track_changed(shown.track.has_value());
-        ::SetTimer(window, kResendTimer, kResendDelayMs, nullptr); // restarts if running
+        ::SetTimer(window, kResendTimer, kResendDelayMs, nullptr);
     }
 
     const bool playing = shown.state == common::PlaybackState::Playing ||
@@ -635,7 +563,6 @@ void MediaControls::Impl::show_track(const std::optional<TrackInfo>& track) {
         }
     }
 
-    // The flyout fetches the cover art from the link itself.
     ComPtr<streams::IRandomAccessStreamReference> artwork;
     if (!track->artwork_url.empty()) {
         ComPtr<foundation::IUriRuntimeClassFactory> uris;
@@ -648,7 +575,7 @@ void MediaControls::Impl::show_track(const std::optional<TrackInfo>& track) {
             references->CreateFromUri(uri.Get(), &artwork);
         }
     }
-    display->put_Thumbnail(artwork.Get()); // null clears the old one
+    display->put_Thumbnail(artwork.Get());
     display->Update();
 }
 
@@ -663,8 +590,7 @@ void MediaControls::Impl::show_timeline() {
         FAILED(instance.As(&timeline))) {
         return;
     }
-    // No length (the test tone, or nothing loaded): all zeros, which hides the
-    // progress bar and leaves nowhere to seek to.
+    // All zeros hides the progress bar and disables seeking when length is unknown.
     using std::chrono::microseconds;
     const microseconds length =
         shown.track ? std::max(shown.track->length, microseconds{0}) : microseconds{0};
@@ -678,18 +604,12 @@ void MediaControls::Impl::show_timeline() {
     smtc2->UpdateTimelineProperties(timeline.Get());
 }
 
-// Window thread: the status and timeline again, a moment after a track change
-// (see kResendDelayMs).
 void MediaControls::Impl::resend_status() {
     if (!shown_once) {
         return;
     }
-    // Setting the status it already has does nothing (CI kept Stopped after a
-    // second Paused), so for the first track (see smtc_first_track.hpp) go
-    // through another one first. Only then: the flyout draws any status in between, Stopped as
-    // a flash to Stopped and Changing as the app's name in place of the song,
-    // and later tracks don't need it (#323 was a session the desktop had only
-    // just found). Changing is the status for moving between tracks.
+    // Setting an unchanged status is a no-op; bounce through Changing once for
+    // the first track so the flyout doesn't stay stuck on Stopped (#323).
     if (first_track.take()) {
         smtc->put_PlaybackStatus(media::MediaPlaybackStatus_Changing);
     }
@@ -726,8 +646,7 @@ MediaControls::open(Reactor& reactor, Callback on_request, std::string_view name
     if (name.empty()) {
         return std::unexpected(make_error(std::errc::invalid_argument));
     }
-    // Before the SMTC session exists: the flyout names the app by this ID (#353). A
-    // failure only leaves it as "Unknown app", so the controls still open.
+    // Must precede SMTC session creation so the flyout shows our app name (#353).
     static_cast<void>(set_process_app_user_model_id());
     auto impl = std::make_unique<Impl>(reactor, std::move(on_request));
     auto started = impl->start();
@@ -776,7 +695,7 @@ void MediaControls::seeked(std::chrono::microseconds position) {
 }
 
 void MediaControls::set_volume(std::uint8_t) {
-    // SMTC has no volume, and Windows never asks to change it.
+    // SMTC has no volume.
 }
 
 } // namespace am::pal

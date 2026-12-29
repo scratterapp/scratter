@@ -231,6 +231,22 @@ pieces, then the last 24 pieces (7.7 MB) again:
 16 MB holds about 8 minutes at 256 kbps, so most songs can repeat without being
 downloaded again.
 
+Then with an `<audio>` element playing a tone, into a real PipeWire at 256 frames a
+step, two runs of 60 seconds each. These don't compare with the tables above, which
+had no element and no sound server:
+
+| Date | Change | CPU playing |
+| --- | --- | --- |
+| 2026-12-28 | The change above | 6.7% and 6.6% |
+| 2026-12-28 | Chromium's silent output asks the page for 4096 frames at a time instead of 1024 | 4.7% and 5.2% |
+
+These are from a cloud container, before the fixes to the worklet that came with the
+same change, and without the daemon's own PipeWire stream, which keeps PipeWire at
+1024 frames a step. After the fixes, three runs each in the same container, which was
+busier: 6.3%, 6.6% and 6.2%, against 8.0%, 8.4% and 8.6% without the change. On
+robbie's PC with Apple Music: 4.0% and 4.2% before the fixes and 4.1% to 4.3% with all
+but the last of them, against 4.4% and 4.8% without the change.
+
 ## Windows
 
 kero's laptop, 2026-12-24: Windows 11, Core i9-13900H (14 cores), 16 GB RAM,

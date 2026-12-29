@@ -21,15 +21,10 @@ namespace am::pal {
 
 namespace {
 
-// Where browsers keep the Widevine CDM on Windows, below a known folder. Each
-// of these holds one folder per version (manifest.json and
-// _platform_specific\win_x64\widevinecdm.dll inside). The component updater
-// writes the first kind into the browser's profile; Chrome also bundles a copy
-// next to its own program, in a folder named after Chrome's version.
 struct CdmPlace {
     const KNOWNFOLDERID* base;
-    std::wstring_view versions; // the folder with one subfolder per version
-    std::wstring_view inside;   // the CDM's folder inside that version folder
+    std::wstring_view versions;
+    std::wstring_view inside;
 };
 
 constexpr std::array<CdmPlace, 5> kCdmPlaces = {{
@@ -40,7 +35,6 @@ constexpr std::array<CdmPlace, 5> kCdmPlaces = {{
     {&FOLDERID_LocalAppData, L"Microsoft\\Edge\\User Data\\WidevineCdm", L""},
 }};
 
-// GetModuleFileNameW's buffer can't grow past the longest path Windows allows.
 constexpr DWORD kMaxPathChars = 32768;
 
 std::error_code os_error(DWORD code) { return {static_cast<int>(code), std::system_category()}; }
@@ -57,7 +51,6 @@ std::expected<std::filesystem::path, std::error_code> known_folder(const KNOWNFO
     return folder;
 }
 
-// "155.0.8059.85" as numbers, or nothing if the name isn't a version.
 std::optional<std::vector<unsigned>> parse_version(std::wstring_view name) {
     std::vector<unsigned> parts;
     std::string digits;
@@ -84,8 +77,6 @@ std::optional<std::vector<unsigned>> parse_version(std::wstring_view name) {
     return parts;
 }
 
-// The newest version folder under `versions` whose `inside` folder has a
-// manifest.json in it.
 std::optional<std::filesystem::path> newest_cdm(const std::filesystem::path& versions,
                                                 std::wstring_view inside) {
     std::error_code error;
@@ -126,7 +117,6 @@ std::expected<std::filesystem::path, std::error_code> executable_dir() {
             exe.resize(written);
             return std::filesystem::path(exe).parent_path();
         }
-        // Cut short: the path didn't fit.
         if (size >= kMaxPathChars) {
             return std::unexpected(std::make_error_code(std::errc::filename_too_long));
         }
@@ -161,13 +151,10 @@ std::expected<std::filesystem::path, std::error_code> find_widevine_cdm() {
     return std::unexpected(std::make_error_code(std::errc::no_such_file_or_directory));
 }
 
-// Chromium's sandbox on Windows needs nothing set up beforehand: it uses
-// restricted tokens and job objects every Windows version we run on has.
 std::expected<void, std::string> check_browser_sandbox(const std::filesystem::path&) { return {}; }
 
 std::expected<void, std::error_code> make_owner_only(const std::filesystem::path& file) {
-    // Opened to append, so a log that's there keeps its lines. A file that
-    // can't be created fails below, with the error permissions() gets.
+    // Append mode preserves existing log contents.
     std::ofstream(file, std::ios::app).close();
     std::error_code error;
     std::filesystem::permissions(

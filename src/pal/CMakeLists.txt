@@ -57,6 +57,7 @@ target_include_directories(am_pal PUBLIC
 )
 target_link_libraries(am_pal PUBLIC am_common)
 if(AM_WITH_QTWEBENGINE)
+    target_compile_definitions(am_pal PRIVATE AM_WITH_QTWEBENGINE) # pipewire_sink.cpp
     # The web view, apart from am_pal so only the daemon loads QtWebEngine, and
     # am-ui and the tools start without it.
     # 6.7 is the first whose scheme handlers can read a request's body.

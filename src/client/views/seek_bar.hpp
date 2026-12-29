@@ -22,9 +22,7 @@ class SeekBar {
     void draw(const char* id, ImDrawList& draw, ImVec2 at, float width, float height,
               std::uint64_t daemon_position, std::uint64_t length, DaemonLink& link);
 
-    // Goes `skips` times kSkipMicros on, or back when it's negative, from the place
-    // shown and no further than either end (#747). Nothing without a length, or
-    // while the bar is held. Call after follow().
+    // Skips by skips * kSkipMicros (clamped, no-op while held); call after follow().
     void skip(int skips, std::uint64_t daemon_position, std::uint64_t length, DaemonLink& link);
 
     void hide() noexcept { held_ = false; }
@@ -51,8 +49,6 @@ class SeekBar {
     RequestId results_after_ = 0;
 };
 
-// Draws end_clock()'s `text` at `at` in the font in use, as a button that
-// switches `left`.
 void draw_end_clock(ImDrawList& draw, ImVec2 at, const std::string& text, bool& left);
 
 } // namespace am::client

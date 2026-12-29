@@ -290,7 +290,6 @@ TEST_CASE("a queue item says who added it at offset 9, and 0 is the user", "[ipc
         CHECK(decode_body<QueueItem>(payload).has_value() == (byte <= 2));
     }
 
-    // Through a whole list, too.
     const std::array items{QueueItem{.catalog_id = 7,
                                      .source = TrackSource::Catalog,
                                      .added_by = AddedBy::Station,
@@ -334,7 +333,7 @@ TEST_CASE("PlayStationBody carries a station's id and refuses anything else (#48
     }
 
     PlayStationBody after = *body;
-    after.id.back() = 'x'; // bytes after the id
+    after.id.back() = 'x';
     CHECK(round_trip(Opcode::PlayStationReq, after).error() == BodyError::BadValue);
 
     const std::vector<std::byte> bytes(sizeof(PlayStationBody) + 1);
@@ -620,7 +619,7 @@ TEST_CASE("AuthStatusBody takes a problem and reserved bytes from a later daemon
 }
 
 TEST_CASE("PlaybackProblemBody round-trips every problem", "[ipc][messages]") {
-    for (std::uint8_t value = 0; value <= static_cast<std::uint8_t>(PlaybackProblem::SongFailed);
+    for (std::uint8_t value = 0; value <= static_cast<std::uint8_t>(PlaybackProblem::SignInRefused);
          ++value) {
         const PlaybackProblem problem{value};
         const auto received = round_trip(Opcode::PlaybackProblemEvent,
@@ -630,6 +629,7 @@ TEST_CASE("PlaybackProblemBody round-trips every problem", "[ipc][messages]") {
     }
     CHECK(static_cast<int>(Opcode::PlaybackProblemEvent) == 0x83);
     CHECK(static_cast<int>(PlaybackProblem::SongFailed) == 9);
+    CHECK(static_cast<int>(PlaybackProblem::SignInRefused) == 10);
 }
 
 TEST_CASE("PlaybackProblemBody takes a problem and reserved bytes from a later daemon",
@@ -910,12 +910,10 @@ TEST_CASE("QueueRemoveBody names a position and a revision", "[ipc][messages][qu
     CHECK(bytes[4] == std::byte{0x04}); // revision
     CHECK(bytes[7] == std::byte{0x01});
 
-    // Any revision is fine: it wraps.
     CHECK(round_trip(Opcode::QueueRemoveReq,
                      QueueRemoveBody{.index = 0, .revision = 0xFFFF'FFFF, .reserved = {}})
               .has_value());
 
-    // No queue has an item there.
     for (const std::uint32_t index : {4095U, kNoQueueIndex}) {
         CHECK(round_trip(Opcode::QueueRemoveReq,
                          QueueRemoveBody{.index = index, .revision = 1, .reserved = {}})
@@ -956,7 +954,6 @@ TEST_CASE("QueuePlayItemBody names a position and a revision", "[ipc][messages][
     CHECK(bytes[4] == std::byte{0x04}); // revision
     CHECK(bytes[7] == std::byte{0x01});
 
-    // No queue has an item there.
     for (const std::uint32_t index : {4095U, kNoQueueIndex}) {
         CHECK(round_trip(Opcode::QueuePlayItemReq,
                          QueuePlayItemBody{.index = index, .revision = 1, .reserved = {}})

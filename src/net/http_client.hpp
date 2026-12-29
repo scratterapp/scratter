@@ -75,6 +75,11 @@ class HttpClient {
         std::chrono::milliseconds connect_timeout{std::chrono::seconds{10}};
     };
 
+    // Sets up libcurl on the calling thread, once; create() does it otherwise. Call it before
+    // starting a thread that may outlive main(): OpenSSL only frees what setup left on a thread
+    // that has ended, or is the one exiting (#816).
+    static void init() noexcept;
+
     [[nodiscard]] static std::expected<std::unique_ptr<HttpClient>, std::error_code>
     create(Callback on_done, Options options);
     [[nodiscard]] static std::expected<std::unique_ptr<HttpClient>, std::error_code>

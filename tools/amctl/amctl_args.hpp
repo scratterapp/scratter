@@ -697,6 +697,8 @@ struct Coverage {
         return "no keyring";
     case PlaybackProblem::NoToken:
         return "no developer token";
+    case PlaybackProblem::SignInRefused:
+        return "Apple isn't taking the sign-in";
     case PlaybackProblem::SongFailed:
         break;
     }

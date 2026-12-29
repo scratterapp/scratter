@@ -205,7 +205,7 @@ TEST_CASE("Left and Right change the song, and with Shift the place in it (#747)
           "[now_playing][keys]") {
     am::client::PlayerKeys keys;
     keys.press_sideways(true, false, false);
-    keys.press_sideways(true, false, true); // held down
+    keys.press_sideways(true, false, true);
     keys.press_sideways(false, false, false);
     CHECK(keys.next_presses == 1);
     CHECK(keys.previous_presses == 1);
@@ -246,7 +246,7 @@ TEST_CASE("what's wrong with a song draws at every window size", "[now_playing][
     for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{320.0f, 240.0f}}) {
         const Headless imgui{size};
         Scene scene{size};
-        for (int value = 0; value <= static_cast<int>(PlaybackProblem::SongFailed); ++value) {
+        for (int value = 0; value <= static_cast<int>(PlaybackProblem::SignInRefused); ++value) {
             scene.state.playback_problem = static_cast<PlaybackProblem>(value);
             scene.frame();
         }
@@ -311,7 +311,7 @@ TEST_CASE("left and right ask for Previous and Next, one request a press", "[now
     }
 
     before = scene.mark();
-    scene.keys.shuffle = true; // S (#748)
+    scene.keys.shuffle = true;
     scene.frame();
     CHECK(scene.view.shuffle_shown());
     answer = scene.answer_to(before + 1);
@@ -321,7 +321,7 @@ TEST_CASE("left and right ask for Previous and Next, one request a press", "[now
     }
 
     before = scene.mark();
-    scene.keys.repeat = true; // R
+    scene.keys.repeat = true;
     scene.frame();
     CHECK(scene.view.repeat_shown() == am::common::RepeatMode::All);
     answer = scene.answer_to(before + 1);
@@ -332,7 +332,7 @@ TEST_CASE("left and right ask for Previous and Next, one request a press", "[now
 
     before = scene.mark();
     scene.state.track_duration_micros = 200'000'000;
-    scene.keys.skips = 1; // Shift+Right (#747)
+    scene.keys.skips = 1;
     scene.frame();
     answer = scene.answer_to(before + 1);
     CHECK(answer.has_value());
@@ -866,13 +866,12 @@ TEST_CASE("the position bar comes after Library for the keyboard", "[now_playing
     }
     scene.press(ImGuiKey_Space);
     scene.press(ImGuiKey_RightArrow);
-    CHECK(scene.link->stop() == before + 1); // nothing asked while it's held
+    CHECK(scene.link->stop() == before + 1);
     scene.press(ImGuiKey_Space);
     const auto answer = scene.answer_to(before + 2);
     REQUIRE(answer.has_value());
     CHECK(answer->command == Command::Seek);
 
-    // Escape on a held bar only lets go of it. The next one leaves (#376).
     scene.press(ImGuiKey_Space);
     scene.press(ImGuiKey_RightArrow);
     scene.press(ImGuiKey_Escape);
@@ -892,14 +891,14 @@ TEST_CASE("the time after the position bar switches to the time left (#721)",
     scene.state.track_duration_micros = 263'000'000;
     scene.state.position_micros = 83'000'000;
     const RequestId before = scene.mark();
-    for (int i = 0; i < 4; ++i) { // the one after the bar
+    for (int i = 0; i < 4; ++i) {
         scene.press(ImGuiKey_Tab);
     }
     scene.press(ImGuiKey_Space);
     CHECK(scene.view.time_left());
     scene.press(ImGuiKey_Space);
     CHECK_FALSE(scene.view.time_left());
-    CHECK(scene.link->stop() == before + 1); // it asked the daemon for nothing
+    CHECK(scene.link->stop() == before + 1);
 }
 
 TEST_CASE("focus_repeat says when the focus is somewhere else", "[now_playing][repeat]") {
@@ -947,10 +946,8 @@ TEST_CASE("the volume mutes and follows the wheel (#612)", "[now_playing][view]"
         found = scene.link->stop() == before + 2;
     }
     REQUIRE(found);
-    // An answer to something later: the view is back to the daemon's 40.
     scene.state.last_result = {.id = scene.link->stop(), .command = Command::Stop};
     scene.frame();
-    // "VOL" is at the left end of the same row.
     at.y += 6.0f;
     bool muted = false;
     for (int x = 240; x < 480 && !muted; x += 6) {

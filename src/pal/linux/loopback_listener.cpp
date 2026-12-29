@@ -1,10 +1,5 @@
-// Linux implementation of LoopbackListener and LoopbackConnection
-// (src/pal/interfaces/loopback_listener.hpp).
-//
-// Every socket is non-blocking. A call tries its operation, and when that
-// would block, poll()s the socket and the listener's stop event until the
-// deadline. The stop event is an eventfd nobody ever reads, so once stop() has
-// written to it, it stays readable: that wait and every later one ends.
+// Linux LoopbackListener/LoopbackConnection using non-blocking sockets and poll().
+// Stop uses an unread eventfd so stop() stays latched and wakes every wait.
 
 #include "loopback_listener.hpp"
 
@@ -54,8 +49,7 @@ class UniqueFd {
     int fd_;
 };
 
-// The milliseconds until `deadline`, rounded up so a wait never ends just
-// before it.
+// Rounded up so poll() doesn't wake just before the deadline.
 int wait_ms(Deadline deadline) {
     const auto left =
         std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
@@ -64,8 +58,7 @@ int wait_ms(Deadline deadline) {
     return static_cast<int>(std::clamp<long long>(left.count(), 0, kMost));
 }
 
-// Calls `attempt` until it doesn't fail with EAGAIN, waiting for `events` on
-// `socket` in between. `attempt` gives a std::expected with an errno.
+// Retries `attempt` on EAGAIN/EINTR while polling `socket` and `stop`.
 template <typename Attempt>
 auto wait_for(int stop, int socket, short events, Deadline deadline, Attempt attempt)
     -> std::expected<typename decltype(attempt())::value_type, std::error_code> {
@@ -102,7 +95,6 @@ struct LoopbackConnection::Impl {
 };
 
 struct LoopbackListener::Impl {
-    // Not inherited by programs the daemon starts.
     UniqueFd stop{::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)};
     UniqueFd socket{::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0)};
     std::uint16_t port = 0;
@@ -191,13 +183,9 @@ std::expected<LoopbackConnection, std::error_code> LoopbackListener::accept(Dead
             socklen_t length = sizeof(peer);
             UniqueFd accepted(::accept4(socket, reinterpret_cast<sockaddr*>(&peer), &length,
                                         SOCK_CLOEXEC | SOCK_NONBLOCK));
-            // EAGAIN goes round again, which checks the deadline however many
-            // of these come, and finds the next client if one is waiting.
             if (!accepted.valid()) {
-                // ECONNABORTED: it has gone again.
                 return std::unexpected(errno == ECONNABORTED ? EAGAIN : errno);
             }
-            // Only from 127.0.0.1 (see accept() in the interface).
             if (peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
                 return std::unexpected(EAGAIN);
             }

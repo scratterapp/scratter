@@ -46,6 +46,8 @@ jobs:
       win32: ${{ steps.filter.outputs.win32 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: filter
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
@@ -84,6 +86,7 @@ jobs:
         with:
           # The whole history, so both ends of the commit range are here.
           fetch-depth: 0
+          persist-credentials: false
       - name: Test the script
         run: python3 -I tools/check_rules/test_check_rules.py
       - name: Repo rules
@@ -140,6 +143,7 @@ jobs:
         with:
           # linux-debug needs the base branch too, for the coverage diff.
           fetch-depth: ${{ env.PRESET == 'linux-debug' && '0' || '1' }}
+          persist-credentials: false
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -249,6 +253,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -352,6 +358,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2 # the base, to see what changed
+          persist-credentials: false
       - name: Install build tools
         run: |
           sudo install -d -m 0755 /etc/apt/keyrings
@@ -417,6 +424,8 @@ jobs:
       CCACHE_MAXSIZE: 500M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -443,6 +452,14 @@ jobs:
           key: ccache-linux-release-${{ github.sha }}
       - name: Check the budgets
         run: python3 -I tools/perf/check_budgets.py --build build/linux-release
+      - name: Check hardening
+        run: |
+          daemon=build/linux-release/scratterd
+          readelf -hW "$daemon" | grep -q 'Position-Independent Executable'
+          readelf -lW "$daemon" | grep -q GNU_RELRO
+          readelf -dW "$daemon" | grep -q BIND_NOW
+          nm -D "$daemon" | grep -q __stack_chk_fail
+          nm -D "$daemon" | grep -q '_chk@'
 
   # Builds the daemon with CEF (the linux-cef preset) so the CEF host keeps
   # compiling, in a debug build and in the optimized one we measure and listen
@@ -467,6 +484,8 @@ jobs:
       CEF_VERSION: 150.0.22
     steps: &cef-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -474,9 +493,9 @@ jobs:
           # for SDL3 (am-ui), as in linux-debug.
           sudo apt-get install --no-install-recommends -y ccache clang-20 lld ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev libx11-dev dbus
           sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
-      - name: Cache CEF
+      - name: Restore CEF cache
         id: cache-cef
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: third_party/cef
           key: cef-${{ env.CEF_VERSION }}-linux64-minimal
@@ -504,6 +523,12 @@ jobs:
           mkdir linux64
           tar -xjf "$name" -C linux64 --strip-components=1
           rm "$name" index.json
+      - name: Save CEF cache
+        if: github.ref == 'refs/heads/main' && steps.cache-cef.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/cef
+          key: ${{ steps.cache-cef.outputs.cache-primary-key }}
       - name: Restore ccache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -571,6 +596,8 @@ jobs:
       CCACHE_MAXSIZE: 250M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Install Ninja
         run: choco install ninja --no-progress -y
@@ -627,6 +654,8 @@ jobs:
       CCACHE_MAXSIZE: 250M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Install Ninja
         run: choco install ninja --no-progress -y
