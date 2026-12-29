@@ -32,13 +32,10 @@ constexpr std::string_view kRecentTitle = "Recently played";
 constexpr std::size_t kRecentTiles = 1000;
 
 // A live station (Apple Music 1) is a stream, which the daemon can't play.
-bool is_playable_station(const net::HomeItem& item) {
-    return item.kind == net::HomeItemKind::Station && !item.is_live &&
-           common::is_station_id(item.id);
-}
-
 bool can_play(const net::HomeItem& item, bool plays_stations) {
-    return has_item_songs(item) || (plays_stations && is_playable_station(item));
+    return has_item_songs(item) ||
+           (plays_stations && item.kind == net::HomeItemKind::Station && !item.is_live &&
+            common::is_station_id(item.id));
 }
 
 // Apple's own recommendations may have the group too, further down.

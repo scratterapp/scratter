@@ -3178,10 +3178,6 @@ TEST_CASE("Home plays a station, once at a time (#484)", "[library][home]") {
         scene.state.station_result = am::client::CommandResult{
             .id = sent->id, .command = Command::PlayStation, .outcome = CommandOutcome::Ok};
     }
-    SECTION("it has no songs") {
-        scene.state.station_result = am::client::CommandResult{
-            .id = sent->id, .command = Command::PlayStation, .outcome = CommandOutcome::Failed};
-    }
     const auto fails = [&](CommandOutcome outcome, bool at_once) {
         const am::client::CommandResult result{
             .id = sent->id, .command = Command::PlayStation, .outcome = outcome};

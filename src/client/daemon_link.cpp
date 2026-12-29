@@ -147,8 +147,7 @@ struct DaemonLink::Impl {
         publish([&](DaemonState& s) {
             s.last_result = CommandResult{id, command, outcome};
             if (command == Command::PlayStation && outcome != CommandOutcome::Ok) {
-                s.station_result = s.last_result; // no StationResultEvent follows
-                s.station_refused = true;
+                set_station_result(s, id, outcome, true); // no StationResultEvent follows
             }
         });
     }
@@ -201,13 +200,14 @@ struct DaemonLink::Impl {
         queue_fetch.reset();
         const CommandOutcome lost = error == std::errc::timed_out ? CommandOutcome::TimedOut
                                                                   : CommandOutcome::ConnectionLost;
+        // The station before what's pending, which can be a newer one.
+        if (const auto asked = std::exchange(station, std::nullopt)) {
+            finish_station(*asked, lost);
+        }
         for (const Pending& p : pending) {
             if (!p.silent) {
                 finish(p.id, p.command, lost);
             }
-        }
-        if (const auto asked = std::exchange(station, std::nullopt)) {
-            finish_station(*asked, lost);
         }
         pending.clear();
         set_status(status, error);
@@ -216,10 +216,17 @@ struct DaemonLink::Impl {
     }
 
     void finish_station(RequestId id, CommandOutcome outcome) {
-        publish([&](DaemonState& s) {
-            s.station_result = CommandResult{id, Command::PlayStation, outcome};
-            s.station_refused = false;
-        });
+        publish([&](DaemonState& s) { set_station_result(s, id, outcome, false); });
+    }
+
+    // Never replaces a newer station's: the window waits for that one, and only the last is kept.
+    static void set_station_result(DaemonState& s, RequestId id, CommandOutcome outcome,
+                                   bool refused) {
+        if (s.station_result && s.station_result->id > id) {
+            return;
+        }
+        s.station_result = CommandResult{id, Command::PlayStation, outcome};
+        s.station_refused = refused;
     }
 
     // For what a click started, when it leaves the player paused or stopped.

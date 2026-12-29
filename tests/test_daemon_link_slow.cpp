@@ -82,7 +82,8 @@ am::common::FrameHeader header(Opcode opcode) {
 // Answers the hello, says the queue has a revision, and then blocks its event
 // loop for `stall`, as the real one does while the browser starts. After that
 // it answers a request for the queue, and acknowledges a pause unless it's `hung`. Station ra.good
-// has songs, ra.empty hasn't, and it can't play ra.no.
+// has songs, ra.empty hasn't, it can't play ra.no, never says how ra.silent ended,
+// never answers ra.lost, and ends ra.late only after refusing ra.no.
 struct SlowDaemon {
     Reactor reactor;
     std::chrono::milliseconds stall;
@@ -95,6 +96,7 @@ struct SlowDaemon {
     std::atomic<bool> quit_after_first_hello = false;
     std::atomic<bool> quit_before_later_hellos = false;
     int hellos = 0;
+    std::optional<am::common::FrameHeader> late; // the ra.late request, until it's answered
     std::atomic<int> pauses = 0; // PauseReqs received, over every connection
     std::atomic<int> plays = 0;
 
@@ -194,12 +196,21 @@ struct SlowDaemon {
                 frame.subspan(am::common::kFrameHeaderBytes));
             const std::string id{body ? am::common::station_id(*body) : std::string_view{}};
             using am::common::CommandStatus;
+            if (id == "ra.lost") {
+                return;
+            }
+            if (id == "ra.late") {
+                late = *request;
+            }
             if (id == "ra.no") {
                 say(channel, Opcode::CommandNak, *request, CommandStatus::NotSupported);
+                if (late) {
+                    say(channel, Opcode::StationResultEvent, *late, CommandStatus::Ok);
+                }
                 return;
             }
             acknowledge(channel, request->seq_id, Opcode::PlayStationReq);
-            if (id != "ra.silent") {
+            if (id != "ra.silent" && id != "ra.late") {
                 say(channel, Opcode::StationResultEvent, *request,
                     id == "ra.good" ? CommandStatus::Ok : CommandStatus::Failed);
             }
@@ -332,6 +343,44 @@ TEST_CASE("the window's link plays a station and hears how it ended (#484)", "[d
     CHECK(ended(last) == CommandOutcome::ConnectionLost);
     CHECK(wait_for(l, [](const DaemonState& s) { return !connected(s); }));
     CHECK(ended(l.play_station("ra.good")) == CommandOutcome::NotConnected);
+}
+
+TEST_CASE("an older station's end never hides a newer one's (#484)", "[daemon_link]") {
+    const RuntimeDir dir;
+    const std::string name = unique_name();
+    auto daemon = SlowDaemon::start(name, 0ms, false);
+    auto link = DaemonLink::start(
+        {.name = name, .retry_interval = 100ms, .reply_timeout = 5s, .first_reply_timeout = 20s},
+        {});
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(wait_for(l, connected));
+
+    SECTION("the connection drops with one being fetched and one not acknowledged yet") {
+        const RequestId fetched = l.play_station("ra.silent");
+        CHECK(outcome_of(l, fetched) == CommandOutcome::Ok);
+        const RequestId newest = l.play_station("ra.lost");
+        // Sent by the time a later command is answered.
+        CHECK(outcome_of(l, l.pause()) == CommandOutcome::Ok);
+        daemon.reset();
+        CHECK(wait_for(l, [](const DaemonState& s) { return !connected(s); }));
+        const DaemonState s = l.state();
+        REQUIRE(s.station_result.has_value());
+        CHECK(s.station_result->id == newest);
+        CHECK(s.station_result->outcome == CommandOutcome::ConnectionLost);
+    }
+    SECTION("the older one's songs come just after the newer one was refused") {
+        const RequestId older = l.play_station("ra.late");
+        CHECK(outcome_of(l, older) == CommandOutcome::Ok);
+        const RequestId newest = l.play_station("ra.no");
+        // Its songs came all the same, so it plays.
+        CHECK(wait_for(l, [&](const DaemonState&) { return daemon->plays.load() == 1; }));
+        const DaemonState s = l.state();
+        REQUIRE(s.station_result.has_value());
+        CHECK(s.station_result->id == newest);
+        CHECK(s.station_result->outcome == CommandOutcome::NotSupported);
+        CHECK(s.station_refused);
+    }
 }
 
 TEST_CASE("a QuitEvent before the hello is answered changes nothing (#803)", "[daemon_link]") {
