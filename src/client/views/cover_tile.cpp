@@ -22,7 +22,7 @@ void draw_tile(ImVec2 at, std::string_view name, std::string_view by, const net:
     if (lit || ImGui::IsItemHovered()) {
         const float edge = em * 0.4f;
         draw.AddRectFilled({at.x - edge, at.y - edge},
-                           {at.x + side + edge, at.y + side + em * 3.0f}, to_u32(kSurface),
+                           {at.x + side + edge, at.y + side + em * 3.0f}, to_u32(kHover),
                            em * 0.6f);
     }
     draw_cover(draw, at, side, which, covers, artwork.url_template, artwork.width);

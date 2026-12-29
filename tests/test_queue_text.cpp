@@ -392,3 +392,18 @@ TEST_CASE("the queue's lines are its rows with the headings between", "[queue]")
         }
     }
 }
+
+TEST_CASE("the next song is the row after the one that plays (#839)", "[queue_text]") {
+    DaemonState state = state_at(8, 1);
+    CHECK(next_in_queue(state) == nullptr); // no list yet
+    state.queue_list = std::make_shared<const QueueList>(queue_of(3, 0, 8));
+    const QueueItem* const next = next_in_queue(state);
+    REQUIRE(next != nullptr);
+    CHECK(next->catalog_id == 1002);
+
+    state.track_queue_index = 2; // the last one
+    CHECK(next_in_queue(state) == nullptr);
+    state.track_queue_index = 1;
+    state.queue_revision = 9; // a newer queue than the list's
+    CHECK(next_in_queue(state) == nullptr);
+}

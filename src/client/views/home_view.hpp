@@ -8,9 +8,14 @@
 #include "client/views/song_menu.hpp"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <optional>
 #include <random>
+#include <span>
+#include <string>
 #include <string_view>
 
 namespace am::client {
@@ -48,6 +53,16 @@ class HomeView {
 
   private:
     void follow_station(const DaemonState& state);
+    void draw_status(const HomeState& home, std::string_view problem);
+    // The Sleeve layout's page (#839): the newest thing large, then rows to page through.
+    void draw_sleeve(const Fonts& fonts, const HomeState& home, bool plays_stations,
+                     DaemonLink& link, std::string_view problem, SongMenu& menu);
+    void draw_hero(const Fonts& fonts, const net::HomeItem& item, DaemonLink& link, SongMenu& menu);
+    void draw_shelf(const Fonts& fonts, std::string_view title,
+                    std::span<const net::HomeItem* const> items, std::size_t first_tile,
+                    DaemonLink& link, SongMenu& menu);
+    void ask(const net::HomeItem& item, DaemonLink& link);
+    [[nodiscard]] bool waiting_for(const net::HomeItem& item) const;
 
     UserLibrary& library_;
     ItemPlayer player_;
@@ -56,6 +71,7 @@ class HomeView {
     std::optional<std::chrono::steady_clock::time_point> refresh_at_;
     RequestId station_ = 0; // waiting for its songs; player_ has its id and name
     RequestId last_station_ = 0;
+    std::map<std::string, std::size_t, std::less<>> shelf_at_; // the first one shown, by title
 };
 
 } // namespace am::client

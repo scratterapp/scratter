@@ -7,6 +7,7 @@ file or in the repo's history.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -187,6 +188,36 @@ class CommitAttribution(unittest.TestCase):
                 self.assertEqual(check_rules.attribution_in(text), [])
 
 
+class CommitMsg(unittest.TestCase):
+    def test_the_hook_stops_the_commit(self):
+        repo = check_rules.REPO
+        with tempfile.TemporaryDirectory(prefix="scratter hook ") as folder:
+            def git(*args: str) -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    ["git", "-C", folder, "-c", "user.name=A Person", "-c", "user.email=a@example.org",
+                     "-c", "commit.gpgsign=false", "-c", "core.hooksPath=.githooks", *args],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
+
+            git("init", "-q")
+            for name in (".githooks/commit-msg", "tools/check_rules/check_rules.py"):
+                (Path(folder) / name).parent.mkdir(parents=True)
+                shutil.copy(repo / name, Path(folder) / name)
+            bad = git("commit", "--allow-empty", "-m", f"Add a thing\n\n{TRAILER}: Claude <a@b.c>")
+            self.assertNotEqual(bad.returncode, 0, bad.stdout)
+            self.assertIn("AI attribution", bad.stdout)
+            good = git("commit", "--allow-empty", "-m", "Add a thing")
+            self.assertEqual(good.returncode, 0, good.stdout)
+
+    def test_ignores_comments_and_verbose_diff(self):
+        msg = (
+            "Add a thing\n\n"
+            f"# On branch fix/{SESSION_HOST}-note\n"
+            f"{check_rules.SCISSOR}\n"
+            f"+{TRAILER}: Claude <noreply@anthropic.com>\n"
+        )
+        self.assertEqual(check_rules.attribution_in(check_rules.commit_msg_body(msg)), [])
+
+
 class Includes(unittest.TestCase):
     def make_tree(self, root: Path):
         for folder in (*check_rules.PLATFORM_HEADER_DIRS, *check_rules.CEF_FREE_DIRS, "src/pal/linux", "src/pal/win32"):
@@ -320,7 +351,7 @@ class TestsRegistered(unittest.TestCase):
 
 class Tracked(unittest.TestCase):
     def test_flags_secrets_and_blobs(self):
-        bad = ["libwidevinecdm.so", ".env", "config/.env.local", "dev.token", "AuthKey_X.key",
+        bad = ["libwidevinecdm.so", ".env", "config/.env.local", "dev.token", "AuthKey_X.key", "AuthKey_X.p8",
                "third_party/cef/linux64/libcef.so", "build/x.pak", "a/credentials.json"]
         good = ["third_party/cef-patches/widevine-cdm-dir.patch", "third_party/cef-patches/README.md",
                 "src/net/developer_token.hpp", "tests/data/catalog/song.json", "docs/keys.md"]
@@ -329,6 +360,52 @@ class Tracked(unittest.TestCase):
 
     def test_repo_is_clean(self):
         self.assertEqual(check_rules.check_tracked(check_rules.REPO), [])
+
+
+class Secrets(unittest.TestCase):
+    # Put together here, so that this file holds nothing the check looks for.
+    JWT = ".".join(("eyJ" + "hbGciOiJFUzI1NiJ9", "eyJ" + "pc3MiOiJURUFNIn0", "s_-a" * 21 + "ss"))
+    BEGIN = "-----BEGIN " + "PRIVATE KEY-----"
+    KEY_LINE = "M" * 64
+
+    def test_flags_secrets(self):
+        for text in (
+            f'constexpr auto kToken = "{self.JWT}";',
+            f"{self.BEGIN}\r\n{self.KEY_LINE}\r\n",
+            f'"{self.BEGIN}\\n"\n    "{self.KEY_LINE}\\n"',
+            f"{self.BEGIN.replace('PRIVATE', 'EC PRIVATE')}\n{self.KEY_LINE}\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(len(check_rules.secrets_in(text.encode())), 1)
+
+    def test_allows_made_up_ones(self):
+        for text in (
+            self.JWT[:-60],  # a signature too short to be real
+            f"{self.BEGIN}\nMIGTAgEAMBMG\n",
+            self.BEGIN.replace("PRIVATE", "PUBLIC") + "\n" + self.KEY_LINE,
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(check_rules.secrets_in(text.encode()), [])
+
+    def test_names_the_line_but_not_the_secret(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            subprocess.run(["git", "-C", folder, "init", "-q"], check=True)
+            (root / "notes.md").write_text(f"one\ntwo {self.JWT}\n", encoding="utf-8")
+            (root / "deleted.md").write_text(self.JWT, encoding="utf-8")
+            (root / "blob.bin").write_bytes(b"\0\x01" + self.JWT.encode() + b"\0")
+            (root / "untracked.md").write_text(self.JWT, encoding="utf-8")
+            subprocess.run(["git", "-C", folder, "add", "notes.md", "deleted.md", "blob.bin"], check=True)
+            (root / "deleted.md").unlink()
+            problems = check_rules.check_secrets(root)
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(problems[0].startswith("blob.bin:1: "), problems[0])
+        self.assertTrue(problems[1].startswith("notes.md:2: "), problems[1])
+        for problem in problems:
+            self.assertNotIn("eyJ", problem)
+
+    def test_repo_is_clean(self):
+        self.assertEqual(check_rules.check_secrets(check_rules.REPO), [])
 
 
 class ConflictMarkers(unittest.TestCase):

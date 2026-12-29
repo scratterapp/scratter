@@ -962,7 +962,7 @@ TEST_CASE("what the page says, and what playback does about it", "[playback][pag
         CHECK(f.playback->judge(error_of(PageError::NotPlayable, first)) == PageVerdict::Skip);
     }
     SECTION("the other errors stop") {
-        for (const PageError error : {PageError::License, PageError::Other}) {
+        for (const PageError error : {PageError::License, PageError::SignIn, PageError::Other}) {
             CHECK(f.playback->judge(error_of(error, first)) == PageVerdict::Stop);
         }
     }
@@ -3697,4 +3697,28 @@ TEST_CASE("the page's errors have a reason a user can be told", "[playback][prob
     CHECK(problem_of(PageError::Token) == PlaybackProblem::AccessRefused);
     CHECK(problem_of(PageError::Network) == PlaybackProblem::NoConnection);
     CHECK(problem_of(PageError::License) == PlaybackProblem::SongFailed);
+    CHECK(problem_of(PageError::SignIn) == PlaybackProblem::SignInRefused);
+}
+
+TEST_CASE("a refused sign-in stops the song until the user signs in or out (#300)",
+          "[playback][problem]") {
+    SongFixture f({song(1), song(2)});
+    // Not tried again or skipped: the next song would fail too.
+    REQUIRE(f.playback->judge(error_of(PageError::SignIn, f.playback->song_load())) ==
+            PageVerdict::Stop);
+    f.playback->stop_song(PlaybackProblem::SignInRefused);
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    SECTION("signed in") {
+        CHECK(f.playback->on_signed_in() == CommandStatus::Ok);
+        CHECK(f.playback->problem() == PlaybackProblem::None);
+    }
+    SECTION("signed out") {
+        (void)f.playback->on_signed_out();
+        CHECK(f.playback->problem() == PlaybackProblem::None);
+    }
+    SECTION("another problem isn't the sign-in's") {
+        f.playback->stop_song(PlaybackProblem::NoConnection);
+        CHECK(f.playback->on_signed_in() == CommandStatus::Ok);
+        CHECK(f.playback->problem() == PlaybackProblem::NoConnection);
+    }
 }
