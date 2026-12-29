@@ -43,6 +43,7 @@ void BrowserHost::set_next_song(std::uint64_t, std::uint64_t, std::uint64_t) {}
 
 void BrowserHost::find_similar(std::uint64_t) {}
 void BrowserHost::ask_station(std::string_view, std::uint64_t) {}
+void BrowserHost::drop_station(std::uint64_t) {}
 
 std::vector<PageEvent> BrowserHost::take_page_events() { return {}; }
 

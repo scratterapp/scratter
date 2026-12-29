@@ -519,6 +519,9 @@ TEST_CASE("the sign-in page goes to the client that asked, while it's there", "[
     REQUIRE(f.auth_requests.size() == 1);
     const auto asker = f.auth_requests[0].second;
     CHECK(f.server->send_sign_in_page(asker, kPage));
+    const auto state = f.next_message(); // always comes first (#849)
+    REQUIRE(state);
+    CHECK(state->opcode == Opcode::AuthStatusEvent);
     const auto message = f.next_message();
     REQUIRE(message);
     CHECK(message->opcode == Opcode::SignInPageEvent);
@@ -732,7 +735,12 @@ TEST_CASE("auth escalation, sign-in page, window raising and bad frames", "[serv
 
     CHECK_FALSE(f.server->send_sign_in_page(client_id, "https://evil.example/"));
     CHECK_FALSE(f.server->send_sign_in_page(client_id + 99, "http://127.0.0.1:41917/"));
+    f.auth_status.state = AuthState::SigningIn;
     CHECK(f.server->send_sign_in_page(client_id, "http://127.0.0.1:41917/"));
+    const auto signing_in = f.next_message(); // the state always comes first (#849)
+    REQUIRE(signing_in);
+    CHECK(signing_in->opcode == Opcode::AuthStatusEvent);
+    CHECK(decode_body<AuthStatusBody>(signing_in->payload)->state == AuthState::SigningIn);
     const auto sign_in = f.next_message();
     REQUIRE(sign_in);
     CHECK(sign_in->opcode == Opcode::SignInPageEvent);

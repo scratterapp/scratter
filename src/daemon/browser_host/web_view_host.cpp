@@ -231,6 +231,10 @@ void BrowserHost::ask_station(std::string_view id, std::uint64_t number) {
     }
 }
 
+void BrowserHost::drop_station(std::uint64_t number) {
+    impl_->page.drop_station(drop_station_script(number), number);
+}
+
 std::vector<PageEvent> BrowserHost::take_page_events() {
     impl_->page.pump(WebViewPage<pal::WebView>::Clock::now());
     std::vector<PageEvent> events = impl_->page.take_events();

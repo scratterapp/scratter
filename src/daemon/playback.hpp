@@ -62,6 +62,8 @@ struct PlaybackHooks {
     std::function<void(std::uint64_t load)> find_similar;
     // Some songs of a station, for judge() to match by `number` (#484).
     std::function<void(std::string_view id, std::uint64_t number)> ask_station;
+    // Nobody needs the answer to ask_station()'s `number` any more.
+    std::function<void(std::uint64_t number)> drop_station;
     // How the last play_station() that returned Ok ended, once: the queue has its songs, or Failed.
     std::function<void(CommandStatus)> station_done;
     std::function<void(std::chrono::microseconds to)> seek_page;
@@ -269,6 +271,7 @@ class Playback {
     void ask_station(std::string_view id, std::optional<std::string> wanted);
     void top_up_station();
     void stop_station();
+    void drop_station_ask();
     void end_station();
     void set_problem(PlaybackProblem problem);
     void sign_in_changed();

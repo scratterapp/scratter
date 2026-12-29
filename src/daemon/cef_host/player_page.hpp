@@ -8,7 +8,7 @@ inline constexpr std::string_view kPlayerUrl = "https://player.invalid/player.ht
 
 // AM_APP_NAME (the root CMakeLists.txt) is the name MusicKit shows Apple as the
 // app's; it's spliced in between the first two pieces. The script is split
-// five times more, since Visual Studio 2022 takes at most 16 KB in one string
+// six times more, since Visual Studio 2022 takes at most 16 KB in one string
 // literal (C2026, and CI's newer one doesn't mind); the pieces join with nothing
 // in between.
 inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
@@ -843,7 +843,7 @@ async function musicKitFor(mine) {
     const script = inside.document.createElement('script');
     script.src = document.querySelector('script[src]').src; // the page's own
     script.onload = resolve;
-    script.onerror = () => reject(new Error('MusicKit JS did not load'));
+    script.onerror = () => reject({ errorCode: 'NETWORK', message: 'MusicKit JS did not load' });
     inside.document.head.append(script);
   });
   await tokenApplied;
@@ -858,6 +858,11 @@ async function musicKitFor(mine) {
 }
 
 async function askStation(mine) {
+  if (tokenRanOut()) {
+    sayError('-', 'token', kRanOut);
+    answerStation(mine);
+    return;
+  }
   const ids = new Set();
   mine.timer = setTimeout(() => {
     note(`station: no answer in ${kStationLimitSeconds} seconds`);
@@ -879,6 +884,12 @@ async function askStation(mine) {
     }
   } catch (e) {
     note(`station: ${clean(e?.errorCode ?? '')} ${clean(e?.message ?? e)}`);
+    // As for a song: MusicKit's error doesn't say that Apple refused the developer token.
+    const token = developer;
+    if (station === mine && !ids.size && /^(token|license|other)$/.test(errorKind(e)) && !tooMany() &&
+        await askApple() === 401 && token === developer) {
+      sayError('-', 'token', e);
+    }
   }
   answerStation(mine, [...ids]);
 }
@@ -1109,6 +1120,12 @@ window.amStation = (id, number) => {
   } // else amConfigure is still running, and asks when it's done
 };
 
+// Nobody wants the songs of amStation `number` any more, so it's never answered.
+window.amDropStation = (number) => {
+  if (station?.number === String(number)) dropStation();
+};
+)html"
+                                                R"html(
 window.amPlay = () => {
   wanted = 'play';
   if (music && stopLoadFailed) {
