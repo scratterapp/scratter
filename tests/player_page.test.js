@@ -1071,6 +1071,78 @@ test('a song that starts, or is paused or replaced, while Apple is asked is no e
     }
 });
 
+// Apple answers one of MusicKit's requests, which go through the page's fetch, with this status.
+async function answerMusicKit(p, status) {
+    const answer = p.page.fetch('https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/webPlayback');
+    p.asks.pop().resolve({ status });
+    assert.equal((await answer).status, status);
+}
+
+// What MusicKit fails with after a 429: for a song's details, with a JSON body and without, for
+// webPlayback, for a licence, with a JSON body and without, and for the list of a song's parts.
+const kLimitedErrors = [
+    new TypeError("Cannot read properties of undefined (reading 'id')"),
+    { errorCode: 'REQUEST_ERROR', description: 'Unable to read body as JSON' },
+    { errorCode: 'UNSUPPORTED_ERROR', description: 'UNSUPPORTED_ERROR' },
+    { errorCode: 'UNKNOWN_ERROR', description: 'MEDIA_LICENSE' },
+    { errorCode: 'MEDIA_LICENSE', description: 'Error acquiring license' },
+    { errorCode: 'NETWORK_ERROR', description: 'Could not fetch manifest' },
+];
+
+test('a load that fails after a 429 says so, whatever MusicKit says, and asks nothing (#825)',
+     async () => {
+    for (const error of kLimitedErrors) {
+        const p = openPage();
+        await configure(p);
+        await answerMusicKit(p, 429);
+        await failLoad(p, error);
+        assert.equal(p.events().length, 3);
+        assert.match(p.events()[2], /^am:error 1 too-many-requests /);
+        assert.deepEqual(p.asks, []);
+    }
+});
+
+test('an error long after a 429, or after another answer, keeps its own kind (#825)', async () => {
+    for (const [status, wait] of [[429, 5000], [200, 0], [403, 0]]) {
+        const p = openPage();
+        const music = await configure(p);
+        p.page.amLoad('1', '1');
+        await settle();
+        p.holdTime();
+        await answerMusicKit(p, status);
+        p.passTime(wait);
+        music.queues[0].reject(kLimitedErrors[2]);
+        await settle();
+        assert.equal(p.events().at(-1),
+                     'am:error 1 not-playable UNSUPPORTED_ERROR: UNSUPPORTED_ERROR');
+    }
+});
+
+test('a 429 when the page asks about the developer token counts too (#825)', async () => {
+    const p = openPage();
+    await failLoad(p, new Error('Something broke'));
+    p.asks[0].resolve({ status: 429 });
+    await settle();
+    assert.equal(p.events().at(-1), 'am:error 1 too-many-requests Something broke');
+});
+
+test('a song that silently doesn\'t start after a 429 says so (#825)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.playbackState = S.none;
+    p.page.amLoad('1', '1');
+    await settle();
+    await answerMusicKit(p, 429);
+    music.queues[0].resolve(queueOf());
+    await settle();
+    assert.deepEqual(p.events(), ['am:ready']); // it may still start
+    p.runTimers(1000);
+    await settle();
+    assert.equal(p.events().at(-1),
+                 'am:error 1 too-many-requests NOT_STARTED: MusicKit did not start the song');
+    assert.deepEqual(p.asks, []);
+});
+
 test('a song that plays doesn\'t ask about the developer token', async () => {
     const p = openPage();
     const music = await configure(p);
@@ -2305,6 +2377,102 @@ test('a playLater() that fails is only logged, and Next loads with setQueue', as
     next(p, '2', '2');
     await settle();
     assert.deepEqual(music.calls, ['setQueue', 'playLater', 'setQueue']);
+});
+
+test('a 429 for the next song leaves the one that plays alone (#825)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1', '2');
+    await load(music);
+    await answerMusicKit(p, 429);
+    music.laters[0].reject(kLimitedErrors[0]);
+    await settle();
+    assert.deepEqual(p.events(), ['am:ready']);
+    assert.deepEqual(music.calls, ['setQueue', 'playLater']);
+    assert.equal(music.stopped, 0);
+});
+
+test('quick presses after a 429 for the next song don\'t stop the one that plays (#825)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1', '2');
+    await load(music);
+    music.state(S.playing);
+    await answerMusicKit(p, 429);
+    music.laters[0].reject(kLimitedErrors[0]);
+    await settle();
+    p.page.amStop();
+    p.page.amPlay();
+    music.state(S.stopped); // for a moment
+    await settle();
+    music.state(S.playing);
+    p.runTimers(1000);
+    await settle();
+    assert.deepEqual(p.events().filter((line) => line.startsWith('am:error')), []);
+});
+
+test('a song MusicKit stops after a 429, and leaves stopped, says so (#825)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    music.state(S.playing);
+    await answerMusicKit(p, 429);
+    music.state(S.stopped);
+    await settle();
+    p.runTimers(1000);
+    await settle();
+    assert.equal(p.events().at(-1),
+                 'am:error 1 too-many-requests STOPPED: MusicKit stopped the song');
+});
+
+test('after Stop, a 429 for the queued song\'s licence is no error (#825)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    p.page.amStop();
+    await answerMusicKit(p, 429);
+    music.fire('mediaPlaybackError', { error: kLimitedErrors[4] });
+    await settle();
+    assert.equal(music.queues.length, 1);
+    assert.deepEqual(p.events().filter((line) => line.startsWith('am:error')), []);
+});
+
+test('a queued song MusicKit moves past after a 429 isn\'t tried with setQueue (#825)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    next(p, '2', '2');
+    await settle();
+    await answerMusicKit(p, 429);
+    music.changes[0].resolve(2);
+    await settle();
+    assert.equal(music.queues.length, 1);
+    assert.match(p.events().at(-1), /^am:error 2 too-many-requests /);
+});
+
+test('a 429 for the queued song\'s licence doesn\'t load this one again (#825)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    await answerMusicKit(p, 429);
+    music.fire('mediaPlaybackError', { error: kLimitedErrors[4] });
+    await settle();
+    assert.equal(music.queues.length, 1);
+    assert.match(p.events().at(-1), /^am:error 1 too-many-requests /);
+});
+
+test('a queued song that fails to start after a 429 isn\'t tried with setQueue (#825)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    next(p, '2', '2');
+    await settle();
+    await answerMusicKit(p, 429);
+    music.changes[0].reject(kLimitedErrors[2]);
+    await settle();
+    assert.equal(music.queues.length, 1);
+    assert.match(p.events().at(-1), /^am:error 2 too-many-requests /);
 });
 
 test('a playLater() that answers after a newer amLoad isn\'t used', async () => {
