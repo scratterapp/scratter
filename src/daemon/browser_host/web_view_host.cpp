@@ -23,7 +23,7 @@
 
 #include "daemon/browser_host.hpp"
 
-#include "daemon/browser_host/sign_in_page_host.hpp"
+#include "daemon/sign_in/sign_in_page_host.hpp"
 #include "daemon/browser_host/web_view_page.hpp"
 #include "daemon/cef_host/page_scripts.hpp"
 #include "loopback_listener.hpp"

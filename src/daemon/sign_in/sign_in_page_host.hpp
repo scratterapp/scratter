@@ -5,8 +5,8 @@
 // each client has a deadline.
 
 #include "daemon/cef_host/page_events.hpp"
-#include "daemon/cef_host/sign_in_http.hpp"
-#include "daemon/cef_host/sign_in_server.hpp"
+#include "daemon/sign_in/sign_in_http.hpp"
+#include "daemon/sign_in/sign_in_server.hpp"
 #include "loopback_peer.hpp"
 #include "net/developer_token.hpp"
 

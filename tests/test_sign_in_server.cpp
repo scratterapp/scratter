@@ -1,5 +1,5 @@
 #include "common/app_name.hpp"
-#include "daemon/cef_host/sign_in_server.hpp"
+#include "daemon/sign_in/sign_in_server.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -15,7 +15,6 @@ namespace {
 using am::daemon::base64url;
 using am::daemon::kSignInDoneCsp;
 using am::daemon::kSignInStrictCsp;
-using am::daemon::loopback_client_port;
 using am::daemon::PageEvent;
 using am::daemon::PageEventKind;
 using am::daemon::PageSignIn;
@@ -99,20 +98,6 @@ TEST_CASE("base64url writes RFC 4648's examples without padding", "[sign_in_serv
     const std::array<std::uint8_t, 3> url_only{0xFB, 0xFF, 0xBF};
     CHECK(base64url(url_only) == "-_-_");
     CHECK(base64url(secret_of(0)).size() == 22);
-}
-
-TEST_CASE("only 127.0.0.1 with a port is a loopback client", "[sign_in_server]") {
-    CHECK(loopback_client_port("127.0.0.1:54321") == 54321);
-    CHECK(loopback_client_port("127.0.0.1:1") == 1);
-    CHECK_FALSE(loopback_client_port("127.0.0.1:"));
-    CHECK_FALSE(loopback_client_port("127.0.0.1:0"));
-    CHECK_FALSE(loopback_client_port("127.0.0.1:65536"));
-    CHECK_FALSE(loopback_client_port("127.0.0.1:12x"));
-    CHECK_FALSE(loopback_client_port("127.0.0.1:-5"));
-    CHECK_FALSE(loopback_client_port("127.0.0.10:5"));
-    CHECK_FALSE(loopback_client_port("127.0.0.2:5"));
-    CHECK_FALSE(loopback_client_port("[::1]:5"));
-    CHECK_FALSE(loopback_client_port(""));
 }
 
 TEST_CASE("a sign-in from address to token", "[sign_in_server]") {

@@ -261,11 +261,14 @@ LAYERS = {
     "src/pal/win32": ("src/common", "src/pal/interfaces"),
     "src/daemon/audio_engine": ("src/common",),
     # The CEF host implements daemon/browser_host.hpp, so it reaches up to it.
-    "src/daemon/cef_host": ("src/common", "src/net", "src/pal/interfaces", "src/daemon"),
+    "src/daemon/cef_host": ("src/common", "src/net", "src/pal/interfaces", "src/daemon",
+                            "src/daemon/sign_in"),
+    # The sign-in page both hosts serve (#830). It reports PageEvents, as the player page does.
+    "src/daemon/sign_in": ("src/common", "src/net", "src/pal/interfaces", "src/daemon/cef_host"),
     # The WebView2 host (#200) implements daemon/browser_host.hpp too, on the
     # PAL web view, and shares the page, its policy and its scripts with CEF's.
     "src/daemon/browser_host": ("src/common", "src/net", "src/pal/interfaces", "src/daemon",
-                                "src/daemon/cef_host"),
+                                "src/daemon/cef_host", "src/daemon/sign_in"),
     "src/daemon": ("src/common", "src/net", "src/pal/interfaces", "src/daemon/audio_engine",
                    "src/daemon/cef_host"),
     "src/client/fonts": (),

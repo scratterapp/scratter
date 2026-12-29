@@ -64,7 +64,8 @@ jobs:
               - 'src/net/catalog_parser*'
               - 'src/client/cover_*'
               - 'src/client/views/cover_art.*'
-              - 'src/daemon/cef_host/{page_,sign_in_http}*'
+              - 'src/daemon/cef_host/page_*'
+              - 'src/daemon/sign_in/**'
               - 'tests/fuzz_*'
               - 'tests/data/**'
             win32:

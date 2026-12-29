@@ -1,6 +1,6 @@
 // SignInPageHost tests over a fake loopback listener (#289).
 
-#include "daemon/browser_host/sign_in_page_host.hpp"
+#include "daemon/sign_in/sign_in_page_host.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
