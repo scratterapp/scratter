@@ -169,7 +169,7 @@ class AudioPath {
 
     std::size_t write_planar_inside(std::span<const float* const> channels, std::size_t frames,
                                     Silence silence) noexcept {
-        if (!page_may_write_.load(std::memory_order_seq_cst) || channels.empty() ||
+        if (!page_may_write_.load(std::memory_order_seq_cst) || channels.empty() || frames == 0 ||
             state_.load(std::memory_order_acquire) != PlaybackState::Playing) {
             return 0;
         }
@@ -177,14 +177,17 @@ class AudioPath {
         const float* right = channels.size() > 1 ? channels[1] : channels[0];
 
         // Only this thread writes the count while the gate is open.
-        if (const std::size_t wait = silence_wait_left_.load(std::memory_order_relaxed); wait > 0) {
-            if (!silent(left, right, frames) && wait > frames) {
+        const std::size_t wait = silence_wait_left_.load(std::memory_order_relaxed);
+        const bool is_silent =
+            (wait > 0 || silence == Silence::Skip) && silent(left, right, frames);
+        if (wait > 0) {
+            if (!is_silent && wait > frames) {
                 silence_wait_left_.store(wait - frames, std::memory_order_relaxed);
                 return 0;
             }
             silence_wait_left_.store(0, std::memory_order_relaxed);
         }
-        if (silence == Silence::Skip && silent(left, right, frames)) {
+        if (silence == Silence::Skip && is_silent) {
             return 0;
         }
 

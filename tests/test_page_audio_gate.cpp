@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -186,4 +187,64 @@ TEST_CASE("a seek that loads the song again keeps its position meanwhile", "[pag
 
     page.says(PlaybackState::Playing);
     CHECK(page.sends(kNewSong) == kPacket);
+}
+
+TEST_CASE("a reload or renderer crash keeps silence out until the page plays again",
+          "[page_audio_gate]") {
+    Page page;
+    page.says(PlaybackState::Playing);
+    CHECK(page.gate.lets_silence_in());
+
+    page.gate.page_leaves();
+    CHECK_FALSE(page.gate.lets_silence_in());
+    CHECK(page.sends(0.0F, 20) == 0);
+    CHECK(page.audio->position_frames() == 0);
+
+    page.gate.page_shows(false);
+    CHECK_FALSE(page.gate.lets_silence_in());
+    CHECK(page.sends(0.0F, 20) == 0);
+    CHECK(page.audio->position_frames() == 0);
+
+    page.says(PlaybackState::Playing);
+    CHECK(page.gate.lets_silence_in());
+    CHECK(page.sends(kNewSong) == kPacket);
+
+    page.gate.page_shows(true);
+    CHECK(page.gate.lets_silence_in());
+    page.gate.page_leaves();
+    CHECK_FALSE(page.gate.lets_silence_in());
+    page.gate.page_shows(true);
+    CHECK(page.gate.lets_silence_in());
+}
+
+TEST_CASE("Silence::Skip handles zero-frame, partial, and non-audible packets",
+          "[page_audio_gate]") {
+    Page page;
+    page.waits_for_silence();
+
+    const std::array<float, 1> zero{0.0F};
+    const std::array<const float*, AudioPath::kChannels> zero_channels{zero.data(), zero.data()};
+    CHECK(page.audio->write_planar(zero_channels, 0, Silence::Skip) == 0);
+    // A zero-frame packet must not end the wait for silence.
+    CHECK(page.sends(kOldSong) == 0);
+    // A real silent packet ends the wait while still being skipped.
+    CHECK(page.sends(0.0F) == 0);
+
+    // Partial packet with sound on one channel is written.
+    constexpr std::size_t kPartial = 17;
+    std::array<float, kPartial> left{};
+    std::array<float, kPartial> right{};
+    right[kPartial - 1] = kNewSong;
+    const std::array<const float*, AudioPath::kChannels> partial{left.data(), right.data()};
+    CHECK(page.audio->write_planar(partial, kPartial, Silence::Skip) == kPartial);
+
+    // Denormal and NaN packets count as silent and are skipped.
+    const std::array<float, 4> denormal{std::numeric_limits<float>::denorm_min(), 0.0F, 0.0F, 0.0F};
+    const std::array<const float*, AudioPath::kChannels> denormal_channels{denormal.data(),
+                                                                           denormal.data()};
+    CHECK(page.audio->write_planar(denormal_channels, denormal.size(), Silence::Skip) == 0);
+
+    const std::array<float, 4> nans{std::numeric_limits<float>::quiet_NaN(), 0.0F, 0.0F, 0.0F};
+    const std::array<const float*, AudioPath::kChannels> nan_channels{nans.data(), nans.data()};
+    CHECK(page.audio->write_planar(nan_channels, nans.size(), Silence::Skip) == 0);
 }
