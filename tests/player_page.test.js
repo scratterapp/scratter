@@ -1790,6 +1790,16 @@ test('MusicKit waiting at the end of a song ends it (#815)', async () => {
     }
 });
 
+test('MusicKit waiting at the end for the next song to load does not end it (#815)', async () => {
+    for (const start of [0, 300]) {
+        const { p, music, at } = await nearEnd(1, start);
+        p.elements[0].buffered = loadedRanges([0, start + 200.05]);
+        at(-0.05);
+        music.state(S.waiting);
+        assert.deepEqual(p.events().filter((line) => line.startsWith('am:ended')), []);
+    }
+});
+
 test('amNext while the song loads is queued after it', async () => {
     const p = openPage();
     const music = await configure(p);
