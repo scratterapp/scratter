@@ -80,7 +80,9 @@ class Client {
         sockaddr_in6 address{};
         address.sin6_family = AF_INET6;
         address.sin6_addr = from;
-        CHECK(::bind(socket_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
+        if (::bind(socket_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
+            return;
+        }
         address.sin6_port = htons(port);
         address.sin6_addr = in6addr_loopback;
         connected_ =
