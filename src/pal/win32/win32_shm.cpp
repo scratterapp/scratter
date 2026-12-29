@@ -1,24 +1,7 @@
-// Windows file-mapping shared memory for ShmMapping (spec section 3.2.2).
-// Windows only.
-//
-// A named, pagefile-backed section stands in for the POSIX object the Linux
-// side uses: CreateFileMappingW(INVALID_HANDLE_VALUE, ...) makes it, the UI
-// opens it with OpenFileMappingW, and MapViewOfFile maps it into the process.
-// Two processes that map the same section see the same physical pages.
-//
-// Two things keep the page private to one user. The name lives in the per
-// session "Local\" namespace, and the section is created with a security
-// descriptor that names the current user as owner and whose DACL grants only
-// that user access, so another user can neither open our page nor plant a fake
-// one under our name. The explicit owner matters because a process with an
-// elevated token would otherwise create objects owned by BUILTIN\Administrators
-// rather than the user.
-//
-// Name lifetime differs from Linux. A section's name resolves only while some
-// handle to it is open; a mapped view keeps the memory, not the name. So the
-// creator keeps its section handle in native_handle_ for the mapping's life,
-// while a reader closes its handle before returning and relies on the view
-// alone. The OS closes a crashed daemon's handles, so no name is left behind.
+// Pagefile-backed named section for ShmMapping (spec 3.2.2).
+// Scoped to "Local\" with an owner-only protected DACL; explicit owner avoids
+// BUILTIN\Administrators when elevated. The creator retains its section handle
+// to keep the name alive, while readers close theirs and keep only the view.
 
 #include "shm_mapping.hpp"
 
@@ -42,16 +25,11 @@ std::error_code os_error(DWORD err) noexcept {
 
 std::error_code generic(std::errc e) noexcept { return std::make_error_code(e); }
 
-// A plain name: not empty, and no separator or NUL that could escape the
-// "Local\" namespace or truncate the name.
 bool is_valid_name(std::string_view name) noexcept {
     return !name.empty() && name.find('/') == std::string_view::npos &&
            name.find('\\') == std::string_view::npos && name.find('\0') == std::string_view::npos;
 }
 
-// UTF-8 -> UTF-16. MB_ERR_INVALID_CHARS rejects any ill-formed input (overlong
-// forms, lone or encoded surrogates, code points past U+10FFFF), which the
-// caller turns into invalid_argument.
 std::expected<std::wstring, std::error_code> to_utf16(std::string_view name) noexcept {
     const int len = static_cast<int>(name.size());
     const int wide =
@@ -68,7 +46,6 @@ std::expected<std::wstring, std::error_code> to_utf16(std::string_view name) noe
     return out;
 }
 
-// "<daemon>_telemetry_v2" -> "Local\<daemon>_telemetry_v2".
 std::expected<std::wstring, std::error_code> os_name(std::string_view name) noexcept {
     auto wide = to_utf16(name);
     if (!wide) {
@@ -77,7 +54,6 @@ std::expected<std::wstring, std::error_code> os_name(std::string_view name) noex
     return std::wstring(L"Local\\") + *wide;
 }
 
-// Closes a HANDLE on scope exit unless released.
 struct HandleGuard {
     HANDLE h = nullptr;
     explicit HandleGuard(HANDLE handle) noexcept : h(handle) {}
@@ -91,7 +67,6 @@ struct HandleGuard {
     void release() noexcept { h = nullptr; }
 };
 
-// Unmaps a view on scope exit unless released.
 struct ViewGuard {
     void* p = nullptr;
     explicit ViewGuard(void* view) noexcept : p(view) {}
@@ -105,8 +80,6 @@ struct ViewGuard {
     void release() noexcept { p = nullptr; }
 };
 
-// The current process user's SID, written into `buf` (which must be at least
-// sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE bytes and suitably aligned).
 std::expected<PSID, std::error_code> current_user_sid(void* buf, DWORD buf_len) noexcept {
     DWORD got = 0;
     if (::GetTokenInformation(::GetCurrentProcessToken(), TokenUser, buf, buf_len, &got) == 0) {
@@ -115,8 +88,6 @@ std::expected<PSID, std::error_code> current_user_sid(void* buf, DWORD buf_len) 
     return static_cast<TOKEN_USER*>(buf)->User.Sid;
 }
 
-// Fails with permission_denied unless the section behind `h` is owned by
-// `user`. Needs READ_CONTROL on the handle.
 std::expected<void, std::error_code> verify_owner(HANDLE h, PSID user) noexcept {
     PSID owner = nullptr;
     PSECURITY_DESCRIPTOR sd = nullptr;
@@ -133,7 +104,6 @@ std::expected<void, std::error_code> verify_owner(HANDLE h, PSID user) noexcept 
     return {};
 }
 
-// The page-rounded size of the whole section behind the view at `data`.
 std::expected<std::size_t, std::error_code> view_size(void* data) noexcept {
     MEMORY_BASIC_INFORMATION mbi{};
     if (::VirtualQuery(data, &mbi, sizeof(mbi)) == 0) {
@@ -160,8 +130,6 @@ std::expected<ShmMapping, std::error_code> ShmMapping::create(std::string_view n
         return std::unexpected(user.error());
     }
 
-    // A DACL with a single ACE granting the current user full section access,
-    // and nothing to anyone else.
     alignas(DWORD) unsigned char
         acl_buf[sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE];
     auto* dacl = reinterpret_cast<PACL>(acl_buf);
@@ -176,7 +144,6 @@ std::expected<ShmMapping, std::error_code> ShmMapping::create(std::string_view n
         ::SetSecurityDescriptorDacl(&sd, TRUE, dacl, FALSE) == 0) {
         return std::unexpected(os_error(::GetLastError()));
     }
-    // Protect the DACL so no inheritable ACE from elsewhere can widen it.
     ::SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED);
 
     SECURITY_ATTRIBUTES sa{};
@@ -195,9 +162,7 @@ std::expected<ShmMapping, std::error_code> ShmMapping::create(std::string_view n
     HandleGuard mapping_guard{mapping};
     const bool existed = create_err == ERROR_ALREADY_EXISTS;
 
-    // A reused section keeps its original owner and size. Refuse one that
-    // belongs to another user, then one too small to hold `size` (Windows
-    // can't grow a section).
+    // A reused section keeps its original owner and size (Windows cannot grow it).
     if (existed) {
         HANDLE probe = ::OpenFileMappingW(READ_CONTROL, FALSE, wide_name->c_str());
         if (probe == nullptr) {
@@ -225,8 +190,7 @@ std::expected<ShmMapping, std::error_code> ShmMapping::create(std::string_view n
 
     view_guard.release();
     mapping_guard.release();
-    // owned_name_ stays empty on Windows: the handle, not the name, is what the
-    // mapping must release.
+    // owned_name_ stays empty: the section handle keeps the name alive on Windows.
     return ShmMapping(view, size, true, std::string{}, mapping);
 }
 
@@ -246,9 +210,7 @@ std::expected<ShmMapping, std::error_code> ShmMapping::open_read_only(std::strin
         return std::unexpected(user.error());
     }
 
-    // READ_CONTROL lets verify_owner() read the owner; ERROR_FILE_NOT_FOUND maps
-    // to no_such_file_or_directory, so a missing region reads as "daemon not
-    // running".
+    // READ_CONTROL is needed for verify_owner().
     HANDLE mapping = ::OpenFileMappingW(FILE_MAP_READ | READ_CONTROL, FALSE, wide_name->c_str());
     if (mapping == nullptr) {
         return std::unexpected(os_error(::GetLastError()));
@@ -274,9 +236,7 @@ std::expected<ShmMapping, std::error_code> ShmMapping::open_read_only(std::strin
     }
 
     view_guard.release();
-    // mapping_guard still closes the handle here: the view alone keeps the
-    // memory, and a reader must not keep the name alive. The reader stores no
-    // native handle.
+    // Close the handle so the reader doesn't pin the section name; the view retains the pages.
     return ShmMapping(view, size, false, std::string{}, nullptr);
 }
 
