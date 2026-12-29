@@ -1,4 +1,4 @@
-#include "daemon/cef_host/page_session.hpp"
+#include "daemon/browser_host/page_session.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 

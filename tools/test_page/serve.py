@@ -30,7 +30,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PAGES = {
     "test-film.html": ROOT / "src/daemon/cef_host/test_film_page.hpp",
-    "player.html": ROOT / "src/daemon/cef_host/player_page.hpp",
+    "player.html": ROOT / "src/daemon/browser_host/player_page.hpp",
 }
 PORT = 8000
 

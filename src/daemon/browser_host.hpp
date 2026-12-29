@@ -7,7 +7,7 @@
 #include "common/app_name.hpp"
 #include "common/telemetry_shm.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
-#include "daemon/cef_host/page_events.hpp"
+#include "daemon/browser_host/page_events.hpp"
 
 #include <chrono>
 #include <cstddef>

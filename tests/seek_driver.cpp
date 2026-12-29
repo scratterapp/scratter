@@ -4,8 +4,8 @@
 
 #include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/audio_engine/sine_generator.hpp"
-#include "daemon/cef_host/page_scripts.hpp"
-#include "daemon/cef_host/page_session.hpp"
+#include "daemon/browser_host/page_scripts.hpp"
+#include "daemon/browser_host/page_session.hpp"
 #include "daemon/playback.hpp"
 
 #include <array>

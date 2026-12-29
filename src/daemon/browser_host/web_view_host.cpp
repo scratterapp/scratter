@@ -10,7 +10,7 @@
 //   (WebViewPage::pump())    on_page_event (Reactor::wake())
 //
 // What it all means is in browser_host/web_view_page.hpp (the web view's
-// part) and cef_host/page_session.hpp (the page's, shared with CEF), so the
+// part) and browser_host/page_session.hpp (the page's, shared with CEF), so the
 // tests can drive both with a fake view. This file only puts them together
 // with the real pal::WebView.
 //
@@ -25,7 +25,7 @@
 
 #include "daemon/browser_host/sign_in_page_host.hpp"
 #include "daemon/browser_host/web_view_page.hpp"
-#include "daemon/cef_host/page_scripts.hpp"
+#include "daemon/browser_host/page_scripts.hpp"
 #include "loopback_listener.hpp"
 #include "loopback_peer.hpp"
 #include "net/developer_token.hpp"

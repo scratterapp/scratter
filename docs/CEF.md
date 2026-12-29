@@ -25,7 +25,7 @@ Files:
 | `src/daemon/browser_host/web_view_host.cpp` | Windows' host when CEF is off: WebView2 (#200) through the PAL web view. The player page, and its audio through a Web Audio tap (step 4, spec 3.1.2); the Apple ID sign-in, served to the user's own browser; no test films (they need CEF). |
 | `src/daemon/browser_host/sign_in_page_host.hpp` | Serves the Apple ID sign-in page without CEF (#289), on `src/pal/interfaces/loopback_listener.hpp` and a thread of its own. Tested with a fake listener on every platform. |
 | `src/daemon/browser_host/web_view_page.hpp` | The WebView2 host's logic without WebView2: which load's lines count, reloading the page or remaking the web view when they go. It refuses every popup. Tested with a fake view on every platform. |
-| `src/daemon/cef_host/page_session.hpp` | What the page is doing, shared by both hosts: the page it's on, the scripts waiting for it, the page's lines, the wait before loading it again. |
+| `src/daemon/browser_host/page_session.hpp` | What the page is doing, shared by both hosts: the page it's on, the scripts waiting for it, the page's lines, the wait before loading it again. |
 | `src/daemon/cef_host/cef_helper_main.cpp` | The helper program CEF runs for its subprocesses. |
 | `src/daemon/cef_host/test_film_page.hpp` | The built-in page, as a string. |
 | `src/pal/interfaces/browser_files.hpp` | Where the profile folder and the installed Widevine are, per OS. |
@@ -457,7 +457,7 @@ line is never logged, and the daemon wipes it once it has read it
 (`PageSession::page_line()`).
 
 The daemon reads these lines with `parse_page_event()`
-(`src/daemon/cef_host/page_events.hpp`). It refuses a line that isn't exactly
+(`src/daemon/browser_host/page_events.hpp`). It refuses a line that isn't exactly
 right, whole: an `am:track` without its load number, or with a missing or
 repeated field, a catalog id that isn't a string of digits, or a duration
 over a day. Fields it doesn't
@@ -572,7 +572,7 @@ and a cut never splits a character.
 
 The page runs MusicKit JS, code Apple serves, with the developer token in
 reach. So the browser loads only what `is_allowed_url()`
-(`src/daemon/cef_host/page_policy.hpp`) allows for the page on show. Both
+(`src/daemon/browser_host/page_policy.hpp`) allows for the page on show. Both
 pages get `player.invalid`. The player page also gets anything under
 `apple.com` and `mzstatic.com`; the test films get only the three hosts they
 use (`cdn.jsdelivr.net`, `storage.googleapis.com` and
@@ -592,7 +592,7 @@ the user out at Apple by itself after a refused song, also when only the
 developer token was refused (#767). Sign out in the window still asks for it. Popups (`window.open()`,
 `target="_blank"`) are refused outright. What the page logs goes through
 `loggable()`, and a refused address is logged as its origin only
-(`src/daemon/cef_host/page_log.hpp`), so neither a terminal escape nor a
+(`src/daemon/browser_host/page_log.hpp`), so neither a terminal escape nor a
 token in a query reaches the log.
 
 ## When the renderer dies

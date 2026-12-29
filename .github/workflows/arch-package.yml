@@ -21,7 +21,7 @@ on:
       - "src/pal/linux/browser_*"
       - "src/client/CMakeLists.txt"
       - "src/daemon/browser_host/**"
-      - "src/daemon/cef_host/player_page.hpp"
+      - "src/daemon/browser_host/player_page.hpp"
       - "tests/CMakeLists.txt"
       - "tests/daemon_process.hpp"
       - "tests/media_players.hpp"

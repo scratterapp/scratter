@@ -5,8 +5,8 @@
 // can read its keys.
 
 #include "common/app_name.hpp"
-#include "daemon/cef_host/page_events.hpp"
-#include "daemon/cef_host/page_scripts.hpp"
+#include "daemon/browser_host/page_events.hpp"
+#include "daemon/browser_host/page_scripts.hpp"
 #include "net/developer_token.hpp"
 
 #include <algorithm>

@@ -7,7 +7,7 @@
 #include "common/ipc_messages.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/browser_host/web_view_page.hpp"
-#include "daemon/cef_host/player_page.hpp"
+#include "daemon/browser_host/player_page.hpp"
 #include "loopback_listener.hpp"
 #include "web_view.hpp"
 

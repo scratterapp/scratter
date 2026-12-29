@@ -33,11 +33,11 @@
 // navigate(url) and run_script(load, script).
 
 #include "daemon/browser_host.hpp"
-#include "daemon/cef_host/page_events.hpp"
-#include "daemon/cef_host/page_log.hpp"
-#include "daemon/cef_host/page_policy.hpp"
-#include "daemon/cef_host/page_session.hpp"
-#include "daemon/cef_host/player_page.hpp"
+#include "daemon/browser_host/page_events.hpp"
+#include "daemon/browser_host/page_log.hpp"
+#include "daemon/browser_host/page_policy.hpp"
+#include "daemon/browser_host/page_session.hpp"
+#include "daemon/browser_host/player_page.hpp"
 #include "net/developer_token.hpp"
 #include "web_view.hpp"
 

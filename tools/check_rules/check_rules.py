@@ -260,14 +260,14 @@ LAYERS = {
     "src/pal/linux": ("src/common", "src/pal/interfaces"),
     "src/pal/win32": ("src/common", "src/pal/interfaces"),
     "src/daemon/audio_engine": ("src/common",),
-    # The CEF host implements daemon/browser_host.hpp, so it reaches up to it.
-    "src/daemon/cef_host": ("src/common", "src/net", "src/pal/interfaces", "src/daemon"),
-    # The WebView2 host (#200) implements daemon/browser_host.hpp too, on the
-    # PAL web view, and shares the page, its policy and its scripts with CEF's.
+    # The host implements daemon/browser_host.hpp on the PAL web view, so it reaches up to it.
     "src/daemon/browser_host": ("src/common", "src/net", "src/pal/interfaces", "src/daemon",
                                 "src/daemon/cef_host"),
+    # The CEF host implements it too, and shares the page, its policy and its scripts.
+    "src/daemon/cef_host": ("src/common", "src/net", "src/pal/interfaces", "src/daemon",
+                            "src/daemon/browser_host"),
     "src/daemon": ("src/common", "src/net", "src/pal/interfaces", "src/daemon/audio_engine",
-                   "src/daemon/cef_host"),
+                   "src/daemon/browser_host", "src/daemon/cef_host"),
     "src/client/fonts": (),
     "src/client/views": ("src/common", "src/client"),
     "src/client": ("src/common", "src/net", "src/pal/interfaces", "src/client/views",
@@ -275,7 +275,7 @@ LAYERS = {
     "tools/amctl": ("src/common", "src/pal/interfaces"),
     "tools/amapi": ("src/common", "src/net", "src/pal/interfaces"),
     # Drives the daemon's Playback as styx asks, so it reaches what Playback does.
-    "tools/styx": ("src/common", "src/daemon", "src/daemon/audio_engine", "src/daemon/cef_host"),
+    "tools/styx": ("src/common", "src/daemon", "src/daemon/audio_engine", "src/daemon/browser_host"),
     "bench": ("src/common", "src/net", "src/pal/interfaces", "src/daemon/audio_engine", "tests"),
 }
 LAYER_DIRS = ("src", "tools", "bench")
@@ -577,7 +577,7 @@ def long_strings_in(text: str) -> list[tuple[int, int]]:
 
 def check_long_strings(root: Path) -> list[str]:
     return [f"{path.relative_to(root).as_posix()}:{number}: a string literal of {size} bytes; Visual Studio "
-            f"2022 takes {MAX_STRING_BYTES}, so split it in two, as src/daemon/cef_host/player_page.hpp does"
+            f"2022 takes {MAX_STRING_BYTES}, so split it in two, as src/daemon/browser_host/player_page.hpp does"
             for folder in APP_NAME_DIRS for path in source_files(root, folder)
             for number, size in long_strings_in(path.read_text(encoding="utf-8", errors="replace"))]
 

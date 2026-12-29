@@ -1,6 +1,6 @@
 #include "common/https_url.hpp"
-#include "daemon/cef_host/page_events.hpp"
-#include "daemon/cef_host/page_policy.hpp"
+#include "daemon/browser_host/page_events.hpp"
+#include "daemon/browser_host/page_policy.hpp"
 
 #include <cstddef>
 #include <cstdint>

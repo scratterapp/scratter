@@ -4,7 +4,7 @@
 // drive it directly.
 
 #include "common/ipc_messages.hpp"
-#include "daemon/cef_host/page_events.hpp"
+#include "daemon/browser_host/page_events.hpp"
 #include "daemon/user_token.hpp"
 
 #include <cstdio>

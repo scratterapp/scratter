@@ -4,10 +4,10 @@
 // with a fake Browser. Call from one thread. Scripts are const std::string& so tokens aren't copied
 // on the way.
 
-#include "daemon/cef_host/page_events.hpp"
-#include "daemon/cef_host/page_log.hpp"
-#include "daemon/cef_host/page_policy.hpp"
-#include "daemon/cef_host/player_page.hpp"
+#include "daemon/browser_host/page_events.hpp"
+#include "daemon/browser_host/page_log.hpp"
+#include "daemon/browser_host/page_policy.hpp"
+#include "daemon/browser_host/player_page.hpp"
 #include "daemon/cef_host/test_film_page.hpp"
 #include "net/developer_token.hpp"
 

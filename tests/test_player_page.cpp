@@ -1,5 +1,5 @@
 #include "common/app_name.hpp"
-#include "daemon/cef_host/player_page.hpp"
+#include "daemon/browser_host/player_page.hpp"
 #include "daemon/cef_host/test_film_page.hpp"
 
 #include <catch2/catch_test_macros.hpp>

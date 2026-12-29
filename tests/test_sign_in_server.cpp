@@ -1,5 +1,5 @@
 #include "common/app_name.hpp"
-#include "daemon/cef_host/sign_in_server.hpp"
+#include "daemon/browser_host/sign_in_server.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 

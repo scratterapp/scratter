@@ -1,6 +1,6 @@
-// Which addresses the hidden browser may load (src/daemon/cef_host/page_policy.hpp).
+// Which addresses the hidden browser may load (src/daemon/browser_host/page_policy.hpp).
 
-#include "daemon/cef_host/page_policy.hpp"
+#include "daemon/browser_host/page_policy.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 

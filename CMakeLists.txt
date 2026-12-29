@@ -48,7 +48,7 @@ add_subdirectory(src/net)
 
 # What the Apple Music player page tells the daemon (its am: console lines,
 # #4), apart from the daemon so the tests and the fuzzer can use it. No CEF.
-add_library(am_page_events STATIC src/daemon/cef_host/page_events.cpp)
+add_library(am_page_events STATIC src/daemon/browser_host/page_events.cpp)
 target_include_directories(am_page_events PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(am_page_events PUBLIC am_common PRIVATE simdjson::simdjson)
 am_enable_warnings(am_page_events)
