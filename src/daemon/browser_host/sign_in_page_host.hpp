@@ -7,6 +7,7 @@
 #include "daemon/cef_host/page_events.hpp"
 #include "daemon/cef_host/sign_in_http.hpp"
 #include "daemon/cef_host/sign_in_server.hpp"
+#include "loopback_peer.hpp"
 #include "net/developer_token.hpp"
 
 #include <algorithm>
@@ -40,8 +41,8 @@ struct SignInPageTimes {
 template <typename Listener> class SignInPageHost {
   public:
     using Push = std::function<void(PageEvent)>;
-    using PeerIsOurs = std::function<std::expected<bool, std::error_code>(std::uint16_t server_port,
-                                                                          std::uint16_t peer_port)>;
+    using PeerIsOurs = std::function<std::expected<bool, std::error_code>(
+        std::uint16_t server_port, std::uint16_t peer_port, pal::LoopbackFamily family)>;
 
     // `developer_token` must have passed configure_script().
     SignInPageHost(Listener listener, PeerIsOurs peer_is_ours, std::string developer_token,
@@ -110,7 +111,7 @@ template <typename Listener> class SignInPageHost {
             // Only this thread takes the listener away, so it needs no lock here.
             auto client = listener_->accept(look_up_at());
             if (client) {
-                if (is_ours(client->peer_port())) {
+                if (is_ours(client->peer_port(), client->peer_family())) {
                     answer(*client);
                 }
             } else if (client.error() != std::errc::timed_out || time_is_up()) {
@@ -157,8 +158,8 @@ template <typename Listener> class SignInPageHost {
     }
 
     // Can't tell counts as no.
-    [[nodiscard]] bool is_ours(std::uint16_t peer_port) const {
-        const auto ours = peer_is_ours_(port_, peer_port);
+    [[nodiscard]] bool is_ours(std::uint16_t peer_port, pal::LoopbackFamily family) const {
+        const auto ours = peer_is_ours_(port_, peer_port, family);
         if (!ours) {
             std::fprintf(stderr, "couldn't tell who asked for the sign-in page (%s); refused\n",
                          ours.error().message().c_str());

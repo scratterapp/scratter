@@ -11,6 +11,7 @@
 "error 1 "
 "not-playable"
 "license"
+"too-many-requests"
 "track "
 "track 1 "
 "{\"id\":\"1\",\"title\":\"t\",\"artist\":\"a\",\"album\":\"b\",\"artwork_url\":\"https://x\",\"duration_ms\":1,\"preview\":true}"

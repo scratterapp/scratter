@@ -119,7 +119,11 @@ std::optional<std::uint32_t> connection_owner(std::string_view table, std::strin
 } // namespace linux_tcp
 
 std::expected<bool, std::error_code> loopback_peer_is_this_user(std::uint16_t server_port,
-                                                                std::uint16_t peer_port) {
+                                                                std::uint16_t peer_port,
+                                                                LoopbackFamily family) {
+    if (family != LoopbackFamily::IPv4) { // not written yet (#162)
+        return std::unexpected(std::make_error_code(std::errc::address_family_not_supported));
+    }
     struct Table {
         const char* path;
         std::string address;
