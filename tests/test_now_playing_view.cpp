@@ -246,7 +246,7 @@ TEST_CASE("what's wrong with a song draws at every window size", "[now_playing][
     for (const ImVec2 size : {ImVec2{960.0f, 600.0f}, ImVec2{320.0f, 240.0f}}) {
         const Headless imgui{size};
         Scene scene{size};
-        for (int value = 0; value <= static_cast<int>(PlaybackProblem::SongFailed); ++value) {
+        for (int value = 0; value <= static_cast<int>(PlaybackProblem::SignInRefused); ++value) {
             scene.state.playback_problem = static_cast<PlaybackProblem>(value);
             scene.frame();
         }
