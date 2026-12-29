@@ -124,6 +124,7 @@ class TokenUpdater {
     explicit TokenUpdater(Setup setup, std::function<void()> on_check = {})
         : shared_(std::make_shared<Shared>()) {
         shared_->look_again = setup.asked;
+        net::HttpClient::init(); // here, not on the thread, which may be detached
         running_.fetch_add(1, std::memory_order_relaxed);
         thread_ = std::thread([shared_in = shared_, setup_in = std::move(setup),
                                on_check_in = std::move(on_check)] mutable {

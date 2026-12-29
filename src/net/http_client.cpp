@@ -171,6 +171,8 @@ bool HttpClient::allowed_url(std::string_view url) noexcept {
     return curl_ready() && parse_allowed(url) != nullptr;
 }
 
+void HttpClient::init() noexcept { (void)curl_ready(); }
+
 bool HttpClient::speaks_http2() noexcept { return curl_ready() && curl_has_http2(); }
 
 // Runs on the HTTP thread, except get(), cancel() and parts of the destructor, which only touch
