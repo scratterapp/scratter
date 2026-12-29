@@ -28,7 +28,7 @@ struct Artwork {
 };
 
 struct Song {
-    std::string_view id; // e.g. "1440857786", or "i.xyz" in a library
+    std::string_view id;          // e.g. "1440857786", or "i.xyz" in a library
     std::uint64_t catalog_id = 0; // numeric catalog id, or 0 if non-numeric
     std::string_view title;
     std::string_view artist;
@@ -119,11 +119,11 @@ struct Recommendation {
 };
 
 enum class ParseError : std::uint8_t {
-    NotJson,     // truncated, trailing bytes, or malformed where read
+    NotJson, // truncated, trailing bytes, or malformed where read
     NotUtf8,
-    WrongType,   // unexpected JSON type or integer overflow
-    NoResource,  // missing/empty `data` (or `results`), or resource without `id`
-    TooLarge,    // exceeds max_body_bytes
+    WrongType,  // unexpected JSON type or integer overflow
+    NoResource, // missing/empty `data` (or `results`), or resource without `id`
+    TooLarge,   // exceeds max_body_bytes
     ArenaFull,
     OutOfMemory,
 };
