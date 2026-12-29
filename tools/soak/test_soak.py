@@ -2,6 +2,8 @@
 """Tests for soak.py. ctest runs them as soak_tests."""
 
 import importlib.util
+import subprocess
+import sys
 import types
 import unittest
 from pathlib import Path
@@ -11,8 +13,8 @@ spec = importlib.util.spec_from_file_location("soak", HERE / "soak.py")
 soak = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(soak)
 
-ARGS = types.SimpleNamespace(max_growth=10.0, must_play=False)
-MUST_PLAY = types.SimpleNamespace(max_growth=10.0, must_play=True)
+ARGS = types.SimpleNamespace(max_growth=10.0, max_handle_growth=100.0, must_play=False)
+MUST_PLAY = types.SimpleNamespace(max_growth=10.0, max_handle_growth=100.0, must_play=True)
 SHUTDOWN = {"crashed": False, "exit_code": 0, "late": 0, "dropped": 0}
 
 
@@ -47,6 +49,57 @@ class MemoryVerdict(unittest.TestCase):
         text, passed = soak.summarize(rows(lambda h: 200 - 50 * h, lambda h: 50 * h), ARGS, SHUTDOWN)
         self.assertTrue(passed, text)
         self.assertIn("memory: flat (+0.00 MB/hour", text)
+
+
+class Handles(unittest.TestCase):
+    def verdict(self, handles):
+        lines = rows(lambda h: 200.0, lambda h: 0.0)
+        for line in lines:
+            line["handles"] = handles(line["elapsed_s"] / 3600)
+        return soak.summarize(lines, ARGS, SHUTDOWN)
+
+    def test_a_steady_count_passes(self):
+        text, passed = self.verdict(lambda h: 3700)
+        self.assertTrue(passed, text)
+        self.assertIn("open handles: 3700 -> 3700, +0 an hour", text)
+
+    def test_a_growing_count_fails(self):
+        text, passed = self.verdict(lambda h: 3700 + round(500 * h))
+        self.assertFalse(passed, text)
+        self.assertIn("open handles grow", text)
+
+    def test_linux_does_not_count_them(self):
+        text, passed = self.verdict(lambda h: "")
+        self.assertTrue(passed, text)
+        self.assertNotIn("handles", text)
+
+
+class Measure(unittest.TestCase):
+    def test_kinds(self):
+        self.assertEqual(soak.kind_of("helper.exe --type=renderer --lang=en"), "renderer")
+        self.assertEqual(soak.kind_of("helper --type=gpu-process"), "gpu")
+        self.assertEqual(soak.kind_of("helper --type=crashpad-handler"), "other")
+        self.assertEqual(soak.kind_of("scratterd --name x"), "other")
+
+    def test_a_process_and_the_one_it_starts(self):
+        child = "import sys; sys.stdin.read()"
+        parent = (
+            "import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', "
+            f"{child!r}, '--type=utility'], stdin=sys.stdin); print('up', flush=True); p.wait()"
+        )
+        with subprocess.Popen(
+            [sys.executable, "-c", parent], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        ) as started:
+            started.stdout.readline()
+            row = soak.measure(started.pid)
+            started.stdin.close()
+        self.assertGreaterEqual(row["processes"], 2)
+        self.assertGreater(row["daemon_mb"], 1)
+        self.assertGreater(row["total_mb"], row["daemon_mb"])
+        self.assertGreater(row["total_anon_mb"], 0.5)
+        if soak.WINDOWS:
+            self.assertGreater(row["utility_mb"], 1)
+            self.assertGreater(row["handles"], 20)
 
 
 class Shutdown(unittest.TestCase):
