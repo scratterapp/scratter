@@ -4,9 +4,11 @@
 #include <windows.h>
 
 #include "loopback_listener.hpp"
+#include "loopback_peer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -18,10 +20,12 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace {
 
 using am::pal::LoopbackConnection;
+using am::pal::LoopbackFamily;
 using am::pal::LoopbackListener;
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
@@ -98,6 +102,59 @@ class Client {
     bool connected_ = false;
 };
 
+// Connects to ::1, from `from_port` there if it isn't 0.
+class Client6 {
+  public:
+    explicit Client6(std::uint16_t port, std::uint16_t from_port = 0)
+        : socket_(::socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP)) {
+        sockaddr_in6 address{};
+        address.sin6_family = AF_INET6;
+        address.sin6_addr = IN6ADDR_LOOPBACK_INIT;
+        address.sin6_port = htons(from_port);
+        if (from_port != 0) {
+            CHECK(::bind(socket_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) ==
+                  0);
+        }
+        address.sin6_port = htons(port);
+        connected_ =
+            ::connect(socket_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+    }
+    ~Client6() { ::closesocket(socket_); }
+    Client6(const Client6&) = delete;
+    Client6& operator=(const Client6&) = delete;
+    Client6(Client6&&) = delete;
+    Client6& operator=(Client6&&) = delete;
+
+    [[nodiscard]] bool connected() const { return connected_; }
+    [[nodiscard]] std::uint16_t port() const {
+        sockaddr_in6 address{};
+        int length = sizeof(address);
+        return ::getsockname(socket_, reinterpret_cast<sockaddr*>(&address), &length) == 0
+                   ? ntohs(address.sin6_port)
+                   : std::uint16_t{0};
+    }
+    void send(std::string_view bytes) {
+        CHECK(::send(socket_, bytes.data(), static_cast<int>(bytes.size()), 0) ==
+              static_cast<int>(bytes.size()));
+    }
+
+  private:
+    SOCKET socket_;
+    bool connected_ = false;
+};
+
+// Asked of Windows, so a listener that wrongly says it has no ::1 fails.
+bool pc_has_ipv6() {
+    const SOCKET socket = ::socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in6 address{};
+    address.sin6_family = AF_INET6;
+    address.sin6_addr = IN6ADDR_LOOPBACK_INIT;
+    const bool has =
+        ::bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+    ::closesocket(socket);
+    return has;
+}
+
 LoopbackListener open_listener() {
     auto listener = LoopbackListener::open();
     REQUIRE(listener);
@@ -121,6 +178,7 @@ TEST_CASE("a request and its answer cross a connection", "[loopback_listener]") 
     {
         auto connection = accept_from(listener);
         CHECK(connection.peer_port() == client.port());
+        CHECK(connection.peer_family() == LoopbackFamily::IPv4);
 
         client.send("GET / HTTP/1.1");
         const auto got = connection.read(buffer, soon());
@@ -324,7 +382,8 @@ TEST_CASE("a client from another loopback address is never handed over", "[loopb
     CHECK(nobody.error() == std::errc::timed_out);
 }
 
-TEST_CASE("only 127.0.0.1 is listened on, and nobody can share the port", "[loopback_listener]") {
+TEST_CASE("no other IPv4 address is listened on, and nobody can share the port",
+          "[loopback_listener]") {
     const auto listener = open_listener();
     const Client other_address(listener.port(), 0x7F000002);
     CHECK_FALSE(other_address.connected());
@@ -354,4 +413,128 @@ TEST_CASE("a moved listener and connection keep working", "[loopback_listener]")
     client.send("hi");
     std::array<char, 16> buffer{};
     CHECK(connection.read(buffer, soon()) == 2U);
+}
+
+TEST_CASE("::1 has the same port, and says which family a client is", "[loopback_listener]") {
+    auto listener = open_listener();
+    CHECK(listener.has_ipv6() == pc_has_ipv6());
+    if (!listener.has_ipv6()) {
+        WARN("this PC has no ::1");
+        return; // SKIP() needs exceptions
+    }
+    Client6 six(listener.port());
+    REQUIRE(six.connected());
+    six.send("six");
+    std::array<char, 16> buffer{};
+    {
+        auto connection = accept_from(listener);
+        CHECK(connection.peer_family() == LoopbackFamily::IPv6);
+        CHECK(connection.peer_port() == six.port());
+        const auto got = connection.read(buffer, soon());
+        REQUIRE(got);
+        CHECK(std::string_view(buffer.data(), *got) == "six");
+        CHECK(am::pal::loopback_peer_is_this_user(listener.port(), connection.peer_port(),
+                                                  connection.peer_family()) == true);
+    }
+
+    const SOCKET thief = ::socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    REQUIRE(thief != INVALID_SOCKET);
+    const BOOL reuse = TRUE;
+    CHECK(::setsockopt(thief, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse),
+                       sizeof(reuse)) == 0);
+    sockaddr_in6 address{};
+    address.sin6_family = AF_INET6;
+    address.sin6_port = htons(listener.port());
+    address.sin6_addr = IN6ADDR_LOOPBACK_INIT;
+    CHECK(::bind(thief, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0);
+    ::closesocket(thief);
+}
+
+TEST_CASE("clients on both addresses are all served, with the same port number too",
+          "[loopback_listener]") {
+    auto listener = open_listener();
+    if (!listener.has_ipv6()) {
+        WARN("this PC has no ::1");
+        return; // SKIP() needs exceptions
+    }
+    Client four(listener.port());
+    REQUIRE(four.connected());
+    Client6 six(listener.port(), four.port());
+    REQUIRE(six.connected());
+    CHECK(six.port() == four.port());
+    four.send("four");
+    six.send("six");
+
+    std::array<char, 16> buffer{};
+    for (const auto family : {LoopbackFamily::IPv4, LoopbackFamily::IPv6}) {
+        auto connection = accept_from(listener);
+        CHECK(connection.peer_family() == family);
+        const auto got = connection.read(buffer, soon());
+        REQUIRE(got);
+        CHECK(std::string_view(buffer.data(), *got) ==
+              (family == LoopbackFamily::IPv4 ? "four" : "six"));
+    }
+}
+
+TEST_CASE("a refused IPv4 client doesn't hide one waiting on ::1", "[loopback_listener]") {
+    auto listener = open_listener();
+    if (!listener.has_ipv6()) {
+        WARN("this PC has no ::1");
+        return; // SKIP() needs exceptions
+    }
+    const Client other(listener.port(), INADDR_LOOPBACK, 0x7F000002);
+    REQUIRE(other.connected());
+    const Client6 six(listener.port());
+    REQUIRE(six.connected());
+    const auto connection = accept_from(listener);
+    CHECK(connection.peer_family() == LoopbackFamily::IPv6);
+}
+
+TEST_CASE("a client on ::1 wakes a wait under way", "[loopback_listener]") {
+    auto listener = open_listener();
+    if (!listener.has_ipv6()) {
+        WARN("this PC has no ::1");
+        return; // SKIP() needs exceptions
+    }
+    auto accepted = std::async(std::launch::async, [&] {
+        const auto connection = listener.accept(soon());
+        return connection && connection->peer_family() == LoopbackFamily::IPv6;
+    });
+    std::this_thread::sleep_for(50ms);
+    const Client6 six(listener.port());
+    CHECK(six.connected());
+    CHECK(accepted.get());
+}
+
+TEST_CASE("a port another program has on ::1 is never picked", "[loopback_listener]") {
+    // Windows often hands out ports in a row, so take the ones after a port it just gave.
+    std::vector<std::uint16_t> taken;
+    std::vector<SOCKET> others;
+    {
+        const auto first = open_listener();
+        if (!first.has_ipv6()) {
+            WARN("this PC has no ::1");
+            return; // SKIP() needs exceptions
+        }
+        for (int port = first.port() + 1; port <= 65535 && port <= first.port() + 8; ++port) {
+            const SOCKET other = ::socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+            REQUIRE(other != INVALID_SOCKET);
+            others.push_back(other);
+            sockaddr_in6 address{};
+            address.sin6_family = AF_INET6;
+            address.sin6_port = htons(static_cast<std::uint16_t>(port));
+            address.sin6_addr = IN6ADDR_LOOPBACK_INIT;
+            if (::bind(other, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0) {
+                taken.push_back(static_cast<std::uint16_t>(port));
+            }
+        }
+        for (int i = 0; i < 12; ++i) {
+            const auto listener = open_listener();
+            CHECK(listener.has_ipv6());
+            CHECK_FALSE(std::ranges::contains(taken, listener.port()));
+        }
+        for (const SOCKET other : others) {
+            ::closesocket(other);
+        }
+    }
 }
