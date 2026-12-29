@@ -115,7 +115,11 @@ std::expected<void, std::error_code> read_user(HANDLE token, UserSid& out) {
 } // namespace
 
 std::expected<bool, std::error_code> loopback_peer_is_this_user(std::uint16_t server_port,
-                                                                std::uint16_t peer_port) {
+                                                                std::uint16_t peer_port,
+                                                                LoopbackFamily family) {
+    if (family != LoopbackFamily::IPv4) { // not written yet (#162)
+        return std::unexpected(std::make_error_code(std::errc::address_family_not_supported));
+    }
     const auto owner = owner_of(peer_port, server_port);
     if (!owner) {
         return std::unexpected(owner.error());
