@@ -1,11 +1,6 @@
 #pragma once
 
-// The mini player's window (#672): the same window, made small and kept on top,
-// and the way back to where the big one was. What it draws is
-// views/mini_view.hpp.
-//
-// A system may refuse any of it (Wayland places windows itself and keeps none on
-// top), which only leaves the window where or how the system wants it.
+// Mini player window sizing and placement (#672); Wayland may ignore position and always-on-top.
 
 #include "client/window_place.hpp"
 #include "client/window_settings.hpp"
@@ -17,7 +12,6 @@
 
 namespace am::client {
 
-// Sizes of a window's inside at a display scale of 1.
 struct WindowSize {
     int width = 0;
     int height = 0;
@@ -35,8 +29,6 @@ inline constexpr WindowSize kSmallestMiniSize{.width = 320, .height = 140};
             .height = static_cast<int>(static_cast<float>(size.height) * scale)};
 }
 
-// Where the mini player opens: where it was, or else in the top right corner of
-// the big window, which is at `big` now.
 [[nodiscard]] constexpr WindowPlace mini_start_place(const std::optional<WindowPlace>& saved,
                                                      const SDL_Rect& big, float scale) {
     if (saved) {
@@ -49,8 +41,7 @@ inline constexpr WindowSize kSmallestMiniSize{.width = 320, .height = 140};
         .x = big.x + big.w - size.width, .y = big.y, .width = size.width, .height = size.height};
 }
 
-// Where the big window goes back to: exactly `saved`, even hanging off an edge as
-// the user may have had it, unless its screen is gone.
+// Keeps saved rect verbatim if it still intersects any screen.
 [[nodiscard]] inline WindowPlace way_back(const WindowPlace& saved,
                                           std::span<const SDL_Rect> screens) {
     const SDL_Rect wanted{saved.x, saved.y, saved.width, saved.height};
@@ -62,15 +53,12 @@ inline constexpr WindowSize kSmallestMiniSize{.width = 320, .height = 140};
     return fit_to_screens(saved, screens).value_or(saved);
 }
 
-// Turns the window into the mini player and back. The big window's place is the
-// caller's, the one follow_window_place() keeps: it's left alone while the
-// window is mini, so it's what gets saved even when the app is closed then.
+// Leaves big untouched while in mini mode so quitting preserves the main window's place.
 class MiniWindow {
   public:
     MiniWindow(std::optional<WindowPlace> saved, float scale) : mini_(saved), scale_(scale) {}
 
     [[nodiscard]] bool on() const { return on_; }
-    // Where the mini player is, or was last. None before it's first opened.
     [[nodiscard]] const std::optional<WindowPlace>& place() const { return mini_; }
 
     void toggle(SDL_Window* window, std::optional<WindowPlace>& big) {
@@ -81,7 +69,6 @@ class MiniWindow {
         }
     }
 
-    // Call where follow_window_place() was: it follows whichever window this is.
     void follow(SDL_Window* window, std::optional<WindowPlace>& big) {
         if (on_) {
             follow_mini(window);
@@ -98,7 +85,6 @@ class MiniWindow {
         }
     }
 
-    // Out of full screen and maximized, where a size and a place can be set.
     static void make_normal(SDL_Window* window) {
         if ((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0) {
             SDL_SetWindowFullscreen(window, false);
@@ -160,7 +146,7 @@ class MiniWindow {
     std::optional<WindowPlace> mini_;
     float scale_;
     bool on_ = false;
-    bool maximized_ = false; // how the big window was, to be again
+    bool maximized_ = false;
     bool fullscreen_ = false;
 };
 

@@ -1,6 +1,4 @@
-// Opening the window where it was (src/client/window_place.hpp, #610). The
-// screens are made up, but for one test with a real, hidden window on SDL's
-// dummy driver, which has one screen and can't maximize.
+// Window placement and mini-player tests using synthetic screens plus SDL's dummy driver (#610).
 
 #include "client/mini_window.hpp"
 #include "client/window_place.hpp"
@@ -27,7 +25,7 @@ using am::client::WindowPlace;
 using am::client::WindowSize;
 
 constexpr SDL_Rect kMain{0, 30, 1920, 1010};
-constexpr SDL_Rect kLeft{-1280, 30, 1280, 994}; // a second one, left of it
+constexpr SDL_Rect kLeft{-1280, 30, 1280, 994};
 constexpr std::array kBoth{kMain, kLeft};
 
 struct SdlVideo {
@@ -77,7 +75,7 @@ TEST_CASE("without screens nothing is moved", "[window_place]") {
 TEST_CASE("the size from before it was maximized is kept", "[window_place]") {
     std::optional<WindowPlace> place;
     follow_window_place(place, SDL_WINDOW_MAXIMIZED, kMain);
-    CHECK_FALSE(place.has_value()); // never seen any other way
+    CHECK_FALSE(place.has_value());
 
     follow_window_place(place, 0, {200, 120, 1024, 600});
     const WindowPlace normal{.x = 200, .y = 120, .width = 1024, .height = 600};
@@ -93,7 +91,6 @@ TEST_CASE("the size from before it was maximized is kept", "[window_place]") {
     follow_window_place(place, SDL_WINDOW_FULLSCREEN, {0, 0, 1920, 1080});
     CHECK(place == maximized);
 
-    // Maximized and then sent to the screen on the left: that's where it opens.
     follow_window_place(place, SDL_WINDOW_MAXIMIZED, kLeft);
     CHECK(place ==
           WindowPlace{.x = -1152, .y = 227, .width = 1024, .height = 600, .maximized = true});
@@ -120,7 +117,6 @@ TEST_CASE("a real window opens at the size and place saved", "[window_place]") {
     follow_window_place(place, window.get());
     CHECK(place == saved);
 
-    // Bigger than the dummy screen, whatever size that is.
     SDL_Rect screen{};
     REQUIRE(SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &screen));
     std::ignore = restore_window_place(
@@ -180,7 +176,7 @@ TEST_CASE("a real window turns mini and back (#672)", "[mini_window]") {
     };
     MiniWindow mini{std::nullopt, 1.0f};
     mini.toggle(window.get(), big);
-    CHECK(mini.on()); // though the dummy driver keeps no window on top
+    CHECK(mini.on());
     CHECK(size() == am::client::kDefaultMiniSize);
     CHECK(smallest() == am::client::kSmallestMiniSize);
 
@@ -198,7 +194,6 @@ TEST_CASE("a real window turns mini and back (#672)", "[mini_window]") {
     mini.follow(window.get(), big);
     CHECK(big == before);
 
-    // And it opens at the size it was left at.
     mini.toggle(window.get(), big);
     CHECK(size() == WindowSize{.width = 420, .height = 150});
 }

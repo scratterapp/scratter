@@ -1,7 +1,4 @@
-// The sign-in page's little TCP server on Linux
-// (src/pal/linux/loopback_listener.cpp, #289), over real connections on
-// 127.0.0.1 that this test makes with plain blocking sockets. The cases are
-// test_loopback_listener_win32.cpp's, plus what only Linux has.
+// Linux LoopbackListener tests over real 127.0.0.1 sockets (#289).
 
 #include "loopback_listener.hpp"
 #include "loopback_peer.hpp"
@@ -39,7 +36,6 @@ using am::pal::LoopbackListener;
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
-// Move-only, like the other interfaces: one object owns each socket.
 static_assert(!std::is_copy_constructible_v<LoopbackListener>);
 static_assert(!std::is_copy_assignable_v<LoopbackListener>);
 static_assert(std::is_nothrow_move_constructible_v<LoopbackListener>);
@@ -49,13 +45,10 @@ static_assert(!std::is_copy_assignable_v<LoopbackConnection>);
 static_assert(std::is_nothrow_move_constructible_v<LoopbackConnection>);
 static_assert(std::is_nothrow_move_assignable_v<LoopbackConnection>);
 
-// Far longer than anything here takes, so a hang fails instead of a slow run.
 Clock::time_point soon() { return Clock::now() + 20s; }
 
-// A client's socket.
 class Client {
   public:
-    // From `from`:`from_port`, or wherever the OS picks.
     explicit Client(std::uint16_t port, std::uint32_t to = INADDR_LOOPBACK,
                     std::uint32_t from = INADDR_ANY, std::uint16_t from_port = 0)
         : socket_(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)) {
@@ -86,14 +79,11 @@ class Client {
                    ? ntohs(address.sin_port)
                    : std::uint16_t{0};
     }
-    // These two run on other threads, where Catch2 can't check anything, so
-    // they say how it went.
+    // Return bool/optional because these run on worker threads where Catch2 checks aren't safe.
     [[nodiscard]] bool send(std::string_view bytes) const {
         return ::send(socket_, bytes.data(), bytes.size(), MSG_NOSIGNAL) ==
                static_cast<ssize_t>(bytes.size());
     }
-    // Everything until the server closes its side, or nothing if the
-    // connection was reset.
     [[nodiscard]] std::optional<std::string> receive_all() const {
         std::string all;
         std::array<char, 4096> chunk{};
@@ -130,7 +120,6 @@ LoopbackConnection accept_from(LoopbackListener& listener) {
     return *std::move(connection);
 }
 
-// The file descriptors this process has open.
 std::vector<int> open_fds() {
     std::vector<int> open;
     for (int fd = 0; fd < 256; ++fd) {
@@ -141,7 +130,6 @@ std::vector<int> open_fds() {
     return open;
 }
 
-// While it lives, this process can't open another file or socket.
 class NoFreeFds {
   public:
     NoFreeFds() {
@@ -201,7 +189,6 @@ TEST_CASE("read gives what fits, then the rest, then 0 at the end", "[loopback_l
         all.append(buffer.data(), *got);
     }
     CHECK(all == "abcdef");
-    // Still the end, and the client can still be answered.
     CHECK(connection.read(buffer, soon()) == 0U);
     CHECK(connection.write("ok", soon()));
 
@@ -263,7 +250,6 @@ TEST_CASE("every wait ends at its deadline", "[loopback_listener]") {
     REQUIRE_FALSE(silence);
     CHECK(silence.error() == std::errc::timed_out);
 
-    // A client that never reads: the buffers fill up, then write() gives up.
     const std::string big(std::size_t{64} * 1024 * 1024, 'x');
     const auto stuck = connection.write(big, Clock::now() + 200ms);
     REQUIRE_FALSE(stuck);
@@ -280,7 +266,6 @@ TEST_CASE("a deadline that has passed fails even with bytes waiting", "[loopback
     const auto late = connection.read(buffer, Clock::now() - 1ms);
     REQUIRE_FALSE(late);
     CHECK(late.error() == std::errc::timed_out);
-    // Nothing was lost: a read in time still gets them.
     const auto got = connection.read(buffer, soon());
     REQUIRE(got);
     CHECK(*got > 0);
@@ -297,7 +282,7 @@ TEST_CASE("stop ends a wait under way, and every one after it", "[loopback_liste
         REQUIRE_FALSE(stopped);
         CHECK(stopped.error() == std::errc::operation_canceled);
     }
-    listener.stop(); // twice is fine
+    listener.stop();
     const Client client(listener.port());
     const auto after = listener.accept(soon());
     REQUIRE_FALSE(after);
@@ -335,7 +320,6 @@ TEST_CASE("clients are served one after another, whatever the last one did",
     const std::uint16_t port = client.port();
     CHECK(client.send("hello"));
 
-    // The first may come through with nothing to read, or not at all.
     std::array<char, 16> buffer{};
     while (true) {
         auto connection = accept_from(listener);
@@ -373,7 +357,6 @@ TEST_CASE("a client from another loopback address is never handed over", "[loopb
         CHECK(std::string_view(buffer.data(), *got) == expected);
     }
 
-    // On its own it isn't handed over either, and the wait still ends in time.
     const Client alone(listener.port(), INADDR_LOOPBACK, kOther);
     REQUIRE(alone.connected());
     const auto nobody = listener.accept(Clock::now() + 100ms);
@@ -386,7 +369,6 @@ TEST_CASE("only 127.0.0.1 is listened on, and nobody can share the port", "[loop
     const Client other_address(listener.port(), 0x7F000002); // 127.0.0.2
     CHECK_FALSE(other_address.connected());
 
-    // Not even a program that asks to share it.
     for (const int option : {SO_REUSEADDR, SO_REUSEPORT}) {
         const int thief = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
         REQUIRE(thief >= 0);
@@ -427,7 +409,7 @@ TEST_CASE("a client of ours passes the peer check before a byte is read", "[loop
 
 TEST_CASE("writing to a client that has gone fails instead of ending the process",
           "[loopback_listener]") {
-    // What SIGPIPE does unless a program says otherwise; the daemon may ignore it.
+    // SIGPIPE would kill the process otherwise; the daemon may ignore it.
     REQUIRE(std::signal(SIGPIPE, SIG_DFL) != SIG_ERR);
     auto listener = open_listener();
     Client client(listener.port());

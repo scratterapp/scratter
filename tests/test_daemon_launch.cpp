@@ -37,7 +37,6 @@ namespace {
 const fs::path kShell = "/bin/sh";
 constexpr const char* kLogName = "daemon.log";
 
-// A state folder of the test's own, gone afterwards.
 struct StateFolder {
     fs::path root;
     fs::path log;
@@ -88,11 +87,10 @@ TEST_CASE("launch_daemon logs what it prints and gives its exit code", "[daemon_
     REQUIRE(daemon.has_value());
     CHECK(daemon->log_path() == state.log);
     CHECK(wait_for_exit(*daemon) == 3);
-    CHECK(daemon->exit_code() == 3); // and again, once it's been collected
+    CHECK(daemon->exit_code() == 3);
     CHECK(read(state.log) == "one\ntwo\n");
     CHECK(fs::status(state.log).permissions() == (fs::perms::owner_read | fs::perms::owner_write));
 
-    // The next start keeps that log as .old.
     daemon = launch_script("echo three");
     REQUIRE(daemon.has_value());
     CHECK(wait_for_exit(*daemon) == 0);
@@ -118,7 +116,6 @@ TEST_CASE("a second daemon doesn't push out the running one's log", "[daemon_lau
     CHECK(kept.contains("first\n"));
     CHECK(kept.ends_with("last\n"));
 
-    // Once it's gone, the next start keeps its log as .old.
     auto next = launch_script("echo next");
     REQUIRE(next.has_value());
     CHECK(wait_for_exit(*next) == 0);
@@ -223,6 +220,6 @@ TEST_CASE("launch_daemon says what's wrong", "[daemon_launch]") {
     REQUIRE_FALSE(bad.has_value());
     CHECK(bad.error() == std::errc::invalid_argument);
 
-    CHECK(read(state.log) == "the last run"); // kept: nothing ran since
+    CHECK(read(state.log) == "the last run");
     CHECK_FALSE(fs::exists(state.old));
 }

@@ -221,7 +221,7 @@ TEST_CASE("a build that downloads its token never names one", "[now_playing][pro
     CHECK(plain(kNoAccessYet));
     CHECK(plain(access_refused_text(true)));
     // One past the last, as a newer daemon could send.
-    const int past_last = static_cast<int>(PlaybackProblem::SongFailed) + 1;
+    const int past_last = static_cast<int>(PlaybackProblem::SignInRefused) + 1;
     for (int value = 1; value <= past_last; ++value) {
         CAPTURE(value);
         const auto problem = static_cast<PlaybackProblem>(value);
@@ -232,6 +232,21 @@ TEST_CASE("a build that downloads its token never names one", "[now_playing][pro
     }
     CHECK(problem_text(PlaybackProblem::None, true).empty());
     CHECK(problem_text(PlaybackProblem::GettingAccess, true).empty());
+}
+
+TEST_CASE("a refused sign-in says what to do, and a later daemon's problem is a failed song (#300)",
+          "[now_playing][problem]") {
+    using am::common::PlaybackProblem;
+    CHECK(short_problem_text(PlaybackProblem::SignInRefused) == "Apple isn't taking your sign-in");
+    for (const bool downloads : {true, false}) {
+        const auto text = problem_text(PlaybackProblem::SignInRefused, downloads);
+        CHECK(text.contains("Sign out and in again"));
+        CHECK(text.contains("subscription")); // a lapsed one looks the same
+    }
+    CHECK(short_problem_text(PlaybackProblem{200}) ==
+          short_problem_text(PlaybackProblem::SongFailed));
+    CHECK(problem_text(PlaybackProblem{200}, true) ==
+          problem_text(PlaybackProblem::SongFailed, true));
 }
 
 TEST_CASE("a developer's build says how to save a token", "[now_playing][problem]") {

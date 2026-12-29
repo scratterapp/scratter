@@ -522,10 +522,10 @@ TEST_CASE("every playback problem has its own words", "[amctl]") {
     using am::amctl::problem_name;
     using am::common::PlaybackProblem;
     std::set<std::string_view> names;
-    for (std::uint8_t value = 0; value <= static_cast<std::uint8_t>(PlaybackProblem::SongFailed);
+    for (std::uint8_t value = 0; value <= static_cast<std::uint8_t>(PlaybackProblem::SignInRefused);
          ++value) {
         names.insert(problem_name(PlaybackProblem{value}));
     }
-    CHECK(names.size() == 10);
+    CHECK(names.size() == 11);
     CHECK(problem_name(PlaybackProblem{200}) == problem_name(PlaybackProblem::SongFailed));
 }
