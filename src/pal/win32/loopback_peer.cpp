@@ -1,13 +1,6 @@
-// Windows implementation of loopback_peer_is_this_user() (loopback_peer.hpp).
-//
-// GetExtendedTcpTable() lists every TCP connection with the process that owns
-// it, to every user. The client's process is looked up there, and the user in
-// its token is compared with this process's.
-//
-// A process id can be given to another process once its own has ended, so the
-// connection is looked up again once the process is open: an id can't be
-// reused while a handle to its process is, and a process that has ended owns
-// no connection.
+// Windows loopback_peer_is_this_user(): resolves owning PID via
+// GetExtendedTcpTable(), compares token SID, then re-checks the table while
+// holding the process handle so PID reuse can't spoof ownership.
 
 #include "loopback_peer.hpp"
 #include "pal/win32/loopback_peer_internal.hpp"
@@ -29,7 +22,7 @@ constexpr std::array<UCHAR, 4> kLoopback{127, 0, 0, 1};
 constexpr std::array<UCHAR, 16> kLoopbackMapped{0, 0, 0,    0,    0,   0, 0, 0,
                                                 0, 0, 0xff, 0xff, 127, 0, 0, 1};
 
-// A row's port: the low 16 bits, in network order. The rest may hold anything.
+// Only the low 16 bits hold the network-order port; upper bits are unspecified.
 std::uint16_t port_of(DWORD field) { return ntohs(static_cast<u_short>(field & 0xffffU)); }
 
 bool is_loopback(DWORD address) {
@@ -68,21 +61,18 @@ namespace {
 using child_process::Handle;
 using child_process::os_error;
 
-// The owner of the connection, from the table of `Table`'s address family.
 template <typename Table>
 std::expected<std::optional<DWORD>, std::error_code>
 owner_in(ULONG family, std::uint16_t local_port, std::uint16_t remote_port) {
-    // The table can grow between asking its size and reading it.
     constexpr int kTries = 5;
     DWORD size = 0;
     DWORD result = ERROR_INSUFFICIENT_BUFFER;
-    std::vector<std::byte> buffer; // aligned for any of the table's types
+    std::vector<std::byte> buffer;
     for (int i = 0; i < kTries && result == ERROR_INSUFFICIENT_BUFFER; ++i) {
         buffer.resize(size);
         result = ::GetExtendedTcpTable(buffer.empty() ? nullptr : buffer.data(), &size, FALSE,
                                        family, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
     }
-    // Windows without IPv6 has no table for it.
     if (family == AF_INET6 && result == ERROR_NOT_SUPPORTED) {
         return std::nullopt;
     }
@@ -90,7 +80,7 @@ owner_in(ULONG family, std::uint16_t local_port, std::uint16_t remote_port) {
         return std::unexpected(os_error(result));
     }
     if (buffer.size() < sizeof(Table)) {
-        return std::nullopt; // no connections at all
+        return std::nullopt;
     }
     const auto* table = reinterpret_cast<const Table*>(buffer.data());
     return win32_tcp::connection_owner(std::span(&table->table[0], table->dwNumEntries), local_port,
@@ -106,7 +96,6 @@ std::expected<std::optional<DWORD>, std::error_code> owner_of(std::uint16_t loca
     return owner_in<MIB_TCP6TABLE_OWNER_PID>(AF_INET6, local_port, remote_port);
 }
 
-// A TOKEN_USER and the SID it points into.
 struct UserSid {
     alignas(TOKEN_USER) std::array<std::byte, sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE> bytes;
     [[nodiscard]] PSID sid() noexcept {
@@ -127,7 +116,6 @@ std::expected<void, std::error_code> read_user(HANDLE token, UserSid& out) {
 
 std::expected<bool, std::error_code> loopback_peer_is_this_user(std::uint16_t server_port,
                                                                 std::uint16_t peer_port) {
-    // The client's end: from its own port, to the server's.
     const auto owner = owner_of(peer_port, server_port);
     if (!owner) {
         return std::unexpected(owner.error());
@@ -135,7 +123,6 @@ std::expected<bool, std::error_code> loopback_peer_is_this_user(std::uint16_t se
     if (!*owner) {
         return false;
     }
-    // Refused for most other users' programs, and an error refuses them too.
     const Handle process(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, **owner));
     if (!process.valid()) {
         return std::unexpected(os_error(::GetLastError()));
@@ -158,7 +145,7 @@ std::expected<bool, std::error_code> loopback_peer_is_this_user(std::uint16_t se
         return false;
     }
 
-    // Still that process's connection, now that its id can't be reused.
+    // Re-check ownership while holding `process` so PID reuse can't fool us.
     const auto still = owner_of(peer_port, server_port);
     if (!still) {
         return std::unexpected(still.error());
