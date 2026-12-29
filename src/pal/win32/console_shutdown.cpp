@@ -3,7 +3,6 @@
 // The handler runs on a Windows thread and only sets g_requested + calls
 // Reactor::wake(). On CTRL_CLOSE_EVENT, Windows terminates the process when the
 // handler returns (or after ~5 s), so it waits on g_released until ~ShutdownSignal.
-// reclaim() re-registers at the front of the handler list after CEF installs its own.
 
 #include "shutdown_signal.hpp"
 
@@ -67,8 +66,6 @@ BOOL WINAPI on_console_event(DWORD event) {
 struct ShutdownSignal::Impl {
     Reactor* reactor = nullptr;
     Callback on_shutdown;
-    // Windows keeps a list (not a set), so remove as many copies as were added.
-    int handlers_added = 1;
 };
 
 std::expected<ShutdownSignal, std::error_code> ShutdownSignal::watch(Reactor& reactor,
@@ -113,14 +110,6 @@ std::expected<ShutdownSignal, std::error_code> ShutdownSignal::watch(Reactor& re
 
 ShutdownSignal::ShutdownSignal(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
 
-std::expected<void, std::error_code> ShutdownSignal::reclaim() {
-    if (::SetConsoleCtrlHandler(on_console_event, TRUE) == 0) {
-        return last_error();
-    }
-    ++impl_->handlers_added;
-    return {};
-}
-
 ShutdownSignal::~ShutdownSignal() {
     if (!impl_) {
         return;
@@ -131,9 +120,7 @@ ShutdownSignal::~ShutdownSignal() {
     }
     // Signal before unregistering in case Windows waits for an active handler.
     ::SetEvent(g_released);
-    for (int i = 0; i < impl_->handlers_added; ++i) {
-        ::SetConsoleCtrlHandler(on_console_event, FALSE);
-    }
+    ::SetConsoleCtrlHandler(on_console_event, FALSE);
     impl_->reactor->set_wake_callback(nullptr);
 }
 

@@ -77,14 +77,16 @@ template <typename Done> bool wait_for(Done done, am::pal::Reactor& reactor) {
 
 } // namespace
 
-TEST_CASE("reclaim puts the daemon's Ctrl-C handler back in front") {
+TEST_CASE("Ctrl-C goes to the daemon's handler until it stops watching") {
     if (!is_child()) {
-        CHECK(run_child(L"reclaim puts the daemon's Ctrl-C handler back in front") == 0);
+        CHECK(run_child(L"Ctrl-C goes to the daemon's handler until it stops watching") == 0);
         return;
     }
 
     // A parent that ignores Ctrl-C passes that on, so turn it back on.
     REQUIRE(::SetConsoleCtrlHandler(nullptr, FALSE) != 0);
+
+    REQUIRE(::SetConsoleCtrlHandler(foreign_handler, TRUE) != 0);
 
     auto reactor = am::pal::Reactor::create();
     REQUIRE(reactor);
@@ -92,21 +94,13 @@ TEST_CASE("reclaim puts the daemon's Ctrl-C handler back in front") {
     auto shutdown = am::pal::ShutdownSignal::watch(*reactor, [&] { ours.fetch_add(1); });
     REQUIRE(shutdown);
 
-    REQUIRE(::SetConsoleCtrlHandler(foreign_handler, TRUE) != 0);
-
-    REQUIRE(::GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) != 0);
-    CHECK(wait_for([] { return g_foreign_calls.load() == 1; }, *reactor));
-    (void)reactor->run_once(std::chrono::milliseconds(200));
-    CHECK(ours.load() == 0);
-
-    REQUIRE(shutdown->reclaim());
     REQUIRE(::GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) != 0);
     CHECK(wait_for([&] { return ours.load() == 1; }, *reactor));
-    CHECK(g_foreign_calls.load() == 1);
+    CHECK(g_foreign_calls.load() == 0);
 
     shutdown = std::unexpected(std::error_code{});
     REQUIRE(::GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) != 0);
-    CHECK(wait_for([] { return g_foreign_calls.load() == 2; }, *reactor));
+    CHECK(wait_for([] { return g_foreign_calls.load() == 1; }, *reactor));
     CHECK(ours.load() == 1);
 
     ::SetConsoleCtrlHandler(foreign_handler, FALSE);

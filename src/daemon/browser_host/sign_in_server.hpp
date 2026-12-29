@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -56,21 +55,6 @@ inline constexpr std::chrono::minutes kBrowserSignInTimeout{10};
         out += kAlphabet[(bits << static_cast<unsigned>(6 - count)) & 0x3FU];
     }
     return out;
-}
-
-[[nodiscard]] inline std::optional<std::uint16_t>
-loopback_client_port(std::string_view client_address) {
-    constexpr std::string_view kPrefix = "127.0.0.1:";
-    if (!client_address.starts_with(kPrefix)) {
-        return std::nullopt;
-    }
-    const std::string_view digits = client_address.substr(kPrefix.size());
-    std::uint16_t port = 0;
-    const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), port);
-    if (error != std::errc{} || end != digits.data() + digits.size() || port == 0) {
-        return std::nullopt;
-    }
-    return port;
 }
 
 // Constant time, so a refusal says nothing about how much of a guess was right.

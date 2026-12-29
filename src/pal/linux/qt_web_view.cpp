@@ -23,8 +23,8 @@
 
 #include "web_view.hpp"
 
-#include "browser_files.hpp"
 #include "common/app_name.hpp"
+#include "pal/linux/browser_files_internal.hpp"
 #include "pal/linux/browser_sandbox_internal.hpp"
 #include "pal/linux/qt_web_view_proxy.hpp"
 #include "pal/linux/qt_web_view_script.hpp"
@@ -483,9 +483,9 @@ std::expected<WebView, std::error_code> WebView::create(Options options) {
         !options.on_audio || options.sample_rate_hz == 0) {
         return std::unexpected(std::make_error_code(std::errc::invalid_argument));
     }
-    // Chromium aborts the process when its sandbox can't start (#144). Not
-    // check_browser_sandbox(): that also takes CEF's setuid helper, which Qt
-    // 6.9 to 6.11 turn off. We haven't seen it work with a later Qt.
+    // Chromium aborts the process when its sandbox can't start (#144). Its
+    // setuid helper doesn't count: Qt 6.9 to 6.11 turn it off, and we haven't
+    // seen it work with a later Qt.
     if (!linux_sandbox::user_namespaces_work()) {
         std::fprintf(stderr,
                      "browser: Chromium's sandbox can't start here: this system doesn't let %.*s "
