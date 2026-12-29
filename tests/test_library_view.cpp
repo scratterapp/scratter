@@ -46,6 +46,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -2942,6 +2943,96 @@ TEST_CASE("the settings sign in, and ask before signing out (#464)", "[library][
         }
         CHECK(asked.has_value());
         CHECK_FALSE(popup_open());
+    }
+}
+
+TEST_CASE("the settings turn starting at login on and off (#444)", "[library][settings]") {
+    const Headless imgui{{960.0f, 700.0f}};
+    static std::string words;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        words = text;
+    };
+    using Answer = std::expected<bool, std::error_code>;
+    using Done = std::expected<void, std::error_code>;
+    Answer enabled = false;
+    int reads = 0;
+    std::vector<bool> asked;
+    Done done;
+    Scene scene;
+    am::client::SettingsView settings{am::client::kThemes[0].id, "1.2.3"};
+    scene.view.set_settings(&settings);
+    REQUIRE(scene.wait_until_loaded());
+    const auto shown = [&] {
+        words.clear();
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        ImGui::Begin("settings alone");
+        ImGui::LogToClipboard();
+        settings.draw(scene.fonts, scene.state, *scene.link);
+        ImGui::LogFinish();
+        ImGui::End();
+        ImGui::Render();
+        return words;
+    };
+    const auto away = [] {
+        ImGui::NewFrame();
+        ImGui::Render();
+    };
+    CHECK_FALSE(shown().contains("START AT LOGIN")); // nothing to change it with
+
+    settings.set_login_start({.enabled =
+                                  [&] {
+                                      ++reads;
+                                      return enabled;
+                                  },
+                              .set =
+                                  [&](bool on) {
+                                      asked.push_back(on);
+                                      if (done) {
+                                          enabled = on;
+                                      }
+                                      return done;
+                                  }});
+    away();
+
+    SECTION("where the platform can't, it isn't there") {
+        enabled = std::unexpected(std::make_error_code(std::errc::function_not_supported));
+        CHECK_FALSE(shown().contains("START AT LOGIN"));
+    }
+    SECTION("it's read once each time the page opens") {
+        CHECK(shown().contains("START AT LOGIN"));
+        CHECK(shown().contains("START AT LOGIN"));
+        CHECK(reads == 1);
+        away();
+        CHECK(shown().contains("START AT LOGIN"));
+        CHECK(reads == 2);
+    }
+    SECTION("On and Off change it, and a failure says so") {
+        CHECK_FALSE(shown().contains("Couldn't"));
+        const auto press = [&](const char* label) {
+            ImGuiWindow* window = ImGui::FindWindowByName("settings alone");
+            REQUIRE(window != nullptr);
+            const ImGuiID id = ImHashStr(label, 0, ImHashStr("login start", 0, window->ID));
+            ImGui::GetCurrentContext()->NavNextActivateId = id;
+            ImGui::GetCurrentContext()->NavNextActivateFlags = ImGuiActivateFlags_PreferInput;
+            shown();
+            return shown();
+        };
+        press("On");
+        CHECK(asked == std::vector{true});
+        CHECK(enabled == Answer{true});
+        press("Off");
+        CHECK(asked == std::vector{true, false});
+        CHECK(enabled == Answer{false});
+        done = std::unexpected(std::make_error_code(std::errc::permission_denied));
+        CHECK(press("On").contains("Couldn't change it: "));
+        CHECK(enabled == Answer{false});
+        away();
+        CHECK_FALSE(shown().contains("Couldn't"));
+    }
+    SECTION("so does one that can't be read") {
+        enabled = std::unexpected(std::make_error_code(std::errc::permission_denied));
+        CHECK(shown().contains("Couldn't check it: "));
     }
 }
 
