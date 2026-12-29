@@ -89,7 +89,8 @@ These have to be settled before the first public binary.
 ## What we say about it
 
 - [ ] **The release notes carry this:** the text about old copies of the sign-in, in
-  [`old-sign-in-copies.md`](old-sign-in-copies.md). For the first release.
+  [`old-sign-in-copies.md`](old-sign-in-copies.md). For the betas and 0.1.0. `release.yml`
+  adds it to the draft from that file, so take that out of `release.yml` after 0.1.0.
 - [ ] **No claim that Apple makes or endorses it.** The README, release notes,
   AUR description and app's About text say Scratter is unofficial and not
   affiliated with Apple (as `LEGAL.md` already does). Use "Apple Music" only to
@@ -128,8 +129,8 @@ These have to be settled before the first public binary.
 The October 2026 security audit found these.
 
 - [ ] **The browser gets security updates.** WebView2 updates itself, and on Linux the
-  distribution updates QtWebEngine. Say in the release notes that Linux users get
-  browser fixes only as fast as their distribution ships them.
+  distribution updates QtWebEngine. The notes that `release.yml` writes say that Linux
+  users get browser fixes only as fast as their distribution ships them.
 - [x] **The GPU decision is made.** We keep what each browser does. Robbie and Kero both
   agreed on 2026-12-25.
   - **Windows:** WebView2 runs its GPU and audio code in processes of its own, never in ours.
