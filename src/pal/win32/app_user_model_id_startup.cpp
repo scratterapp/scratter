@@ -6,9 +6,7 @@
 namespace {
 
 struct SetAppUserModelId {
-    SetAppUserModelId() {
-        static_cast<void>(am::pal::set_process_app_user_model_id());
-    }
+    SetAppUserModelId() { static_cast<void>(am::pal::set_process_app_user_model_id()); }
 };
 
 const SetAppUserModelId set_app_user_model_id;
