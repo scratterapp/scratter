@@ -107,6 +107,8 @@ LoopbackConnection::LoopbackConnection(LoopbackConnection&&) noexcept = default;
 LoopbackConnection& LoopbackConnection::operator=(LoopbackConnection&&) noexcept = default;
 
 std::uint16_t LoopbackConnection::peer_port() const noexcept { return impl_->peer_port; }
+// It only listens on 127.0.0.1 so far (#162).
+LoopbackFamily LoopbackConnection::peer_family() const noexcept { return LoopbackFamily::IPv4; }
 
 std::expected<std::size_t, std::error_code> LoopbackConnection::read(std::span<char> buffer,
                                                                      Deadline deadline) {
@@ -174,6 +176,7 @@ std::expected<LoopbackListener, std::error_code> LoopbackListener::open() {
 }
 
 std::uint16_t LoopbackListener::port() const noexcept { return impl_->port; }
+bool LoopbackListener::has_ipv6() const noexcept { return false; }
 
 std::expected<LoopbackConnection, std::error_code> LoopbackListener::accept(Deadline deadline) {
     const int socket = impl_->socket.get();

@@ -68,6 +68,7 @@ using am::daemon::PageEvent;
 using am::daemon::PageEventKind;
 using am::daemon::PageSignIn;
 using am::daemon::SignInPageTimes;
+using am::pal::LoopbackFamily;
 using namespace std::chrono_literals;
 using Deadline = std::chrono::steady_clock::time_point;
 
@@ -76,11 +77,13 @@ constexpr std::string_view kOrigin = "http://127.0.0.1:50000";
 constexpr std::string_view kDeveloperToken = "aaa.bbb.ccc";
 constexpr std::uint16_t kStranger = 666; // another user's client
 constexpr std::uint16_t kUnknown = 667;  // one the OS can't tell about
+constexpr std::uint16_t kOnIpv6 = 668;   // ours on ::1, another user's on 127.0.0.1
 
 constexpr auto kWait = 20s;
 
 struct Client {
     std::uint16_t port = 1234;
+    LoopbackFamily family = LoopbackFamily::IPv4;
     std::deque<std::string> sends;
     bool hangs = false;
     bool holds_back = false;
@@ -139,6 +142,7 @@ class FakeConnection {
     }
 
     [[nodiscard]] std::uint16_t peer_port() const { return client_->port; }
+    [[nodiscard]] LoopbackFamily peer_family() const { return client_->family; }
 
     std::expected<std::size_t, std::error_code> read(std::span<char> buffer, Deadline deadline) {
         std::unique_lock lock(network_->mutex);
@@ -230,9 +234,12 @@ class FakeListener {
 };
 
 std::expected<bool, std::error_code> peer_is_ours(std::uint16_t server_port,
-                                                  std::uint16_t peer_port) {
+                                                  std::uint16_t peer_port, LoopbackFamily family) {
     if (peer_port == kUnknown) {
         return fail(std::errc::permission_denied);
+    }
+    if (peer_port == kOnIpv6) {
+        return family == LoopbackFamily::IPv6;
     }
     return server_port == kPort && peer_port != kStranger;
 }
@@ -325,6 +332,19 @@ void operator delete[](void* memory, std::size_t /*unused*/) noexcept { release(
 void operator delete(void* memory, const std::nothrow_t& /*unused*/) noexcept { release(memory); }
 void operator delete[](void* memory, const std::nothrow_t& /*unused*/) noexcept { release(memory); }
 #endif
+
+TEST_CASE("a client is looked up in its own address family", "[sign_in_page_host]") {
+    SignIn sign_in;
+    const std::string path = sign_in.new_path();
+    for (const auto family : {LoopbackFamily::IPv4, LoopbackFamily::IPv6}) {
+        const auto client = SignIn::client(SignIn::request(path));
+        client->port = kOnIpv6;
+        client->family = family;
+        const std::string answer = sign_in.network.answer_to(client);
+        CHECK(answer.starts_with("HTTP/1.1 303 ") == (family == LoopbackFamily::IPv6));
+        CHECK(answer.empty() == (family == LoopbackFamily::IPv4));
+    }
+}
 
 TEST_CASE("a sign-in from address to token, served without CEF", "[sign_in_page_host]") {
     SignIn sign_in;
