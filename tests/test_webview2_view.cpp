@@ -1,20 +1,6 @@
-// Tests for the Windows web view (src/pal/win32/webview2_view.cpp, #200),
-// through the PAL interface (src/pal/interfaces/web_view.hpp). Windows only:
-// Linux has no web view, so its stub doesn't define what these call. The
-// platform-independent cases are in test_web_view.cpp.
-//
-// The cases drive the real WebView2, offline: every page comes from memory
-// through page(), and allows() refuses every address outside it, so nothing
-// reaches the network. The page window isn't muted (#316), but nothing it
-// plays reaches its own output. The audio cases make their tone
-// in the page (an OscillatorNode, or a WAV the page builds in memory) and
-// check what on_audio() hands over, in memory: the bridge sends it nowhere
-// that plays, so nothing is heard, and nothing is saved.
-// A case skips (AM_TEST_SKIPPED) where the WebView2 runtime isn't installed.
-//
-// Each case gets a browser profile of its own in the temp folder, so cases
-// can run at once, and never touches the real one. The web view's destructor
-// waits for its browser to exit, so the folder can be removed after.
+// Offline WebView2 tests through the PAL WebView interface (#200); Linux has no web view.
+// All pages come from memory via page() and allows() blocks external requests. Skips via
+// AM_TEST_SKIPPED if the WebView2 runtime is missing.
 
 #include "pal/win32/secure_wipe.hpp"
 #include "pal/win32/webview2_profile.hpp"
@@ -61,16 +47,10 @@ namespace {
 
 constexpr std::string_view kOrigin = "https://player.invalid/";
 
-// What store.html keeps, standing in for a token: no file in the profile
-// should ever hold it.
 constexpr std::string_view kStorageMarker = "am-test-marker-5f2c9d";
 
-// How long a case waits for the browser to do something. Starting one can
-// take a few seconds the first time on a slow machine; on a good run every
-// wait ends in well under a second.
 constexpr auto kWait = 30s;
 
-// What the web view told us, from its thread.
 struct Seen {
     struct Line {
         WebViewLoad load{};
@@ -99,7 +79,6 @@ struct Seen {
     std::vector<WebViewGone> gone;
     std::atomic<int> audio_blocks = 0;
 
-    // Calls `what` under the lock, then wakes anyone waiting.
     template <typename F> void note(F&& what) {
         {
             std::lock_guard guard(lock);
@@ -108,13 +87,12 @@ struct Seen {
         changed.notify_all();
     }
 
-    // Waits until `done` holds (checked under the lock), or kWait.
     template <typename F> bool wait(F&& done) {
         std::unique_lock guard(lock);
         return changed.wait_for(guard, kWait, std::forward<F>(done));
     }
 
-    // Only with the lock held (inside wait()).
+    // Requires `lock` held.
     [[nodiscard]] bool has_line(std::string_view text) const {
         for (const Line& each : lines) {
             if (each.text == text) {
@@ -160,13 +138,11 @@ struct Seen {
     }
 };
 
-// A page that posts `line` as soon as it loads.
 std::string posting(std::string_view line) {
     return "<!doctype html><title>t</title><script>window.chrome.webview.postMessage('" +
            std::string(line) + "');</script>";
 }
 
-// Our test site, served from memory. Every page is under kOrigin.
 using Pages = std::map<std::string, std::string, std::less<>>;
 
 Pages test_pages() {
@@ -174,8 +150,6 @@ Pages test_pages() {
     const std::string origin(kOrigin);
     pages[origin + "a.html"] = posting("am:a");
     pages[origin + "b.html"] = posting("am:b");
-    // The frame posts a line if it can, then tells the page whether it could,
-    // and the page passes that on: so a line from the frame would come first.
     pages[origin + "frame.html"] = "<!doctype html><title>t</title><script>"
                                    "window.addEventListener('message', (e) => "
                                    "  window.chrome.webview.postMessage('am:parent ' + e.data));"
@@ -186,7 +160,6 @@ Pages test_pages() {
         "if (can) { window.chrome.webview.postMessage('am:child'); }"
         "window.parent.postMessage(can ? 'posted' : 'could-not-post', '*');"
         "</script>";
-    // Fetches an address allows() refuses, and one it lets through.
     pages[origin + "fetch.html"] =
         "<!doctype html><title>t</title><script>"
         "const say = (line) => window.chrome.webview.postMessage(line);"
@@ -196,8 +169,6 @@ Pages test_pages() {
         "  .then((r) => say('am:b ' + r.status), () => say('am:b failed'));"
         "</script>";
     pages[origin + "refused.html"] = posting("am:refused");
-    // The popup posts a line if it can, then tells its opener it has, and the
-    // opener passes that on: so a line from the popup would come first.
     pages[origin + "opener.html"] = "<!doctype html><title>t</title><script>"
                                     "window.addEventListener('message', (e) => "
                                     "  window.chrome.webview.postMessage('am:opener ' + e.data));"
@@ -208,19 +179,15 @@ Pages test_pages() {
         "if (can) { window.chrome.webview.postMessage('am:popup'); }"
         "window.opener.postMessage(can ? 'popup posted' : 'popup could-not-post', '*');"
         "</script>";
-    // A popup that tells its opener whether it is shown, now and on each change.
     pages[origin + "visibility.html"] =
         "<!doctype html><title>t</title><script>"
         "const tell = () => window.opener.postMessage('shown ' + document.visibilityState, '*');"
         "tell(); document.addEventListener('visibilitychange', tell);"
         "</script>";
-    // A popup that closes itself as soon as it has loaded.
     pages[origin + "closing.html"] = "<!doctype html><title>t</title><script>"
                                      "window.opener.postMessage('closing', '*');"
                                      "window.close();"
                                      "</script>";
-    // Keeps kStorageMarker in a long-lived cookie, local storage and
-    // IndexedDB, then says so.
     const std::string marker(kStorageMarker);
     pages[origin + "store.html"] =
         "<!doctype html><title>t</title><script>"
@@ -243,7 +210,6 @@ Pages test_pages() {
         "  tx.onerror = () => say('am:stored failed');"
         "};"
         "</script>";
-    // Says which of the three still hold it.
     pages[origin + "stored.html"] =
         "<!doctype html><title>t</title><script>"
         "const say = (line) => window.chrome.webview.postMessage(line);"
@@ -261,7 +227,6 @@ Pages test_pages() {
     return pages;
 }
 
-// A profile folder of the case's own, removed afterwards.
 class TempProfile {
   public:
     TempProfile() {
@@ -285,8 +250,6 @@ class TempProfile {
     std::filesystem::path path_;
 };
 
-// Options that serve `pages`, allow only our own origin (less whatever
-// `refuse` names) and tell `seen` everything.
 WebView::Options options_for(Seen& seen, const Pages& pages, const std::filesystem::path& profile,
                              std::vector<std::string> refuse = {}) {
     WebView::Options options;
@@ -318,7 +281,6 @@ WebView::Options options_for(Seen& seen, const Pages& pages, const std::filesyst
         seen.note([&] { seen.lines.push_back({load, std::string(line)}); });
     };
     options.on_audio = [&seen](std::span<const float* const>, std::size_t) noexcept {
-        // Nothing here loads media; count it if anything ever arrives.
         ++seen.audio_blocks;
     };
     options.on_load_start = [&seen](WebViewLoad load, std::string_view url) {
@@ -336,7 +298,6 @@ WebView::Options options_for(Seen& seen, const Pages& pages, const std::filesyst
     return options;
 }
 
-// Starts a web view, or says why the case is skipped and returns nothing.
 std::optional<WebView> start(WebView::Options options) {
     auto view = WebView::create(std::move(options));
     if (view) {
@@ -352,7 +313,6 @@ std::optional<WebView> start(WebView::Options options) {
 
 std::string url(std::string_view page) { return std::string(kOrigin) + std::string(page); }
 
-// Navigates to `page` and waits for its load to end; returns that load.
 std::optional<Seen::Load> load_page(WebView& view, Seen& seen, std::string_view page) {
     const std::string address = url(page);
     std::size_t before = 0;
@@ -372,9 +332,7 @@ std::optional<Seen::Load> load_page(WebView& view, Seen& seen, std::string_view 
 
 namespace {
 
-// Whether every character of `text`'s buffer, up to its capacity, is zero.
-// Read through resize_and_overwrite(), which hands over the whole buffer;
-// the string is left empty again.
+// Checks via resize_and_overwrite() without leaving data in the string.
 template <typename Char> bool buffer_is_zero(std::basic_string<Char>& text) {
     bool zero = true;
     text.resize_and_overwrite(text.capacity(), [&zero](Char* buffer, std::size_t size) noexcept {
@@ -399,7 +357,7 @@ TEST_CASE("wipe() zeroes a string's whole buffer and keeps it") {
     }
     SECTION("a long one, on the heap, past its length too") {
         std::string text(200, 'x');
-        text.resize(10); // the other 190 are still x, past size()
+        text.resize(10);
         const std::size_t capacity = text.capacity();
         am::pal::wipe(text);
         CHECK(text.empty());
@@ -435,8 +393,6 @@ TEST_CASE("wipe() zeroes a string's whole buffer and keeps it") {
     }
 }
 
-// create() checks the options before it starts a browser, so these fail the
-// same whether or not the runtime is installed.
 TEST_CASE("WebView create() refuses options it can't work with") {
     Seen seen;
     const Pages pages = test_pages();
@@ -487,7 +443,6 @@ TEST_CASE("WebView numbers its loads and passes on the main frame's lines") {
         CHECK(seen.lines[0].load == WebViewLoad{1});
     }
 
-    // A frame's lines are dropped. The page posts after its frame has.
     auto framed = load_page(*view, seen, "frame.html");
     REQUIRE(framed);
     CHECK(framed->load == WebViewLoad{2});
@@ -506,7 +461,6 @@ TEST_CASE("WebView numbers its loads and passes on the main frame's lines") {
     CHECK(seen.was_asked(WebViewWindow::Page, UrlUse::Navigate, url("child.html")));
     CHECK(seen.was_served(url("child.html")));
 
-    // Loading the same address again is a new load.
     auto again = load_page(*view, seen, "frame.html");
     REQUIRE(again);
     CHECK(again->load == WebViewLoad{3});
@@ -530,8 +484,7 @@ TEST_CASE("WebView runs a script only in the load on show") {
     REQUIRE(one);
     CHECK(one->load == first->load);
 
-    // A script for the page on show, sent straight after navigate(), would
-    // run in the next page if it ran at all: it's dropped.
+    // A script targeting the previous load must be dropped after navigate().
     view->navigate(url("b.html"));
     view->run_script(first->load, "window.chrome.webview.postMessage('am:late')");
     CHECK(seen.wait([&] { return seen.ends.size() == 2; }));
@@ -571,8 +524,6 @@ TEST_CASE("WebView loads nothing allows() refuses") {
     auto first = load_page(*view, seen, "a.html");
     REQUIRE(first);
 
-    // A refused navigation never starts: it gets no number, and the page on
-    // show stays, scripts and all.
     view->navigate(url("refused.html"));
     view->navigate("https://example.com/");
     auto asked = [&](std::string_view address) {
@@ -589,7 +540,6 @@ TEST_CASE("WebView loads nothing allows() refuses") {
     CHECK(seen.wait([&] { return seen.has_line("am:still"); }));
     CHECK(!seen.was_served(url("refused.html")));
 
-    // A refused fetch never reaches page(); an allowed one does.
     auto fetching = load_page(*view, seen, "fetch.html");
     REQUIRE(fetching);
     CHECK(fetching->load == WebViewLoad{2});
@@ -619,7 +569,6 @@ TEST_CASE("WebView ends a load page() has nothing for with status 0") {
     CHECK(!am::pal::load_succeeded(missing->status));
     CHECK(seen.was_served(url("missing.html")));
 
-    // The next page loads as usual.
     auto next = load_page(*view, seen, "a.html");
     REQUIRE(next);
     CHECK(next->load == WebViewLoad{2});
@@ -653,11 +602,8 @@ TEST_CASE("WebView says when the page's renderer goes, and navigate() brings it 
         std::lock_guard guard(seen.lock);
         CHECK(seen.gone[0] == WebViewGone::Renderer);
     }
-    // No load is on show (going to edge://kill already took it), so the old
-    // page's scripts are dropped.
     view->run_script(first->load, "window.chrome.webview.postMessage('am:dead')");
 
-    // The same address again starts a new page with a new number.
     auto back = load_page(*view, seen, "a.html");
     REQUIRE(back);
     CHECK(back->load > first->load);
@@ -672,25 +618,21 @@ TEST_CASE("WebView can be destroyed and created again") {
     const Pages pages = test_pages();
     const TempProfile profile;
     {
-        // Destroyed straight after create(), with nothing loaded.
         auto view = start(options_for(seen, pages, profile.path()));
         if (!view) {
             return;
         }
     }
     {
-        // Destroyed while a navigation is on its way: nothing comes after.
         auto view = start(options_for(seen, pages, profile.path()));
         REQUIRE(view);
         view->navigate(url("a.html"));
         view->run_script(WebViewLoad{1}, "window.chrome.webview.postMessage('am:x')");
     }
-    // No callback runs once the destructor has returned.
     const std::size_t after_destroy = seen.count_events();
     std::this_thread::sleep_for(500ms);
     CHECK(seen.count_events() == after_destroy);
     {
-        // The same profile again, and the count starts from 1 again.
         auto view = start(options_for(seen, pages, profile.path()));
         REQUIRE(view);
         auto first = load_page(*view, seen, "a.html");
@@ -698,7 +640,6 @@ TEST_CASE("WebView can be destroyed and created again") {
         CHECK(first->load == WebViewLoad{1});
         CHECK(first->status == 200);
 
-        // Moving it hands over the same browser.
         WebView moved = std::move(*view);
         view.reset();
         auto second = load_page(moved, seen, "b.html");
@@ -711,8 +652,6 @@ TEST_CASE("WebView can be destroyed and created again") {
 
 namespace {
 
-// The audio on_audio() hands over, kept in memory only, never on disk. The
-// first kMax frames are kept; every frame is counted.
 struct Heard {
     static constexpr std::size_t kMax = 48000 * 4;
     std::vector<float> left = std::vector<float>(kMax);
@@ -738,7 +677,6 @@ struct Heard {
         frames.store(at + count, std::memory_order_release);
     }
 
-    // Waits until at least `count` frames have come, or kWait.
     [[nodiscard]] bool wait_for(std::size_t count) const {
         const auto until = std::chrono::steady_clock::now() + kWait;
         while (frames.load(std::memory_order_acquire) < count) {
@@ -750,8 +688,6 @@ struct Heard {
         return true;
     }
 
-    // Whether no frame comes for a while, `settle` after the audio should
-    // have stopped.
     [[nodiscard]] bool stays_quiet(std::chrono::milliseconds settle = 500ms) const {
         std::this_thread::sleep_for(settle);
         const std::size_t before = frames.load(std::memory_order_acquire);
@@ -760,8 +696,6 @@ struct Heard {
     }
 };
 
-// What a stretch of a channel sounds like: its pitch by upward zero
-// crossings, and its level (RMS).
 struct Tone {
     double hz = 0;
     double rms = 0;
@@ -791,11 +725,9 @@ Tone measure(const std::vector<float>& samples, std::size_t from, std::size_t co
     return tone;
 }
 
-// Pages that make a known tone with no network and no media file.
 Pages audio_pages() {
     Pages pages = test_pages();
     const std::string origin(kOrigin);
-    // A 1 kHz sine at half scale, from an OscillatorNode, through the bridge.
     pages[origin + "tone.html"] = "<!doctype html><title>t</title><script>"
                                   "const say = (line) => window.chrome.webview.postMessage(line);"
                                   "window.amAudioBridge.context().then((context) => {"
@@ -807,9 +739,7 @@ Pages audio_pages() {
                                   "  say(`am:tone ${context.sampleRate}`);"
                                   "}, (e) => say(`am:no tone ${e}`));"
                                   "</script>";
-    // The tone again, in a page whose main thread is busy for 250 ms once a
-    // second, five times, as MusicKit's is now and then (#316). It says
-    // each time it's done.
+    // Blocks main thread 250 ms once a second (5x) like MusicKit JS (#316).
     pages[origin + "busy.html"] = "<!doctype html><title>t</title><script>"
                                   "const say = (line) => window.chrome.webview.postMessage(line);"
                                   "const busy = (ms) => { const end = performance.now() + ms;"
@@ -829,11 +759,7 @@ Pages audio_pages() {
                                   "  }, 1000);"
                                   "}, (e) => say(`am:no tone ${e}`));"
                                   "</script>";
-    // A 750 Hz sine at half scale, 22050 Hz, made into a WAV in the page and
-    // played by an <audio> element, the way MusicKit plays: the bridge taps
-    // it when it plays. Looped, so it goes on until paused; 5 s long, since
-    // the browser skips a little where a loop starts again, and the second
-    // check_tone() measures mustn't have that in it.
+    // 5 s looped 22050 Hz WAV so loop-wrap glitches stay outside the measured second.
     pages[origin + "element.html"] =
         "<!doctype html><title>t</title><script>"
         "const say = (line) => window.chrome.webview.postMessage(line);"
@@ -861,8 +787,6 @@ Pages audio_pages() {
     return pages;
 }
 
-// options_for(), with the audio going to `heard`, at `rate`, and the page's
-// own blob: and data: addresses allowed, as page_policy.hpp allows them.
 WebView::Options audio_options(Seen& seen, Heard& heard, const Pages& pages,
                                const std::filesystem::path& profile, std::uint32_t rate) {
     WebView::Options options = options_for(seen, pages, profile);
@@ -876,9 +800,7 @@ WebView::Options audio_options(Seen& seen, Heard& heard, const Pages& pages,
     return options;
 }
 
-// Checks the second it measures (after the first fifth of a second, which
-// has the fade-in of the browser's own start) is a `hz` sine at `rms`, the
-// same on both sides.
+// Skips the first 200 ms fade-in from browser startup.
 void check_tone(const Heard& heard, std::size_t start, std::uint32_t rate, double hz, double rms) {
     const std::size_t skip = start + rate / 5;
     REQUIRE(heard.frames.load() >= skip + rate);
@@ -914,12 +836,10 @@ TEST_CASE("WebView hands a page's Web Audio to on_audio() at the rate asked for"
     check_tone(heard, 0, kRate, 1000.0, 0.5 / std::sqrt(2.0));
     CHECK(heard.biggest_block.load() <= 256);
 
-    // Another page: the tone's page has gone, and with it its audio.
     auto other = load_page(*view, seen, "a.html");
     REQUIRE(other);
     CHECK(heard.stays_quiet());
 
-    // The tone again, in a page with a new ring: it comes through again.
     const std::size_t before = heard.frames.load();
     auto again = load_page(*view, seen, "tone.html");
     REQUIRE(again);
@@ -930,7 +850,6 @@ TEST_CASE("WebView hands a page's Web Audio to on_audio() at the rate asked for"
 
 namespace {
 
-// When each on_audio() call came, kept without a lock or an allocation.
 struct Arrivals {
     static constexpr std::size_t kMax = 100000;
     std::vector<std::chrono::steady_clock::time_point> at =
@@ -945,8 +864,6 @@ struct Arrivals {
         }
     }
 
-    // The times between two calls, from `from` on, that were over `bound`,
-    // in ms.
     [[nodiscard]] std::vector<std::chrono::milliseconds::rep>
     holes_over(std::chrono::milliseconds bound, std::chrono::steady_clock::time_point from) const {
         const std::size_t n = count.load(std::memory_order_acquire);
@@ -965,11 +882,8 @@ struct Arrivals {
 } // namespace
 
 TEST_CASE("WebView's audio keeps coming while the page's main thread is busy") {
-    // The worklet writes the ring itself and the view thread drains it on a
-    // timer, so a page busy for 250 ms holds up nothing. Through the page's
-    // main thread, as before #316, each of the five busy spells was a hole
-    // of about 250 ms. A slow machine can stall that long by itself (#398),
-    // so up to two long holes pass: the regression makes one every spell.
+    // Worklet writes directly so main-thread stalls don't gap audio; allow up to
+    // 2 long holes for slow CI runners (#316, #398).
     Seen seen;
     Heard heard;
     Arrivals arrivals;
@@ -993,12 +907,10 @@ TEST_CASE("WebView's audio keeps coming while the page's main thread is busy") {
     REQUIRE(heard.wait_for(kRate / 4));
     const auto from = std::chrono::steady_clock::now();
     REQUIRE(seen.wait([&] { return seen.has_line("am:busy 5"); }));
-    // A hole is only seen once audio comes after it.
     REQUIRE(heard.wait_for(heard.frames.load() + kRate / 4));
     const auto long_holes = arrivals.holes_over(200ms, from);
-    CAPTURE(long_holes); // each one, in ms
+    CAPTURE(long_holes);
     CHECK(long_holes.size() <= 2);
-    // And what came is the tone, unbroken, over the first busy spell.
     REQUIRE(heard.wait_for(kRate * 3));
     check_tone(heard, kRate, kRate, 1000.0, 0.5 / std::sqrt(2.0));
 }
@@ -1033,8 +945,7 @@ TEST_CASE("WebView hands over a media element's audio while it plays, and nothin
     CHECK(heard.stays_quiet());
     const std::size_t paused = heard.frames.load();
 
-    // A couple of seconds later the page's audio is suspended too, so it
-    // doesn't wake the machine for silence.
+    // Browser should suspend the AudioContext after ~2 s of pause.
     std::this_thread::sleep_for(2s);
     view->run_script(page->load, "window.amAudioBridge.context().then((context) =>"
                                  "  window.chrome.webview.postMessage(`am:${context.state}`))");
@@ -1048,7 +959,6 @@ TEST_CASE("WebView hands over a media element's audio while it plays, and nothin
     }));
     CHECK(seen.line("am:suspended"));
 
-    // And it plays on from there, unbroken.
     view->run_script(page->load, "window.player.play()");
     REQUIRE(heard.wait_for(paused + kRate * 3 / 2));
     check_tone(heard, paused, kRate, 750.0, 0.5 / std::sqrt(2.0));
@@ -1082,7 +992,6 @@ TEST_CASE("WebView opens one popup, refuses others and closes it") {
         return script;
     };
 
-    // allow_popup() says no.
     view->run_script(page->load, open_script("1"));
     CHECK(seen.wait([&] { return seen.has_line("am:refused 1"); }));
     {
@@ -1092,8 +1001,6 @@ TEST_CASE("WebView opens one popup, refuses others and closes it") {
         CHECK(seen.popups.empty());
     }
 
-    // allow_popup() says yes: it opens, its address goes through allows()
-    // as the popup's, and its lines aren't the page's.
     allow = true;
     view->run_script(page->load, open_script("2"));
     CHECK(seen.wait([&] { return seen.has_line("am:opened 2"); }));
@@ -1120,7 +1027,6 @@ TEST_CASE("WebView opens one popup, refuses others and closes it") {
     }
     CHECK(!seen.line("am:popup"));
 
-    // A second one is refused without asking.
     view->run_script(page->load, open_script("3"));
     CHECK(seen.wait([&] { return seen.has_line("am:refused 3"); }));
     {
@@ -1164,8 +1070,6 @@ TEST_CASE("WebView says Opened then Closed, once each, for a popup that closes i
         CHECK(seen.popups[1] == PopupState::Closed);
     }
 
-    // Closing it again does nothing, and another may open: so the next
-    // events are that one's, with nothing left over from the first.
     view->close_popup();
     view->run_script(page->load, "window.open('popup.html')");
     CHECK(seen.wait([&] { return seen.popups.size() >= 3; }));
@@ -1178,11 +1082,7 @@ TEST_CASE("WebView says Opened then Closed, once each, for a popup that closes i
     CHECK(seen.popups[3] == PopupState::Closed);
 }
 
-// MusicKit opens its sign-in window blank and then posts a form into it. The
-// popup's controller is made while its window is still hidden, and on a real
-// desktop it stayed hidden (visibilityState "hidden", an empty window) until
-// on_popup_controller() told it the window shows (#285). Here the browser
-// sometimes gets there by itself, so this guards the flow, not that bug alone.
+// Guards the blank-popup + POST flow used by MusicKit sign-in (#285).
 TEST_CASE("WebView shows a popup opened blank and then posted into, as MusicKit's sign-in is") {
     Seen seen;
     const Pages pages = test_pages();
@@ -1211,15 +1111,12 @@ TEST_CASE("WebView shows a popup opened blank and then posted into, as MusicKit'
 
 namespace {
 
-// True unless `path` is surely gone: one that's only locked may not say.
 bool still_there(const std::filesystem::path& path) {
     std::error_code error;
     return std::filesystem::exists(path, error) || error;
 }
 
-// Opens `path`, trying again for a few seconds: a browser's helper processes
-// can hold a file in its profile a moment after it exited (#485). Not opened
-// when it's deleted meanwhile, or they never let go.
+// Retries because browser helpers can briefly hold profile files after exit (#485).
 std::ifstream open_soon(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     for (int tries = 0; tries < 50 && !file.is_open() && still_there(path); ++tries) {
@@ -1229,8 +1126,7 @@ std::ifstream open_soon(const std::filesystem::path& path) {
     return file;
 }
 
-// The files under `dir` that hold `text`, as UTF-8 or as UTF-16 (Chromium
-// keeps local storage in either).
+// Searches both UTF-8 and UTF-16 (Chromium uses either in local storage).
 std::vector<std::filesystem::path> files_holding(const std::filesystem::path& dir,
                                                  std::string_view text) {
     std::string wide;
@@ -1261,16 +1157,13 @@ std::vector<std::filesystem::path> files_holding(const std::filesystem::path& di
     return found;
 }
 
-// Makes `link` a junction to the folder `target`, the way an ordinary user
-// can (unlike a symlink). False where that can't be done here.
 bool make_junction(const std::filesystem::path& link, const std::filesystem::path& target) {
     const std::string command =
         "mklink /J \"" + link.string() + "\" \"" + target.string() + "\" >nul";
     return std::system(command.c_str()) == 0;
 }
 
-// remove_old() until it stops saying in_use, for a few seconds: a browser's
-// helper processes can hold a file in its profile a moment after it exited.
+// Retries while browser helpers still hold profile files after exit.
 std::expected<am::pal::webview2_profile::OldProfile, std::error_code>
 remove_old_soon(const std::filesystem::path& old_dir) {
     auto result = am::pal::webview2_profile::remove_old(old_dir);
@@ -1283,13 +1176,11 @@ remove_old_soon(const std::filesystem::path& old_dir) {
     return result;
 }
 
-// Makes `path`'s folders and writes `text` into it.
 void plant(const std::filesystem::path& path, std::string_view text) {
     std::filesystem::create_directories(path.parent_path());
     std::ofstream(path, std::ios::binary) << text;
 }
 
-// Where WebView2 puts its crash dumps, in the user data folder `profile`.
 std::filesystem::path dumps_folder(const std::filesystem::path& profile) {
     return profile / "EBWebView" / "Crashpad" / "reports";
 }
@@ -1305,9 +1196,6 @@ int count_dumps(const std::filesystem::path& profile) {
 
 } // namespace
 
-// The page's cookies and storage are the Apple ID sign-in and MusicKit's copy
-// of the Music-User-Token (#293): they last as long as the browser, and never
-// reach the profile folder.
 TEST_CASE("WebView keeps no cookie, local storage or IndexedDB past its browser") {
     Seen seen;
     const Pages pages = test_pages();
@@ -1319,11 +1207,9 @@ TEST_CASE("WebView keeps no cookie, local storage or IndexedDB past its browser"
         }
         REQUIRE(load_page(*view, seen, "store.html"));
         REQUIRE(seen.wait([&] { return seen.has_line("am:stored"); }));
-        // The page kept all three: the next page in the same browser sees them.
         REQUIRE(load_page(*view, seen, "stored.html"));
         CHECK(seen.wait([&] { return seen.has_line("am:seen local=1 cookie=1 idb=1"); }));
     }
-    // The browser has exited, so whatever it would keep is on disk by now.
     CHECK(files_holding(profile.path(), kStorageMarker).empty());
 
     {
@@ -1336,7 +1222,6 @@ TEST_CASE("WebView keeps no cookie, local storage or IndexedDB past its browser"
     CHECK(!seen.has_line("am:seen failed"));
 }
 
-// A dump of the page can hold the tokens (#581).
 TEST_CASE("WebView2's crash dumps are deleted when the web view starts and closes") {
     const TempProfile profile;
     const std::filesystem::path old_dump = dumps_folder(profile.path()) / "old.dmp";
@@ -1372,8 +1257,6 @@ TEST_CASE("WebView2's crash dumps are deleted when the web view starts and close
     CHECK(!std::filesystem::exists(new_dump));
 }
 
-// The same with a dump WebView2 wrote. Apart from the case above because a busy
-// CI runner doesn't always report the crash in time (#600).
 TEST_CASE("the dump of a page that crashed is deleted when the web view closes") {
     const TempProfile profile;
     Seen seen;
@@ -1414,7 +1297,6 @@ TEST_CASE("the user data folder older builds kept is deleted once, and never whi
     const std::filesystem::path kept = app.path() / am::pal::webview2_profile::kFolder / "keep";
     plant(kept, "the new folder's");
 
-    // An old profile with a token in its local storage.
     plant(old_dir / "EBWebView" / "Default" / "Local Storage" / "leveldb" / "000003.log",
           kStorageMarker);
     plant(old_dir / "EBWebView" / "Local State", "{}");
@@ -1425,12 +1307,10 @@ TEST_CASE("the user data folder older builds kept is deleted once, and never whi
     CHECK(!std::filesystem::exists(aside));
     CHECK(std::filesystem::exists(kept));
 
-    // Once: the next start finds nothing.
     auto again = remove_old(old_dir);
     REQUIRE(again);
     CHECK(*again == OldProfile::none);
 
-    // What a delete left part way is deleted at the next start.
     plant(aside / "EBWebView" / "Default" / "Cookies", kStorageMarker);
     auto leftover = remove_old(old_dir);
     REQUIRE(leftover);
@@ -1438,8 +1318,6 @@ TEST_CASE("the user data folder older builds kept is deleted once, and never whi
     CHECK(!std::filesystem::exists(aside));
     CHECK(std::filesystem::exists(kept));
 
-    // A junction inside, or the old folder itself as one, goes as the link:
-    // what it points at stays.
     const std::filesystem::path elsewhere = app.path() / "elsewhere";
     plant(elsewhere / "file", "someone else's");
     plant(old_dir / "EBWebView" / "Local State", "{}");
@@ -1461,7 +1339,6 @@ TEST_CASE("the user data folder older builds kept is deleted once, and never whi
         std::filesystem::remove_all(old_dir, ignored);
     }
 
-    // A browser running on it (an older build still running) keeps it whole.
     Seen seen;
     const Pages pages = test_pages();
     {
@@ -1475,7 +1352,6 @@ TEST_CASE("the user data folder older builds kept is deleted once, and never whi
         CHECK(*open == OldProfile::in_use);
         CHECK(std::filesystem::exists(old_dir / "EBWebView"));
         CHECK(!std::filesystem::exists(aside));
-        // And it still works.
         auto next = load_page(*view, seen, "b.html");
         REQUIRE(next);
         CHECK(next->status == 200);

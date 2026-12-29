@@ -22,13 +22,11 @@ using common::QueueItem;
 
 inline constexpr std::chrono::microseconds kRestartAfter = std::chrono::seconds{3};
 
-// Why remove() or move_item() changed nothing.
 enum class QueueEditError : std::uint8_t {
     Stale,       // the queue has changed since the revision the caller saw
     BadPosition, // no item there
 };
 
-// What a removal means for what plays.
 enum class QueueRemoval : std::uint8_t {
     KeepPlaying, // another item was removed
     PlayCurrent, // the current one was: current() is now the one after it
@@ -237,7 +235,6 @@ class PlayQueue {
         }
     }
 
-    // Puts `items` at `index`, and at `original` in the original order.
     void insert(std::size_t index, std::size_t original, std::span<const QueueItem> items) {
         if (items.empty()) {
             return;

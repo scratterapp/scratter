@@ -27,15 +27,9 @@ std::expected<SurfacePtr, CoverRefusal> decode_cover(const CoverBytes& cover) {
     if (!stream) {
         return std::unexpected(CoverRefusal::Undecodable);
     }
-    // The decoder for the format the header named, not IMG_Load_IO(), which
-    // would try every format SDL_image was built with. On Linux that's libjpeg
-    // or libpng and nothing else. On Windows both are WIC, which sniffs the
-    // bytes and takes any format the system has a codec for (BMP, GIF, TIFF,
-    // ICO...), so there check_cover_bytes()'s signature check is what keeps
-    // those out.
-    //
-    // Call this on the window's thread: WIC needs COM, SDL_image never sets it
-    // up, and SDL_Init(SDL_INIT_VIDEO) does so only on the thread that ran it.
+    // Avoid IMG_Load_IO() sniffing extra formats. On Windows, WIC still sniffs bytes, so
+    // check_cover_bytes() filters formats. Call on the window thread: SDL_Init(SDL_INIT_VIDEO)
+    // only initializes COM there.
     SurfacePtr surface{cover.info.format == ImageFormat::Png ? IMG_LoadPNG_IO(stream.get())
                                                              : IMG_LoadJPG_IO(stream.get())};
     if (!surface || surface->w != static_cast<int>(cover.info.width) ||
@@ -51,8 +45,7 @@ SurfacePtr fit_cover(SurfacePtr picture) {
         return picture;
     }
     SDL_Rect from{.x = (picture->w - side) / 2, .y = (picture->h - side) / 2, .w = side, .h = side};
-    // Halved until one more step does it: SDL's scaling looks at 2 x 2 pixels, so
-    // going further at once would skip some and look grainy.
+    // Halve iteratively so SDL's 2x2 linear filter doesn't skip pixels.
     while (true) {
         const int to = std::max(from.w / 2, std::min(from.w, kMaxTextureSide));
         SurfacePtr smaller{SDL_CreateSurface(to, to, SDL_PIXELFORMAT_RGBA32)};
@@ -81,9 +74,7 @@ std::expected<TexturePtr, CoverRefusal> upload_cover(SDL_Renderer& renderer,
         return std::unexpected(CoverRefusal::Undecodable);
     }
     TexturePtr texture{SDL_CreateTextureFromSurface(&renderer, surface.get())};
-    // SDL turns blending on only for pictures with alpha, and covers have
-    // none. Without it, the soft edge ImGui draws around a rounded corner
-    // comes out solid and the corner looks jagged.
+    // Force BLEND even for opaque covers so ImGui's rounded-corner AA isn't jagged.
     if (!texture || !SDL_SetTextureBlendMode(texture.get(), SDL_BLENDMODE_BLEND)) {
         return std::unexpected(CoverRefusal::Undecodable);
     }
@@ -159,7 +150,7 @@ void CoverArt::take_fetched() {
 void CoverArt::no_answer(Entry& entry) const {
     ++entry.no_answers;
     if (entry.no_answers == 1) {
-        entry.stage = Stage::Wanted; // start_fetches() asks again right away
+        entry.stage = Stage::Wanted;
         return;
     }
     entry.stage = Stage::Failed;
@@ -193,8 +184,7 @@ void CoverArt::decode(SDL_Renderer& renderer) {
         texture_bytes_ += entry.bytes;
         entry.stage = Stage::Ready;
     }
-    // A new texture shows from the next frame; covers still waiting to be
-    // decoded want one too.
+    // Wake to display new textures or finish remaining decodes next frame.
     if ((decoded != 0 || more) && wake_) {
         wake_();
     }
@@ -207,14 +197,14 @@ void CoverArt::start_fetches() {
             ++it;
             continue;
         }
-        // Asked for in a frame before this one and not since: scrolled away.
+        // Scrolled off-screen.
         if (entry.last_used != frame_) {
             it = entries_.erase(it);
             continue;
         }
         if (!fetcher_.has_room()) {
             ++it;
-            continue; // asked for again next frame, when a fetch has finished
+            continue;
         }
         entry.stage = fetcher_.fetch(it->first) ? Stage::Fetching : Stage::Failed;
         ++it;
@@ -233,7 +223,7 @@ void CoverArt::evict() {
             }
         }
         if (oldest == entries_.end()) {
-            return; // everything left is drawn this frame or on its way
+            return;
         }
         texture_bytes_ -= oldest->second.bytes;
         entries_.erase(oldest);
