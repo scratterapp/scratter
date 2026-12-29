@@ -1,4 +1,11 @@
 #!/bin/sh
 # Refuses a commit message with AI attribution. docs/SETUP.md says how to turn it on.
-# git runs hooks from the top folder of the worktree.
-exec python3 -I tools/check_rules/check_rules.py commit-msg "$1"
+# git runs hooks from the top folder of the worktree. On Windows python3 can be a stub
+# that only says Python is missing, and the real one is py.
+for python in python3 py; do
+    if "$python" -c '' 2>/dev/null; then
+        exec "$python" -I tools/check_rules/check_rules.py commit-msg "$1"
+    fi
+done
+echo "The commit hook needs Python 3 (docs/SETUP.md)" >&2
+exit 1
