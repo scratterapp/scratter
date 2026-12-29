@@ -378,7 +378,7 @@ class SignInHost final : public CefServerHandler {
                                  "refused\n");
             return false;
         }
-        const auto ours = pal::loopback_peer_is_this_user(port_, *peer);
+        const auto ours = pal::loopback_peer_is_this_user(port_, *peer, pal::LoopbackFamily::IPv4);
         if (!ours) {
             std::fprintf(stderr, "couldn't tell who asked for the sign-in page (%s); refused\n",
                          ours.error().message().c_str());

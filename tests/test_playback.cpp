@@ -2520,6 +2520,26 @@ TEST_CASE("other errors are judged as before", "[playback][retry]") {
     CHECK(f.page_reloads == 0);
 }
 
+TEST_CASE("after too many requests the song stops, and nothing is asked for until Play (#825)",
+          "[playback][retry][problem]") {
+    SongFixture f({song(7), song(8)}, 0, true);
+    f.songs_requested.clear();
+    const std::uint64_t load = f.playback->song_load();
+    REQUIRE(f.playback->judge(error_of(PageError::TooManyRequests, load)) == PageVerdict::Stop);
+    f.playback->stop_song(am::daemon::problem_of(PageError::TooManyRequests));
+    CHECK(f.playback->problem() == PlaybackProblem::ServiceFailed);
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    for (int i = 0; i < 10; ++i) {
+        f.advance(kPageSilence);
+        f.playback->tick();
+    }
+    CHECK(f.songs_requested.empty());
+    CHECK(f.page_reloads == 0);
+    CHECK(f.playback->song_id() == 7);
+    f.command(PlaybackState::Playing);
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+}
+
 TEST_CASE("a seek while a load waits to settle is refused and goes nowhere",
           "[playback][settle][seek]") {
     SongFixture f(ten_songs(), 0, true);
@@ -3395,9 +3415,11 @@ TEST_CASE("a good token ends only what it can fix", "[playback][problem]") {
         f.playback->token_is_fine(true);
         CHECK(f.playback->problem() == None);
     }
-    f.playback->stop_song(SongFailed);
-    f.playback->token_is_fine(true);
-    CHECK(f.playback->problem() == SongFailed);
+    for (const auto problem : {SongFailed, SignInRefused}) {
+        f.playback->stop_song(problem);
+        f.playback->token_is_fine(true);
+        CHECK(f.playback->problem() == problem);
+    }
     f.playback->song_waits_for_token();
     f.playback->token_is_fine(true);
     CHECK(f.playback->problem() == GettingAccess);

@@ -1,8 +1,5 @@
 #pragma once
 
-// The box that narrows a list as you type (#623, #666), and the menu that sorts
-// one.
-
 #include "client/list_sort.hpp"
 #include "client/views/imgui_flags.hpp"
 
@@ -15,8 +12,7 @@ namespace am::client {
 
 struct FindBox {
     std::array<char, 128> text{};
-    // A new one each time it's emptied from here, or ImGui puts back the words
-    // it kept for a box that just lost the keyboard.
+    // Bump ID on clear so ImGui doesn't restore cached text from the unfocused input.
     int id = 0;
 
     [[nodiscard]] std::string_view words() const { return text.data(); }
@@ -26,7 +22,6 @@ struct FindBox {
     }
 };
 
-// `chord` goes to it. Escape empties it, and then gives the keyboard back.
 inline void find_box(const char* hint, FindBox& box, ImGuiKeyChord chord, const char* tooltip,
                      float width) {
     if (ImGui::IsKeyChordPressed(chord) && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
@@ -37,8 +32,7 @@ inline void find_box(const char* hint, FindBox& box, ImGuiKeyChord chord, const 
     ImGui::InputTextWithHint("##find", hint, box.text.data(), box.text.size(),
                              ImGuiInputTextFlags_EscapeClearsAll);
     ImGui::PopID();
-    // The chord shows ImGui's focus, which keeps the player's keys from it: done
-    // here, they're the player's again (player_takes_keys()).
+    // Clear focus after chord so player shortcuts resume.
     if (ImGui::IsItemDeactivated() &&
         (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
          ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) {

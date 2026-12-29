@@ -1,16 +1,7 @@
-// launch_daemon() on Windows (src/pal/interfaces/daemon_launch.hpp, #407).
-//
-// CreateProcessW (child_process.hpp) with CREATE_NO_WINDOW: scratterd is a
-// console program, and this gives it a console nobody sees. It starts in its
-// own folder, so it doesn't keep whatever folder the window was started from
-// in use.
-//
-// The log is %LOCALAPPDATA%\<app>\<log_name>, which only this user (and the
-// machine's administrators) can read, like everything in that folder. It's
-// opened for others to read but not to write, rename or delete while the
-// daemon has it. So when a daemon is already running, moving its log out of the
-// way fails, and the second daemon, which is about to exit with 3, writes to
-// NUL instead of over the log of the one that plays.
+// Windows launch_daemon() (#407). Starts scratterd with CREATE_NO_WINDOW in
+// its own folder. Opens the log without write/delete sharing so a second
+// instance fails to rotate it and writes to NUL instead of clobbering the
+// running daemon's log.
 
 #include "daemon_launch.hpp"
 
@@ -31,7 +22,6 @@ namespace {
 
 using child_process::Handle;
 
-// %LOCALAPPDATA%\<app>, made if it isn't there.
 std::expected<std::filesystem::path, std::error_code> log_folder() {
     PWSTR raw = nullptr;
     const HRESULT hr =
@@ -53,8 +43,6 @@ std::expected<std::filesystem::path, std::error_code> log_folder() {
     return folder;
 }
 
-// A new, empty log the daemon may inherit, with the last run's kept as
-// <log>.old. NUL when a running daemon still has it.
 Handle open_log(const std::filesystem::path& log) {
     std::filesystem::path old = log;
     old += L".old";
@@ -82,8 +70,7 @@ LaunchedDaemon::LaunchedDaemon(LaunchedDaemon&&) noexcept = default;
 LaunchedDaemon& LaunchedDaemon::operator=(LaunchedDaemon&&) noexcept = default;
 
 std::optional<int> LaunchedDaemon::exit_code() {
-    // Asking the process itself: its exit code alone can't tell "still
-    // running" from a program that ended with 259 (STILL_ACTIVE).
+    // Wait instead of comparing exit code against STILL_ACTIVE (259).
     if (::WaitForSingleObject(impl_->process.get(), 0) != WAIT_OBJECT_0) {
         return std::nullopt;
     }
@@ -108,8 +95,7 @@ std::expected<LaunchedDaemon, std::error_code> launch_daemon(const std::filesyst
     if (!line) {
         return std::unexpected(line.error());
     }
-    // Before touching the log, so a missing daemon doesn't push out the log
-    // of the last one that ran.
+    // Check before rotating the log so a missing binary doesn't displace it.
     if (::GetFileAttributesW(program.c_str()) == INVALID_FILE_ATTRIBUTES) {
         return child_process::last_error();
     }

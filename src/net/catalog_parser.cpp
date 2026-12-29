@@ -1,23 +1,4 @@
-// Apple Music catalog responses into the arena (catalog_parser.hpp, #105).
-//
-// Apple's API speaks JSON:API: every response has `data`, an array of
-// resources, and each resource has an `id`, a `type`, its `attributes` and
-// its `relationships` to other resources (an album's tracks, say), which are
-// resources again:
-//
-//   {"data": [{"id": "1440857781", "type": "albums",
-//              "attributes": {"name": "...", "artistName": "...", ...},
-//              "relationships": {"tracks": {"data": [{"id": ..., "type": "songs",
-//                                                     "attributes": {...}}, ...],
-//                                           "next":
-//                                           "/v1/catalog/us/albums/.../tracks?offset=300"}}}]}
-//
-// simdjson's On-Demand API reads the body front to back without building a
-// tree first: each object below is walked field by field, the fields we want
-// are read and copied into the arena, and everything else is skipped over.
-// Field order doesn't matter. A value can only be read once, and only while
-// the walk is at it, which is why the helpers take an ondemand::value and use
-// it up.
+// simdjson On-Demand walks each object once, so helpers consume `od::value` by value.
 
 #include "net/catalog_parser.hpp"
 
@@ -69,9 +50,7 @@ using Status = std::expected<void, ParseError>;
     return std::unexpected(from_simdjson(error));
 }
 
-// True for null, which Apple may send for a field it has no value for. We
-// treat it the same as a missing field. A value that's no JSON type at all
-// ('1', say) is an error here, not a wrong type later.
+// Null is treated as missing; unknown JSON type fails as NotJson instead of WrongType.
 [[nodiscard]] std::expected<bool, ParseError> is_null(od::value& value) noexcept {
     od::json_type type{};
     if (const auto error = value.type().get(type)) {
@@ -83,8 +62,6 @@ using Status = std::expected<void, ParseError>;
     return type == od::json_type::null;
 }
 
-// Calls on_field(key, value) for each field of an object, in the order they
-// come, and stops at the first error.
 template <typename OnField> Status for_each_field(od::object& object, const OnField& on_field) {
     for (auto result : object) {
         od::field field;
@@ -102,8 +79,7 @@ template <typename OnField> Status for_each_field(od::object& object, const OnFi
     return {};
 }
 
-// The same for an object that's a field's value. A null is the same as an
-// empty object.
+// Null is treated as an empty object.
 template <typename OnField> Status for_each_field(od::value value, const OnField& on_field) {
     const auto null = is_null(value);
     if (!null) {
@@ -119,7 +95,6 @@ template <typename OnField> Status for_each_field(od::value value, const OnField
     return for_each_field(object, on_field);
 }
 
-// A string, copied into the arena.
 Status read_string(od::value value, LinearArena& arena, std::string_view& out) {
     const auto null = is_null(value);
     if (!null) {
@@ -141,7 +116,7 @@ Status read_string(od::value value, LinearArena& arena, std::string_view& out) {
     return {};
 }
 
-// A string we only look at, not keep: it points into the parser's buffer.
+// Borrows from the parser buffer without copying into the arena.
 Status peek_string(od::value value, std::string_view& out) {
     const auto null = is_null(value);
     if (!null) {
@@ -157,7 +132,6 @@ Status peek_string(od::value value, std::string_view& out) {
     return {};
 }
 
-// A whole number from 0 to `max`.
 Status read_number(od::value value, std::uint64_t max, std::uint64_t& out) {
     const auto null = is_null(value);
     if (!null) {
@@ -188,7 +162,6 @@ Status read_u32(od::value value, std::uint32_t& out) {
     return {};
 }
 
-// true or false; null is false.
 Status read_bool(od::value value, bool& out) {
     const auto null = is_null(value);
     if (!null) {
@@ -204,7 +177,6 @@ Status read_bool(od::value value, bool& out) {
     return {};
 }
 
-// "durationInMillis", into microseconds.
 Status read_duration(od::value value, std::uint64_t& micros) {
     constexpr std::uint64_t kMaxMillis = std::numeric_limits<std::uint64_t>::max() / 1000;
     std::uint64_t millis = 0;
@@ -215,7 +187,6 @@ Status read_duration(od::value value, std::uint64_t& micros) {
     return {};
 }
 
-// The id as a number, if it's all digits and fits (catalog ids are).
 [[nodiscard]] std::uint64_t to_catalog_id(std::string_view id) noexcept {
     std::uint64_t number = 0;
     const char* const end = id.data() + id.size();
@@ -226,7 +197,6 @@ Status read_duration(od::value value, std::uint64_t& micros) {
     return number;
 }
 
-// {"url": "https://.../{w}x{h}bb.jpg", "width": 3000, "height": 3000, ...}
 Status read_artwork(od::value value, LinearArena& arena, Artwork& artwork) {
     return for_each_field(value, [&](std::string_view key, od::value field) -> Status {
         if (key == "url") {
@@ -242,8 +212,7 @@ Status read_artwork(od::value value, LinearArena& arena, Artwork& artwork) {
     });
 }
 
-// Reads an array of resources into the arena with read_one(value, item),
-// which returns whether to keep the item. A null array is an empty one.
+// read_one returns whether to keep each item; null is treated as empty.
 template <typename T, typename ReadOne>
 Status read_array(od::value value, LinearArena& arena, std::span<const T>& out,
                   const ReadOne& read_one) {
@@ -259,10 +228,7 @@ Status read_array(od::value value, LinearArena& arena, std::span<const T>& out,
     if (const auto error = value.get_array().get(array)) {
         return fail(error);
     }
-    // On-Demand reads front to back, so it can't know how many items there
-    // are until it's been through them once. count_elements() does that pass
-    // over the array (skipping, not reading) and rewinds, so the items can go
-    // into one array in the arena, side by side.
+    // Count and rewind first so kept items fit in one contiguous arena span.
     std::size_t count = 0;
     if (const auto error = array.count_elements().get(count)) {
         return fail(error);
@@ -280,9 +246,7 @@ Status read_array(od::value value, LinearArena& arena, std::span<const T>& out,
         if (const auto error = std::move(result).get(element)) {
             return fail(error);
         }
-        // count_elements() and this loop see the same array, so this can't
-        // happen; but a write past the end would land in the arena's own
-        // block, where ASan can't see it, so check anyway.
+        // Guard against arena overwrite (ASan cannot catch overflow inside the arena block).
         if (kept == items->size()) {
             return std::unexpected(ParseError::NotJson);
         }
@@ -301,9 +265,7 @@ Status read_array(od::value value, LinearArena& arena, std::span<const T>& out,
     return {};
 }
 
-// "playParams": {"id": "i.xyz", "catalogId": "1440857786", ...}. Library
-// songs carry their numeric catalog id here rather than in the resource's own
-// `id`.
+// Library songs store their numeric catalog id in playParams.catalogId, not `id`.
 Status read_play_params(od::value value, std::uint64_t& catalog_id) {
     return for_each_field(value, [&](std::string_view key, od::value field) -> Status {
         if (key == "catalogId") {
@@ -354,8 +316,7 @@ Status read_song_attributes(od::value value, LinearArena& arena, Song& song,
     });
 }
 
-// One resource from a list of tracks: kept if it's a song (or says nothing
-// about its type), left out if it's a music video or anything else.
+// Keeps songs and typeless entries; drops music videos.
 std::expected<bool, ParseError> read_song(od::value value, LinearArena& arena, Song& song) {
     bool is_song = true;
     std::uint64_t play_params_catalog_id = 0;
@@ -385,7 +346,6 @@ std::expected<bool, ParseError> read_song(od::value value, LinearArena& arena, S
     return is_song;
 }
 
-// "relationships": {"tracks": {"data": [...], "next": "..."}, ...}
 Status read_tracks(od::value value, LinearArena& arena, std::span<const Song>& tracks,
                    std::string_view& next) {
     return for_each_field(value, [&](std::string_view key, od::value relationship) -> Status {
@@ -447,8 +407,7 @@ std::expected<bool, ParseError> read_album(od::value value, LinearArena& arena, 
     return true;
 }
 
-// "description": {"standard": "...", "short": "..."}: the standard one if
-// there is one.
+// Prefers "standard" over "short".
 Status read_description(od::value value, LinearArena& arena, std::string_view& description) {
     std::string_view standard;
     std::string_view brief;
@@ -518,7 +477,6 @@ std::expected<bool, ParseError> read_playlist(od::value value, LinearArena& aren
     return is_playlist;
 }
 
-// The kind a resource's type names, or nullopt for one Home can't show.
 [[nodiscard]] std::optional<HomeItemKind> home_item_kind(std::string_view type) noexcept {
     if (type == "albums" || type == "library-albums") {
         return HomeItemKind::Album;
@@ -532,7 +490,6 @@ std::expected<bool, ParseError> read_playlist(od::value value, LinearArena& aren
     return std::nullopt;
 }
 
-// An album, playlist or station; anything else is left out.
 std::expected<bool, ParseError> read_home_item(od::value value, LinearArena& arena,
                                                HomeItem& item) {
     std::optional<HomeItemKind> kind;
@@ -584,7 +541,6 @@ std::expected<bool, ParseError> read_home_item(od::value value, LinearArena& are
     return true;
 }
 
-// {"<name>": {"data": [...], ...}, ...}: the resources under `name`.
 template <typename T, typename ReadOne>
 Status read_named_list(od::value value, std::string_view name, LinearArena& arena,
                        std::span<const T>& out, const ReadOne& read_one) {
@@ -598,8 +554,7 @@ Status read_named_list(od::value value, std::string_view name, LinearArena& aren
     });
 }
 
-// An artist whose page can be asked for; one with another kind of id is left
-// out. The songs and albums are only read into a `page`.
+// Drops non-numeric ids; reads views/albums only when page != nullptr.
 std::expected<bool, ParseError> read_artist(od::value value, LinearArena& arena, Artist& artist,
                                             ArtistPage* page) {
     bool is_artist = true;
@@ -656,8 +611,6 @@ std::expected<bool, ParseError> read_artist(od::value value, LinearArena& arena,
     return is_artist && artist.id != 0;
 }
 
-// {"id": "...", "attributes": {"title": {"stringForDisplay": "..."}},
-//  "relationships": {"contents": {"data": [...]}}}
 std::expected<bool, ParseError> read_recommendation(od::value value, LinearArena& arena,
                                                     Recommendation& group) {
     Status status = for_each_field(value, [&](std::string_view key, od::value field) -> Status {
@@ -702,9 +655,7 @@ std::expected<bool, ParseError> read_recommendation(od::value value, LinearArena
     return !group.items.empty();
 }
 
-// The object every response is. Something that isn't JSON at all (an HTML
-// error page from a proxy, say) is NotJson; JSON that isn't an object is
-// WrongType.
+// Non-JSON (e.g. HTML error page) is NotJson; non-object JSON is WrongType.
 Status root_object(od::document& doc, od::object& root) {
     od::json_type type{};
     if (const auto error = doc.type().get(type)) {
@@ -719,8 +670,7 @@ Status root_object(od::document& doc, od::object& root) {
     return {};
 }
 
-// {"data": [...]}: every resource in it, read by read_one. Fails with
-// NoResource when there's no `data` or it's empty.
+// Fails with NoResource if `data` is missing or empty.
 template <typename T, typename ReadOne>
 std::expected<std::span<const T>, ParseError> read_data(od::document& doc, LinearArena& arena,
                                                         const ReadOne& read_one) {
@@ -738,8 +688,7 @@ std::expected<std::span<const T>, ParseError> read_data(od::document& doc, Linea
     if (!status) {
         return std::unexpected(status.error());
     }
-    // Nothing may follow the document: trailing bytes mean it isn't the
-    // JSON we think it is.
+    // Reject trailing bytes after the root object.
     if (!doc.at_end()) {
         return std::unexpected(ParseError::NotJson);
     }
@@ -749,9 +698,7 @@ std::expected<std::span<const T>, ParseError> read_data(od::document& doc, Linea
     return items;
 }
 
-// {"data": [...], "next": "..."}: a paginated list. Unlike read_data(), an
-// empty `data` array is valid (e.g. a user with no playlists or an empty
-// playlist), while a missing or null `data` is still NoResource.
+// Allows an empty `data` array; missing or null `data` is still NoResource.
 template <typename T> struct Page {
     std::span<const T> items;
     std::string_view next;
@@ -795,7 +742,6 @@ std::expected<Page<T>, ParseError> read_page(od::document& doc, LinearArena& are
     return page;
 }
 
-// A page of `kind`; anything else in it is left out.
 std::expected<Page<HomeItem>, ParseError> read_items(od::document& doc, LinearArena& arena,
                                                      HomeItemKind kind) {
     return read_page<HomeItem>(doc, arena,
@@ -835,9 +781,8 @@ struct CatalogParser::Impl {
 
     od::parser parser;
     std::size_t max_body_bytes;
-    od::document doc; // the body being parsed; reused, so it's here and not on the stack
+    od::document doc; // reused across calls
 
-    // Starts a parse of `body`.
     Status open(std::span<const std::byte> body) noexcept {
         if (body.empty()) {
             return std::unexpected(ParseError::NotJson);
@@ -845,7 +790,6 @@ struct CatalogParser::Impl {
         if (body.size() > max_body_bytes) {
             return std::unexpected(ParseError::TooLarge);
         }
-        // The bytes after the body are the padding (see the header).
         const simdjson::padded_string_view json(reinterpret_cast<const char*>(body.data()),
                                                 body.size(), body.size() + kBodyPadding);
         if (const auto error = parser.iterate(json).get(doc)) {
@@ -934,7 +878,6 @@ std::expected<ArtistPage, ParseError> CatalogParser::parse_artist(std::span<cons
     return artists->front();
 }
 
-// The songs, albums, artists or playlists (`kind`) of {"data": [...]}, into `results`.
 static Status read_group(std::string_view kind, od::value group, LinearArena& arena,
                          SearchResults& results) {
     return for_each_field(group, [&](std::string_view key, od::value v) -> Status {
@@ -970,7 +913,6 @@ CatalogParser::parse_search(std::span<const std::byte> body, LinearArena& arena)
     if (Status status = root_object(impl_->doc, root); !status) {
         return std::unexpected(status.error());
     }
-    // {"results": {"songs": {"data": [...]}, "albums": {...}, ...}}
     SearchResults results;
     bool found = false;
     Status status = for_each_field(root, [&](std::string_view key, od::value field) -> Status {
@@ -979,8 +921,7 @@ CatalogParser::parse_search(std::span<const std::byte> body, LinearArena& arena)
         }
         found = true;
         return for_each_field(field, [&](std::string_view kind, od::value group) -> Status {
-            // Only the four kinds we read; anything else Apple adds there is
-            // skipped, whatever its type.
+            // Skip unknown result kinds regardless of type.
             if (kind != "songs" && kind != "albums" && kind != "playlists" && kind != "artists") {
                 return {};
             }
@@ -1008,7 +949,6 @@ CatalogParser::parse_charts(std::span<const std::byte> body, LinearArena& arena)
     if (Status status = root_object(impl_->doc, root); !status) {
         return std::unexpected(status.error());
     }
-    // {"results": {"songs": [{"chart": "most-played", "data": [...]}], "albums": [...], ...}}
     SearchResults results;
     bool found = false;
     Status status = for_each_field(root, [&](std::string_view key, od::value field) -> Status {

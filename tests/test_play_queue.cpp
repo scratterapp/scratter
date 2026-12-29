@@ -460,6 +460,7 @@ TEST_CASE("a new queue with shuffle on plays the chosen song first", "[queue]") 
     CHECK(queue.current().catalog_id == 1007);
     Ids after = ids(queue);
     Ids chosen_first = original;
+    REQUIRE(chosen_first.size() == 20);
     std::ranges::rotate(chosen_first.begin(), chosen_first.begin() + 7, chosen_first.begin() + 8);
     CHECK(after != chosen_first); // the rest is shuffled
     std::ranges::sort(after);

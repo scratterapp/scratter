@@ -30,6 +30,8 @@ const kMusicKitSeek = 250;
 const kRepeat = 250; // MusicKit drops a play() or pause() this soon after the last one (#787)
 const kFetch = 400;
 const kLoad = 400;
+const kAhead = 0.5; // how much sound the element needs to finish a seek, the next song's too (#821)
+const kLicenceAhead = 15; // how long before a song's end MusicKit asks for the next one's licence
 
 const S = {
     none: 0, loading: 1, playing: 2, paused: 3, stopped: 4, ended: 5,
@@ -65,7 +67,8 @@ class Clock {
 
 // The audio element, as MusicKit's behaves in Chromium: it waits for good where nothing has loaded
 // (#627) or when it's moved to its end with another song queued (#626), and playing it at its end
-// starts it over (#619).
+// starts it over (#619). Moved to just before its end, it waits for the next song's licence, which
+// MusicKit only asks for when a timeupdate comes near the end (#821).
 class FakeElement {
     constructor() {
         this.readyState = 4;
@@ -73,14 +76,25 @@ class FakeElement {
         this.loaded = [0, 0];
         this.playing = false;
         this.endless = false;
+        this.seeking = false;
+        this.nextLicensed = false;
     }
     get currentTime() { return this.time; }
-    set currentTime(seconds) { this.time = Math.min(seconds, kSongSeconds); }
+    set currentTime(seconds) {
+        this.time = Math.min(seconds, kSongSeconds);
+        this.seeking = this.endless && !this.nextLicensed && this.time > kSongSeconds - kAhead;
+    }
+    dispatchEvent({ type }) {
+        if (type !== 'timeupdate' || this.time < kSongSeconds - kLicenceAhead) return;
+        this.nextLicensed = true;
+        this.seeking = false;
+    }
     get duration() { return this.endless ? Infinity : kSongSeconds; }
     get ended() { return this.time >= this.duration; }
     get buffered() { return { length: 1, start: () => this.loaded[0], end: () => this.loaded[1] }; }
     get sounding() {
-        return this.playing && this.loaded[0] <= this.time && this.time < this.loaded[1];
+        return this.playing && !this.seeking && this.loaded[0] <= this.time &&
+            this.time < this.loaded[1];
     }
     load(from) { this.loaded = [from, Math.min(from + kAheadSeconds, kSongSeconds)]; }
     play() {
@@ -150,6 +164,8 @@ class FakeMusic {
     goTo(index, at = 0) {
         this.nowPlayingItemIndex = index;
         this.element.time = at;
+        this.element.seeking = false;
+        this.element.nextLicensed = false;
         this.element.load(at);
         this.updateEnd();
         this.fire('nowPlayingItemDidChange');
@@ -230,6 +246,7 @@ class Player {
             performance: { now: () => this.clock.now },
             setTimeout: (run, ms) => this.clock.after(ms, run),
             clearTimeout: (id) => this.clock.cancel(id),
+            Event,
             MusicKit: { PlaybackStates: S, configure: async () => this.music },
         };
         this.page.window = this.page;
@@ -375,6 +392,28 @@ test('a seek to near the end plays the rest, then the next song (#627)', async (
             assert.notEqual(next, -1, 'song 2 follows');
             const gap = sounds[next].passed - sounds[last].passed;
             assert.ok(gap <= kLoadLimit, `${gap} ms of silence before song 2`);
+            playsWithoutGap(sounds.slice(next), { what: 'after song 1', song: 2, from: 0 });
+        });
+    }
+});
+
+test('a seek into the last half second plays it, then the next song (#821)', async () => {
+    for (const paused of [false, true]) {
+        await withPlayer({ at: 150 }, async (player) => {
+            if (paused) {
+                await player.command('pause');
+                await player.listen(500);
+            }
+            let { sounds } = await player.seek(199.6, paused ? 500 : 3000);
+            if (paused) {
+                await player.command('play');
+                sounds = await player.listen(3000);
+            }
+            assert.ok(sounds.some(({ spot }) => spot?.song === 1 && spot.at > 199.6),
+                      'the rest of song 1 is heard');
+            const last = sounds.findLastIndex(({ spot }) => spot?.song === 1);
+            const next = firstHeard(sounds, last);
+            assert.notEqual(next, -1, 'song 2 follows');
             playsWithoutGap(sounds.slice(next), { what: 'after song 1', song: 2, from: 0 });
         });
     }
