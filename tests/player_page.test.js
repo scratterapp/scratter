@@ -180,6 +180,7 @@ function openPage({ musicKitLoads = true, webView = false, eme = null } = {}) {
             return answer.promise;
         },
         atob,
+        Event,
         AbortSignal: { timeout: (ms) => `aborts after ${ms} ms` },
         console: { log: (line) => (isWarmUp(line) ? warmUp : lines).push(String(line)) },
         document: {
@@ -620,6 +621,7 @@ const loadedRanges = (...ranges) => ({
 
 const elementAt = (currentTime, from, to) => ({
     readyState: 4, currentTime, duration: Infinity, buffered: loadedRanges([from, to]),
+    dispatchEvent() {},
 });
 
 // All of the song has loaded, unless `elements` say otherwise.
@@ -630,7 +632,10 @@ async function playingThrough(...elements) {
     await load(music);
     music.currentPlaybackTime = 40;
     music.played = 0;
-    for (const element of elements) element.buffered ??= loadedRanges([0, 200]);
+    for (const element of elements) {
+        element.buffered ??= loadedRanges([0, 200]);
+        element.dispatchEvent ??= () => {};
+    }
     p.elements.push(...elements);
     return { p, music };
 }
