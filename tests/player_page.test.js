@@ -1142,19 +1142,25 @@ test('silence that\'s meant or over by then is no error (#810)', async () => {
 });
 
 test('a song loaded while stopped needs Apple\'s answer, not only the cache\'s (#810)', async () => {
-    for (const online of [true, false]) {
+    const cases = [
+        [takeToken, 1, 'am:state stopped'],
+        [(p) => p.asks[0].reject(new TypeError('Failed to fetch')), 0,
+         'am:error 1 network no answer from Apple Music'],
+        [(p) => refuseToken(p.asks[0]), 0,
+         'am:error 1 token Apple refused the developer token'],
+    ];
+    for (const [answer, tracks, last] of cases) {
         const p = openPage();
         const music = await configure(p);
         p.page.amLoad('1', '1');
         p.page.amStop();
         await load(music);
         assert.equal(p.tracks().length, 0);
-        if (online) await takeToken(p); else p.asks[0].reject(new TypeError('Failed to fetch'));
+        await answer(p);
         await settle();
         p.runTimers(2000);
-        assert.equal(p.tracks().length, online ? 1 : 0);
-        assert.equal(p.events().at(-1), online ? 'am:state stopped'
-                                               : 'am:error 1 network no answer from Apple Music');
+        assert.equal(p.tracks().length, tracks);
+        assert.equal(p.events().at(-1), last);
     }
 });
 

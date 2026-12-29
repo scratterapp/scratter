@@ -594,9 +594,14 @@ async function load() {
   }
   // The daemon tries a lost connection with the page stopped, and am:track says it's back. But the
   // song's details can come from the browser's cache (#810).
-  if (!started && wanted === 'stop' && mine !== stopLoad && await tokenRefused() === null) {
-    songError(mine, new Error('no answer from Apple Music'), 'network');
-    return;
+  if (!started && wanted === 'stop' && mine !== stopLoad) {
+    const refused = await tokenRefused();
+    if (refused !== false) {
+      songError(mine, refused ? new Error('Apple refused the developer token')
+                              : new Error('no answer from Apple Music'),
+                refused ? 'token' : 'network');
+      return;
+    }
   }
   if (mine !== loads) return; // a newer load took over
   if (!started && !atEnd && seekTo !== startAt) { // an amSeek() came meanwhile
@@ -708,10 +713,14 @@ let silence = null;
 
 function watchSilence() {
   clearTimeout(silence);
+  if (!music || wanted !== 'play' || endSent ||
+      music.playbackState === MusicKit.PlaybackStates.playing) {
+    return;
+  }
   const mine = loads;
   silence = setTimeout(() => {
     if (mine === loads && wanted === 'play' && !endSent &&
-        music.playbackState !== MusicKit.PlaybackStates.playing) {
+        music?.playbackState !== MusicKit.PlaybackStates.playing) {
       songError(mine, new Error(`no sound for ${kCallLimitSeconds} seconds`), 'network');
     }
   }, kCallLimitSeconds * 1000);
