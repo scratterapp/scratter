@@ -985,7 +985,9 @@ TEST_CASE("in Sleeve everything fits beside the cover, or under it in a narrow w
                         : std::vector<float>{0.62f, 0.65f, 0.68f, 0.71f, 0.74f, 0.77f};
     const RequestId before = scene.mark();
     bool paused = false;
-    for (float y = size.y * 0.3f; y < size.y * 0.95f && !paused; y += 24.0f) {
+    const int steps = static_cast<int>(size.y * 0.65f / 24.0f);
+    for (int step = 0; step <= steps && !paused; ++step) {
+        const float y = size.y * 0.3f + static_cast<float>(step) * 24.0f;
         for (const float place : places) {
             if (paused) {
                 break;

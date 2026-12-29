@@ -41,12 +41,11 @@ void Backdrop::show(SDL_Renderer& renderer, const std::optional<CoverColors>& co
 }
 
 void Backdrop::draw(SDL_Renderer& renderer, std::string_view artwork_url) {
-    if (artwork_url.empty()) {
-        show(renderer, std::nullopt);
-    } else if (const std::optional<CoverColors> colors = covers_.colors(artwork_url)) {
+    const std::optional<CoverColors> colors =
+        artwork_url.empty() ? std::nullopt : covers_.colors(artwork_url);
+    // While a cover is on its way, the last one's colors stay.
+    if (colors || artwork_url.empty() || layers_.empty() || covers_.failed(artwork_url)) {
         show(renderer, colors);
-    } else if (layers_.empty() || covers_.failed(artwork_url)) {
-        show(renderer, std::nullopt);
     }
 
     const double now = ImGui::GetTime();

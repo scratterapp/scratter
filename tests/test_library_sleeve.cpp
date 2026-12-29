@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <stop_token>
@@ -70,9 +71,11 @@ std::string playlists_json(int count) {
     std::string json = R"({"data":[)";
     for (int i = 1; i <= count; ++i) {
         const std::string n = std::to_string(i);
-        json += (i == 1 ? "" : ",") + std::string{R"({"id":"p.)"} + n +
-                R"(","type":"library-playlists","href":"/v1/me/library/playlists/p.)" + n +
-                R"(","attributes":{"name":"List )" + (i < 10 ? "0" : "") + n + R"("}})";
+        json.append(i == 1 ? "" : ",").append(R"({"id":"p.)").append(n);
+        json.append(R"(","type":"library-playlists","href":"/v1/me/library/playlists/p.)")
+            .append(n);
+        json.append(R"(","attributes":{"name":"List )").append(i < 10 ? "0" : "").append(n);
+        json.append(R"("}})");
     }
     return json + "]}";
 }
@@ -124,9 +127,9 @@ struct Scene {
         std::string json;
         for (int i = 1; i <= count; ++i) {
             const std::string n = std::to_string(i);
-            json += (i == 1 ? "" : ",") + std::string{R"({"id":"pl.)"} + n +
-                    R"(","type":"playlists","href":"/v1/catalog/ca/playlists/pl.)" + n +
-                    R"(","attributes":{"name":"Mix )" + n + R"("}})";
+            json.append(i == 1 ? "" : ",").append(R"({"id":"pl.)").append(n);
+            json.append(R"(","type":"playlists","href":"/v1/catalog/ca/playlists/pl.)").append(n);
+            json.append(R"(","attributes":{"name":"Mix )").append(n).append(R"("}})");
         }
         return json;
     }
@@ -152,25 +155,26 @@ struct Scene {
         frame(1.0f); // the next one isn't a double-click
     }
 
-    void press(ImGuiKeyChord chord) {
+    void press(ImGuiKey key, std::initializer_list<ImGuiKey> mods = {}) {
         ImGuiIO& io = ImGui::GetIO();
-        const auto key = static_cast<ImGuiKey>(chord & ~ImGuiMod_Mask_);
-        for (const ImGuiKey mod : {ImGuiMod_Ctrl, ImGuiMod_Shift}) {
-            io.AddKeyEvent(mod, (chord & mod) != 0);
+        for (const ImGuiKey mod : mods) {
+            io.AddKeyEvent(mod, true);
         }
         io.AddKeyEvent(key, true);
         frame();
         io.AddKeyEvent(key, false);
-        io.AddKeyEvent(ImGuiMod_Ctrl, false);
-        io.AddKeyEvent(ImGuiMod_Shift, false);
+        for (const ImGuiKey mod : mods) {
+            io.AddKeyEvent(mod, false);
+        }
         frame();
         frame();
     }
 
     // Clicks along the line at `y` until `done`.
     bool click_along(float y, float from, float to, const std::function<bool()>& done) {
-        for (float x = from; x < to && !done(); x += 12.0f) {
-            click({x, y});
+        const int steps = static_cast<int>((to - from) / 12.0f);
+        for (int step = 0; step <= steps && !done(); ++step) {
+            click({from + static_cast<float>(step) * 12.0f, y});
         }
         return done();
     }
@@ -261,7 +265,7 @@ TEST_CASE("Ctrl and a number open the pages in Sleeve too (#839)", "[library][sl
     const Sleeve imgui{kUsual};
     Scene scene;
     REQUIRE(scene.wait_until_loaded());
-    const auto ctrl = [&](ImGuiKey key) { scene.press(am::client::flags(ImGuiMod_Ctrl, key)); };
+    const auto ctrl = [&](ImGuiKey key) { scene.press(key, {ImGuiMod_Ctrl}); };
     ctrl(ImGuiKey_1);
     CHECK(scene.view.home_open());
     ctrl(ImGuiKey_3);
@@ -272,7 +276,7 @@ TEST_CASE("Ctrl and a number open the pages in Sleeve too (#839)", "[library][sl
     ctrl(ImGuiKey_5);
     CHECK(scene.view.settings_open());
     // The find box is on the playlists' page, wherever the keys are pressed.
-    scene.press(am::client::flags(ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_F));
+    scene.press(ImGuiKey_F, {ImGuiMod_Ctrl, ImGuiMod_Shift});
     CHECK(scene.view.grid_open());
     CHECK_FALSE(scene.view.settings_open());
     CHECK(ImGui::GetIO().WantTextInput);
@@ -294,8 +298,9 @@ TEST_CASE("a playlist's cover opens its songs, and All playlists goes back (#839
     // The covers alone don't fetch anyone's songs.
     CHECK(scene.library.state().tracks_status == am::client::TracksStatus::Idle);
     const float em = ImGui::GetFontSize();
-    for (float y = em * 10.0f; y < kUsual.y - em * 6.0f && scene.view.grid_open(); y += em) {
-        scene.click({em * 5.0f, y});
+    const int rows = static_cast<int>(kUsual.y / em) - 6;
+    for (int row = 10; row < rows && scene.view.grid_open(); ++row) {
+        scene.click({em * 5.0f, em * static_cast<float>(row)});
     }
     REQUIRE_FALSE(scene.view.grid_open());
     CHECK(scene.view.open_playlist() == 0);
@@ -424,7 +429,7 @@ TEST_CASE("Home starts with what was played last, and its rows page sideways (#8
     const Sleeve imgui{kUsual};
     Scene scene;
     REQUIRE(scene.wait_until_loaded());
-    scene.press(am::client::flags(ImGuiMod_Ctrl, ImGuiKey_1));
+    scene.press(ImGuiKey_1, {ImGuiMod_Ctrl});
     REQUIRE(scene.view.home_open());
     REQUIRE(scene.wait_for([&] {
         const auto state = scene.library.state().home;
@@ -443,8 +448,8 @@ TEST_CASE("Home starts with what was played last, and its rows page sideways (#8
         scene.click({em * 5.0f, cover_y});
         CHECK(scene.home.asked_id() == "pl.1");
         scene.home.forget_play();
-        for (float y = em * 14.0f; y < em * 20.0f; y += em) {
-            scene.click({right, y});
+        for (int row = 14; row < 20; ++row) {
+            scene.click({right, em * static_cast<float>(row)});
         }
         scene.home.forget_play();
         scene.click({em * 5.0f, cover_y});
@@ -460,9 +465,9 @@ TEST_CASE("signed out, every page of the library asks to sign in (#839)", "[libr
     scene.frame();
     scene.frame();
     const float em = ImGui::GetFontSize();
-    for (float y = em * 5.0f; y < kUsual.y * 0.6f && !scene.link->state().last_result;
-         y += em * 0.5f) {
-        scene.click({em * 4.5f, y});
+    const int half_rows = static_cast<int>(kUsual.y * 0.6f / em * 2.0f);
+    for (int half = 10; half < half_rows && !scene.link->state().last_result; ++half) {
+        scene.click({em * 4.5f, em * 0.5f * static_cast<float>(half)});
     }
     CHECK(scene.answer_to(Command::SignIn));
 }

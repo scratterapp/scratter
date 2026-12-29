@@ -205,8 +205,9 @@ struct ColorGroups {
     for (std::size_t spot = 0; spot < kColorSpots.size(); ++spot) {
         std::vector<float> close_by(count, 0.0f);
         for (std::size_t i = 0; i < pixels.size(); ++i) {
+            const std::size_t row = i / kColorSample;
             const float x = static_cast<float>(i % kColorSample) / kSide;
-            const float y = static_cast<float>(i / kColorSample) / kSide;
+            const float y = static_cast<float>(row) / kSide;
             if (std::abs(x - kColorSpots[spot].x) < kReach &&
                 std::abs(y - kColorSpots[spot].y) < kReach) {
                 close_by[groups.group_of[i]] += 1.0f / (kSide * kSide * 0.25f);
