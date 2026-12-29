@@ -1227,6 +1227,62 @@ TEST_CASE("a pause or a seek during the grace starts it over (#179)", "[playback
     }
 }
 
+TEST_CASE("a song stuck just before its end moves on after the grace (#810)",
+          "[playback][song][ended]") {
+    SongFixture f({song(1), song(2)}, 0, true);
+    f.playback->take_song(track_of(1, f.playback->song_load()).track);
+    f.move_to(199'700ms);
+    f.playback->tick();
+
+    SECTION("when the position stands still") {
+        f.advance(kEndOfSongGrace - 1ms);
+        f.playback->tick();
+        CHECK_FALSE(f.playback->switching());
+        f.advance(1ms);
+        f.playback->tick();
+        CHECK(f.playback->switching());
+        f.playback->tick();
+        CHECK(f.playback->song_id() == 2);
+    }
+    SECTION("counted from when the position last moved") {
+        f.advance(kEndOfSongGrace - 1ms);
+        f.move_to(199'800ms); // a late last part
+        f.playback->tick();
+        f.advance(kEndOfSongGrace - 1ms);
+        f.playback->tick();
+        CHECK_FALSE(f.playback->switching());
+        f.advance(1ms);
+        f.playback->tick();
+        CHECK(f.playback->switching());
+    }
+    SECTION("but not while it's paused there") {
+        f.command(PlaybackState::Paused);
+        f.playback->tick();
+        f.advance(10s);
+        f.playback->tick();
+        CHECK(f.audio->state() == PlaybackState::Paused);
+        CHECK_FALSE(f.playback->switching());
+
+        f.command(PlaybackState::Playing);
+        f.playback->tick();
+        f.advance(kEndOfSongGrace - 1ms);
+        f.playback->tick();
+        CHECK_FALSE(f.playback->switching());
+    }
+    SECTION("and a seek there gets the whole grace") {
+        f.advance(kEndOfSongGrace - 1ms);
+        REQUIRE(f.playback->seek(199'600ms) == CommandStatus::Ok);
+        f.playback->tick();
+        REQUIRE_FALSE(f.playback->seeking());
+        f.advance(kEndOfSongGrace - 1ms);
+        f.playback->tick();
+        CHECK_FALSE(f.playback->switching());
+        f.advance(1ms);
+        f.playback->tick();
+        CHECK(f.playback->switching());
+    }
+}
+
 TEST_CASE("a song that isn't at its end, or isn't known yet, never times out (#179)",
           "[playback][song][ended]") {
     SongFixture f({song(1), song(2)}, 0, true);
