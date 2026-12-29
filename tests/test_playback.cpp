@@ -2634,7 +2634,8 @@ TEST_CASE("20 fast Nexts end on the last song", "[playback][settle]") {
     CHECK(f.page_reloads == 0);
 }
 
-TEST_CASE("a silent page is reloaded once, then the song stops", "[playback][silent]") {
+TEST_CASE("a silent page is reloaded once, then the song stops and is tried again",
+          "[playback][silent]") {
     SongFixture f({song(7), song(8)}, 0, true);
     const std::uint64_t first = f.playback->song_load();
     f.advance(kPageSilence - 1ms);
@@ -2653,17 +2654,18 @@ TEST_CASE("a silent page is reloaded once, then the song stops", "[playback][sil
     f.playback->tick();
     CHECK(f.page_reloads == 1);
     CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.playback->problem() == PlaybackProblem::NoConnection);
     CHECK(f.called("stopped_itself"));
 
-    f.advance(kPageSilence);
-    f.playback->tick();
-    CHECK(f.page_reloads == 1);
-    f.command(PlaybackState::Playing);
-    f.playback->tick();
-    CHECK(f.page_reloads == 1);
-    f.advance(kPageSilence);
+    f.advance(kReconnectEvery);
     f.playback->tick();
     CHECK(f.page_reloads == 2);
+    f.command(PlaybackState::Playing);
+    f.playback->tick();
+    CHECK(f.page_reloads == 2);
+    f.advance(kPageSilence);
+    f.playback->tick();
+    CHECK(f.page_reloads == 3);
 }
 
 TEST_CASE("skipping doesn't start a silent page's wait over", "[playback][silent]") {
@@ -3486,6 +3488,24 @@ TEST_CASE("a song that stopped between two parts goes on just before the next (#
     f.connection_returns();
     CHECK(f.page_seeks == std::vector{from});
     CHECK(f.position() == from);
+}
+
+TEST_CASE("a song whose page never loads offline goes on once it does (#810)",
+          "[playback][outage][silent]") {
+    OutageFixture f;
+    f.command(PlaybackState::Playing);
+    f.load_works();
+    f.move_to(105s);
+    f.fail(); // the page is loaded again, and says nothing
+    f.wait(kPageSilence);
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.playback->problem() == PlaybackProblem::NoConnection);
+    f.wait(kReconnectEvery);
+    f.wait(kPageSilence); // nor on the first try
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    f.connection_returns();
+    CHECK(f.playback->state() == PlaybackState::Playing);
+    CHECK(f.position() == 105s);
 }
 
 TEST_CASE("after five minutes a song the connection stopped stays stopped (#810)",

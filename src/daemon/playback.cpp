@@ -603,10 +603,8 @@ void Playback::reload_page_if_silent() {
         return;
     }
     call(hooks_.page_silent);
-    if (outage_ && outage_->trying) {
+    if (song_retried_) {
         wait_for_connection();
-    } else if (song_retried_) {
-        stop_song();
     } else {
         retry_song();
     }
