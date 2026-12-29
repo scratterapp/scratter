@@ -38,6 +38,17 @@ inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
                           { value: memoryStorage(), configurable: false, writable: false });
   }
 })();
+
+// When Apple last answered 429. MusicKit's errors don't say so: one for a song it can't get the
+// sound of looks like a song that can't play here, or there's none (#825). MusicKit keeps the
+// fetch it finds as it loads, so this comes before it too.
+let tooManyAt = -Infinity;
+const browserFetch = window.fetch;
+window.fetch = async (...request) => {
+  const answer = await browserFetch(...request);
+  if (answer.status === 429) tooManyAt = performance.now();
+  return answer;
+};
 </script>
 <script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" async></script>
 <script>
@@ -163,6 +174,9 @@ function errorKind(error) {
   return 'other';
 }
 
+// Whether Apple just said there were too many requests. MusicKit fails right after the answer.
+const tooMany = () => performance.now() - tooManyAt < 5000;
+
 // Every am:error names the amLoad it's about, or "-" when it's about none, so
 // the daemon can ignore one for a load it has left.
 function sayError(number, kind, error) {
@@ -179,7 +193,10 @@ function sayError(number, kind, error) {
 async function songError(mine, error, kind = errorKind(error)) {
   if (mine !== loads || errorSent === mine) return;
   errorSent = mine;
-  if ((kind === 'other' || kind === 'license') && await tokenRefused()) kind = 'token';
+  if ((kind === 'other' || kind === 'license') && !tooMany() && await tokenRefused()) {
+    kind = 'token';
+  }
+  if (kind !== 'token' && tooMany()) kind = 'too-many-requests';
   if (mine !== loads) return;
   if (mine === stopLoad && wanted !== 'play') {
     stopLoadFailed = true;
@@ -441,9 +458,10 @@ function onQueueChanged() {
 // one if Apple refuses it, as it does while another device plays. So with a song
 // queued, this one is loaded again from where it was, once: nothing is queued
 // after it, so the next song loads with setQueue, which may take over from the
-// other device, and an error after that is this song's own.
+// other device, and an error after that is this song's own. Not after a 429: loading
+// it again would only add requests.
 function playbackError(error) {
-  if (!underway || !queued || endSent) {
+  if (!underway || !queued || endSent || tooMany()) {
     if (endSent) stopped = true; // it may be about the song MusicKit went on to
     songError(loads, error);
     return;
@@ -481,6 +499,7 @@ async function changeToNext(mine, next, wentOn, playAfterStop) {
   try {
     await music.changeToMediaAtIndex(next.index);
   } catch (e) {
+    if (tooMany()) throw e; // setQueue() would only ask again
     console.log(`next song ${next.id}: ${clean(e?.message ?? e)}`);
     return false;
   }
@@ -676,12 +695,14 @@ async function play() {
 // then refuses to play it, MusicKit gives no error: play() and
 // changeToMediaAtIndex() succeed, and nothing plays (#767). They also answer
 // early when MusicKit is still busy with another call, so not playing yet is
-// only an error if Apple refuses the token.
+// only an error if Apple refuses the token or has just answered 429.
 async function checkStarted(mine) {
   const S = MusicKit.PlaybackStates;
   const silent = () => mine === loads && wanted === 'play' &&
     (music.playbackState === S.none || music.playbackState === S.stopped);
-  if (silent() && await tokenRefused() && silent()) songError(mine, kNotStarted, 'token');
+  if (!silent()) return;
+  if (tooMany()) songError(mine, kNotStarted, 'too-many-requests');
+  else if (await tokenRefused() && silent()) songError(mine, kNotStarted, 'token');
 }
 
 // Gives MusicKit the daemon's Music-User-Token, or signs it out if there's

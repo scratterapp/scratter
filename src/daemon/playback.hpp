@@ -77,6 +77,8 @@ struct PlaybackHooks {
         return PlaybackProblem::AccessRefused;
     case PageError::Network:
         return PlaybackProblem::NoConnection;
+    case PageError::TooManyRequests: // the one that says to try again in a few minutes
+        return PlaybackProblem::ServiceFailed;
     case PageError::NotFound:
     case PageError::NotPlayable:
     case PageError::License:
