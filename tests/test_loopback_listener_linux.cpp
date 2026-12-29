@@ -1,4 +1,4 @@
-// Linux LoopbackListener tests over real 127.0.0.1 sockets (#289).
+// Linux LoopbackListener tests over real loopback sockets (#289, #162).
 
 #include "loopback_listener.hpp"
 #include "loopback_peer.hpp"
@@ -7,17 +7,25 @@
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <netinet/in.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <expected>
 #include <future>
 #include <optional>
 #include <span>
@@ -32,6 +40,7 @@
 namespace {
 
 using am::pal::LoopbackConnection;
+using am::pal::LoopbackFamily;
 using am::pal::LoopbackListener;
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
@@ -65,6 +74,18 @@ class Client {
         connected_ =
             ::connect(socket_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
     }
+    // From `from` to ::1.
+    explicit Client(std::uint16_t port, const in6_addr& from)
+        : socket_(::socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0)) {
+        sockaddr_in6 address{};
+        address.sin6_family = AF_INET6;
+        address.sin6_addr = from;
+        CHECK(::bind(socket_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
+        address.sin6_port = htons(port);
+        address.sin6_addr = in6addr_loopback;
+        connected_ =
+            ::connect(socket_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+    }
     ~Client() { close(); }
     Client(const Client&) = delete;
     Client& operator=(const Client&) = delete;
@@ -73,10 +94,10 @@ class Client {
 
     [[nodiscard]] bool connected() const { return connected_; }
     [[nodiscard]] std::uint16_t port() const {
-        sockaddr_in address{};
+        sockaddr_in6 address{}; // an IPv4 address has its port in the same place
         socklen_t length = sizeof(address);
         return ::getsockname(socket_, reinterpret_cast<sockaddr*>(&address), &length) == 0
-                   ? ntohs(address.sin_port)
+                   ? ntohs(address.sin6_port)
                    : std::uint16_t{0};
     }
     // Return bool/optional because these run on worker threads where Catch2 checks aren't safe.
@@ -118,6 +139,68 @@ LoopbackConnection accept_from(LoopbackListener& listener) {
     auto connection = listener.accept(soon());
     REQUIRE(connection);
     return *std::move(connection);
+}
+
+// A socket bound to ::1 on a port of the system's choice, or -1 if this PC has no ::1.
+int bind_ipv6() {
+    const int socket = ::socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_in6 address{};
+    address.sin6_family = AF_INET6;
+    address.sin6_addr = in6addr_loopback;
+    if (socket >= 0 &&
+        ::bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
+        ::close(socket);
+        return -1;
+    }
+    return socket;
+}
+
+bool pc_has_ipv6() {
+    const int socket = bind_ipv6();
+    if (socket < 0) {
+        std::puts("AM_TEST_SKIPPED: this PC has no ::1");
+        return false;
+    }
+    ::close(socket);
+    return true;
+}
+
+// Opens a listener on a thread of its own, where the system refuses each `call` whose argument
+// number `argument` is `value` with `error`. Nothing if the filter can't be set.
+std::optional<std::expected<LoopbackListener, std::error_code>>
+open_with_refusal(std::uint32_t call, std::size_t argument, std::uint32_t value, int error) {
+    return std::async(
+               std::launch::async,
+               [&] -> std::optional<std::expected<LoopbackListener, std::error_code>> {
+                   const auto offset = static_cast<std::uint32_t>(offsetof(seccomp_data, args) +
+                                                                  argument * sizeof(std::uint64_t));
+                   std::array filter = {
+                       sock_filter BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+                       sock_filter BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, call, 0, 3),
+                       sock_filter BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offset),
+                       sock_filter BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, value, 0, 1),
+                       sock_filter BPF_STMT(BPF_RET | BPF_K,
+                                            SECCOMP_RET_ERRNO | static_cast<std::uint32_t>(error)),
+                       sock_filter BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+                   };
+                   const sock_fprog program{.len = static_cast<unsigned short>(filter.size()),
+                                            .filter = filter.data()};
+                   if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+                       ::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) != 0) {
+                       std::puts("AM_TEST_SKIPPED: this system can't filter system calls");
+                       return std::nullopt;
+                   }
+                   return LoopbackListener::open();
+               })
+        .get();
+}
+
+auto open_without_ipv6_sockets(int error) {
+    return open_with_refusal(SYS_socket, 0, AF_INET6, error);
+}
+// Only an IPv6 address has this length.
+auto open_without_ipv6_bind(int error) {
+    return open_with_refusal(SYS_bind, 2, sizeof(sockaddr_in6), error);
 }
 
 std::vector<int> open_fds() {
@@ -364,7 +447,152 @@ TEST_CASE("a client from another loopback address is never handed over", "[loopb
     CHECK(nobody.error() == std::errc::timed_out);
 }
 
-TEST_CASE("only 127.0.0.1 is listened on, and nobody can share the port", "[loopback_listener]") {
+TEST_CASE("127.0.0.1 and ::1 both answer on the one port", "[loopback_listener]") {
+    if (!pc_has_ipv6()) {
+        return;
+    }
+    auto listener = open_listener();
+    REQUIRE(listener.has_ipv6());
+    std::array<char, 16> buffer{};
+    for (const auto family : {LoopbackFamily::IPv4, LoopbackFamily::IPv6}) {
+        const Client client = family == LoopbackFamily::IPv4
+                                  ? Client(listener.port())
+                                  : Client(listener.port(), in6addr_loopback);
+        REQUIRE(client.connected());
+        auto connection = accept_from(listener);
+        CHECK(connection.peer_family() == family);
+        CHECK(connection.peer_port() == client.port());
+        CHECK(am::pal::loopback_peer_is_this_user(listener.port(), connection.peer_port(),
+                                                  connection.peer_family()) == true);
+        CHECK(client.send("hello"));
+        CHECK(connection.read(buffer, soon()) == 5U);
+    }
+}
+
+TEST_CASE("a client on ::1 wakes an accept under way", "[loopback_listener]") {
+    if (!pc_has_ipv6()) {
+        return;
+    }
+    auto listener = open_listener();
+    auto connected = std::async(std::launch::async, [port = listener.port()] {
+        std::this_thread::sleep_for(50ms);
+        return Client(port, in6addr_loopback).connected();
+    });
+    const auto connection = accept_from(listener);
+    CHECK(connection.peer_family() == LoopbackFamily::IPv6);
+    CHECK(connected.get());
+}
+
+TEST_CASE("clients waiting on both addresses are served in turn", "[loopback_listener]") {
+    if (!pc_has_ipv6()) {
+        return;
+    }
+    auto listener = open_listener();
+    const std::array ipv4{Client(listener.port()), Client(listener.port())};
+    const std::array ipv6{Client(listener.port(), in6addr_loopback),
+                          Client(listener.port(), in6addr_loopback)};
+    const auto first = accept_from(listener).peer_family();
+    const auto second = accept_from(listener).peer_family();
+    CHECK(second != first);
+    CHECK(accept_from(listener).peer_family() == first);
+    CHECK(accept_from(listener).peer_family() == second);
+}
+
+TEST_CASE("a client from another address of this PC to ::1 is never handed over",
+          "[loopback_listener]") {
+    if (!pc_has_ipv6()) {
+        return;
+    }
+    std::optional<in6_addr> other;
+    ifaddrs* all = nullptr;
+    REQUIRE(::getifaddrs(&all) == 0);
+    for (const ifaddrs* one = all; one != nullptr; one = one->ifa_next) {
+        if (one->ifa_addr != nullptr && one->ifa_addr->sa_family == AF_INET6) {
+            const in6_addr address =
+                reinterpret_cast<const sockaddr_in6*>(one->ifa_addr)->sin6_addr;
+            // A link-local one can't be used without naming its network card.
+            if (!IN6_IS_ADDR_LOOPBACK(&address) && !IN6_IS_ADDR_LINKLOCAL(&address)) {
+                other = address;
+            }
+        }
+    }
+    ::freeifaddrs(all);
+    if (!other) {
+        std::puts("AM_TEST_SKIPPED: this PC has no IPv6 address but ::1");
+        return;
+    }
+    auto listener = open_listener();
+    const Client client(listener.port(), *other);
+    REQUIRE(client.connected());
+    const auto nobody = listener.accept(Clock::now() + 100ms);
+    REQUIRE_FALSE(nobody);
+    CHECK(nobody.error() == std::errc::timed_out);
+}
+
+TEST_CASE("a port that's taken on ::1 is passed over for another", "[loopback_listener]") {
+    if (!pc_has_ipv6()) {
+        return;
+    }
+    // Which port open() tries first is the system's choice, so take many and open many times: the
+    // chance that it never tries a taken one is under one in a thousand.
+    std::array<int, 500> taken{};
+    std::ranges::generate(taken, bind_ipv6);
+    int failed = 0;
+    for (int i = 0; i < 500; ++i) {
+        const auto listener = LoopbackListener::open();
+        failed += listener && listener->has_ipv6() ? 0 : 1;
+    }
+    CHECK(failed == 0);
+    for (const int socket : taken) {
+        ::close(socket);
+    }
+}
+
+TEST_CASE("open gives up when every port it tries is taken on ::1", "[loopback_listener]") {
+    if (!pc_has_ipv6()) {
+        return;
+    }
+    const auto listener = open_without_ipv6_bind(EADDRINUSE);
+    if (!listener) {
+        return;
+    }
+    REQUIRE_FALSE(*listener);
+    CHECK(listener->error() == std::errc::address_in_use);
+}
+
+TEST_CASE("without IPv6 on the PC it listens on 127.0.0.1 alone", "[loopback_listener]") {
+    std::array attempts{open_without_ipv6_sockets(EAFNOSUPPORT),
+                        open_without_ipv6_bind(EADDRNOTAVAIL)};
+    for (auto& opened : attempts) {
+        if (!opened) {
+            return;
+        }
+        REQUIRE(*opened);
+        LoopbackListener& listener = **opened;
+        CHECK_FALSE(listener.has_ipv6());
+        const Client client(listener.port());
+        REQUIRE(client.connected());
+        CHECK(accept_from(listener).peer_family() == LoopbackFamily::IPv4);
+        const auto nobody = listener.accept(Clock::now() + 50ms);
+        REQUIRE_FALSE(nobody);
+        CHECK(nobody.error() == std::errc::timed_out);
+    }
+}
+
+TEST_CASE("any other IPv6 error fails open instead of leaving ::1 out", "[loopback_listener]") {
+    if (!pc_has_ipv6()) {
+        return;
+    }
+    for (const auto& opened : {open_without_ipv6_sockets(EACCES), open_without_ipv6_bind(EACCES)}) {
+        if (!opened) {
+            return;
+        }
+        REQUIRE_FALSE(*opened);
+        CHECK(opened->error() == std::errc::permission_denied);
+    }
+}
+
+TEST_CASE("only loopback is listened on, and nobody can share the port", "[loopback_listener]") {
     const auto listener = open_listener();
     const Client other_address(listener.port(), 0x7F000002); // 127.0.0.2
     CHECK_FALSE(other_address.connected());
@@ -382,6 +610,22 @@ TEST_CASE("only 127.0.0.1 is listened on, and nobody can share the port", "[loop
             CHECK(::bind(thief, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0);
         }
         ::close(thief);
+
+        if (listener.has_ipv6()) {
+            const int thief6 = ::socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            REQUIRE(thief6 >= 0);
+            CHECK(::setsockopt(thief6, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof(on)) == 0);
+            CHECK(::setsockopt(thief6, SOL_SOCKET, option, &on, sizeof(on)) == 0);
+            sockaddr_in6 address6{};
+            address6.sin6_family = AF_INET6;
+            address6.sin6_port = htons(listener.port());
+            for (const in6_addr& where : {in6addr_loopback, in6addr_any}) {
+                address6.sin6_addr = where;
+                CHECK(::bind(thief6, reinterpret_cast<const sockaddr*>(&address6),
+                             sizeof(address6)) != 0);
+            }
+            ::close(thief6);
+        }
     }
 }
 
@@ -436,7 +680,8 @@ TEST_CASE("its sockets close with it and aren't inherited", "[loopback_listener]
         REQUIRE(client.connected());
         const auto connection = accept_from(listener);
         const std::vector<int> during = open_fds();
-        CHECK(during.size() == before.size() + 4); // socket, stop event, client, connection
+        // One or two sockets, the stop event, the client and the connection.
+        CHECK(during.size() == before.size() + (listener.has_ipv6() ? 5 : 4));
         for (const int fd : during) {
             if (std::ranges::find(before, fd) == before.end()) {
                 CHECK(::fcntl(fd, F_GETFD) == FD_CLOEXEC); // the only flag there is
