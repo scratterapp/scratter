@@ -758,6 +758,11 @@ catch_discover_tests(test_waiting_view)
 add_test(NAME am_ui_opens_and_closes COMMAND am-ui --frames 5 --name am-test-window)
 add_test(NAME am_ui_takes_another_vault
          COMMAND am-ui --frames 5 --name am-test-window-vault --vault am-test-no-entry)
+# The slash makes a log file name that's refused, so no daemon is left running (#444).
+add_test(NAME am_ui_daemon_only_says_what_went_wrong
+         COMMAND am-ui --daemon-only --name am-test/refused)
+set_tests_properties(am_ui_daemon_only_says_what_went_wrong PROPERTIES
+                     PASS_REGULAR_EXPRESSION "couldn't start the daemon: ")
 set_tests_properties(am_ui_opens_and_closes am_ui_takes_another_vault PROPERTIES
                      ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0;XDG_STATE_HOME=${CMAKE_CURRENT_BINARY_DIR}/state")
 
