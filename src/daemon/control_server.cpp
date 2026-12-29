@@ -550,6 +550,9 @@ bool ControlServer::send_sign_in_page(ClientId asker, std::string_view url) {
     if (client == clients_.end()) {
         return false;
     }
+    // Clients look for the address only once they've heard SigningIn, and the daemon may not have
+    // told them yet: the page can be ready in the pass that answered them (#849).
+    send_auth(**client);
     send(**client, common::encode_message(next_header(Opcode::SignInPageEvent), *body));
     return !(*client)->closed;
 }
