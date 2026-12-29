@@ -24,6 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the tag check looks for the commit on main
+          persist-credentials: false
       - name: Check the tag
         if: github.ref_type == 'tag'
         shell: bash
@@ -42,6 +43,16 @@ jobs:
         run: cmake --preset windows-msvc-release
       - name: Build
         run: cmake --build --preset windows-msvc-release
+      - name: Check hardening
+        run: |
+          foreach ($bin in 'scratterd.exe', 'am-ui.exe') {
+            $headers = (dumpbin /headers "build/windows-msvc-release/$bin") -join "`n"
+            foreach ($flag in 'Dynamic base', 'NX compatible', 'Control Flow Guard') {
+              if ($headers -notmatch [regex]::Escape($flag)) {
+                throw "$bin is missing hardening flag: $flag"
+              }
+            }
+          }
       - name: Test
         run: ctest --preset windows-msvc-release --timeout 300
       - name: Make the installer
