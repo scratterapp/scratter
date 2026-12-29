@@ -7,6 +7,7 @@ file or in the repo's history.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -185,6 +186,27 @@ class CommitAttribution(unittest.TestCase):
             with self.subTest(name=name):
                 text = (here / name).read_text(encoding="utf-8")
                 self.assertEqual(check_rules.attribution_in(text), [])
+
+
+class CommitMsg(unittest.TestCase):
+    def test_the_hook_stops_the_commit(self):
+        repo = check_rules.REPO
+        with tempfile.TemporaryDirectory() as folder:
+            def git(*args: str) -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    ["git", "-C", folder, "-c", "user.name=A Person", "-c", "user.email=a@example.org",
+                     "-c", "commit.gpgsign=false", "-c", "core.hooksPath=.githooks", *args],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
+
+            git("init", "-q")
+            for name in (".githooks/commit-msg", "tools/check_rules/check_rules.py"):
+                (Path(folder) / name).parent.mkdir(parents=True)
+                shutil.copy(repo / name, Path(folder) / name)
+            bad = git("commit", "--allow-empty", "-m", f"Add a thing\n\n{TRAILER}: Claude <a@b.c>")
+            self.assertNotEqual(bad.returncode, 0, bad.stdout)
+            self.assertIn("AI attribution", bad.stdout)
+            good = git("commit", "--allow-empty", "-m", "Add a thing")
+            self.assertEqual(good.returncode, 0, good.stdout)
 
 
 class Includes(unittest.TestCase):

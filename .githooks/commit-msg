@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuses a commit message with AI attribution. docs/SETUP.md says how to turn it on.
+# git runs hooks from the top folder of the worktree.
+exec python3 -I tools/check_rules/check_rules.py commit-msg "$1"

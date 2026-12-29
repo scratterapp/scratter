@@ -4,10 +4,11 @@
     tools/check_rules/check_rules.py all
     tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | secrets | conflict-markers | doc-paths | app-name | banned | proc-reads | cloexec | ci-workflows | client-platform-words | long-strings
     tools/check_rules/check_rules.py commits BASE HEAD
+    tools/check_rules/check_rules.py commit-msg FILE
     tools/check_rules/check_rules.py pr BRANCH [--no-issue] < description
     tools/check_rules/check_rules.py clean-description < description
 
-all runs every check except commits; ctest runs it too (the check_rules test),
+all runs every check of the files in the repo; ctest runs it too (the check_rules test),
 so a local test run catches what CI's rules job would.
 
 includes: shared code (the folders below, plus src/pal/interfaces) includes no
@@ -102,6 +103,9 @@ an AI the author or committer, as in a cloud session that kept its own git
 identity. CI
 passes the pull request's base and head, or on a push the commit before and
 after it.
+
+commit-msg: no AI attribution in the message in FILE, before the commit is
+made. .githooks/commit-msg runs it (docs/SETUP.md says how to turn that on).
 
 pr: a pull request's branch and description, the description on stdin. The
 branch starts feature/, fix/, docs/, test/ or refactor/ (Dependabot's
@@ -978,6 +982,9 @@ def main(argv: list[str]) -> int:
             print("git log failed; see above", file=sys.stderr)
             return 2
         what = f"AI attribution in commits {argv[1][:12]}..{argv[2][:12]}"
+    elif argv[:1] == ["commit-msg"] and len(argv) == 2:
+        problems = attribution_in(Path(argv[1]).read_text(encoding="utf-8", errors="replace"))
+        what = "AI attribution in the commit message"
     elif argv[:1] == ["pr"] and len(argv) in (2, 3) and argv[2:] in ([], ["--no-issue"]):
         problems = check_pr(argv[1], sys.stdin.read(), argv[2:] == ["--no-issue"])
         what = "pull request problems"
