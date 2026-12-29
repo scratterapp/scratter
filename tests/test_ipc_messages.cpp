@@ -860,7 +860,7 @@ TEST_CASE("a queue list lands at the spec offsets", "[ipc][messages][queue]") {
 }
 
 TEST_CASE("a queue list holds up to kMaxQueueItems, in one frame", "[ipc][messages][queue]") {
-    std::vector<QueueItem> items(kMaxQueueItems, song(1));
+    const std::vector<QueueItem> items(kMaxQueueItems, song(1));
     const auto full = encode_queue_message(header_for(Opcode::QueueListEvent), 0, items);
     REQUIRE(full.has_value());
     CHECK(full->size() == kMaxFrameBytes);
@@ -870,8 +870,8 @@ TEST_CASE("a queue list holds up to kMaxQueueItems, in one frame", "[ipc][messag
     REQUIRE(list.has_value());
     CHECK(list->items.size() == kMaxQueueItems);
 
-    items.push_back(song(1));
-    CHECK(encode_queue_message(header_for(Opcode::QueueListEvent), 0, items).error() ==
+    const std::vector<QueueItem> too_many(kMaxQueueItems + 1, song(1));
+    CHECK(encode_queue_message(header_for(Opcode::QueueListEvent), 0, too_many).error() ==
           BodyError::BadValue);
 }
 

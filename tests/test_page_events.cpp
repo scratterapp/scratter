@@ -102,7 +102,8 @@ TEST_CASE("am:error names its amLoad, a kind and MusicKit's text", "[page]") {
 
     for (const PageError kind :
          {PageError::Token, PageError::NotFound, PageError::NotPlayable, PageError::Network,
-          PageError::License, PageError::SignIn, PageError::Other}) {
+          PageError::License, PageError::SignIn, PageError::TooManyRequests,
+          PageError::Other}) {
         const std::string line = "am:error 7 " + std::string(page_error_name(kind));
         INFO(line);
         const auto parsed = parse_page_event(line);

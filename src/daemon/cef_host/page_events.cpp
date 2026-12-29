@@ -136,7 +136,8 @@ using Result = std::expected<PageEvent, std::string_view>;
     bool known = false;
     for (const PageError kind :
          {PageError::Token, PageError::NotFound, PageError::NotPlayable, PageError::Network,
-          PageError::License, PageError::SignIn, PageError::Other}) {
+          PageError::License, PageError::SignIn, PageError::TooManyRequests,
+          PageError::Other}) {
         if (word == page_error_name(kind)) {
             event.error = kind;
             known = true;

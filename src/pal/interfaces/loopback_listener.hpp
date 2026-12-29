@@ -4,6 +4,8 @@
 // client is: use loopback_peer_is_this_user() before reading a byte.
 // stop() may be called from any thread and ends every wait; everything else belongs to one thread.
 
+#include "loopback_peer.hpp"
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +27,7 @@ class LoopbackConnection {
     LoopbackConnection& operator=(const LoopbackConnection&) = delete;
 
     [[nodiscard]] std::uint16_t peer_port() const noexcept;
+    [[nodiscard]] LoopbackFamily peer_family() const noexcept;
 
     // Returns 0 when the client has closed its side.
     [[nodiscard]] std::expected<std::size_t, std::error_code>
@@ -43,6 +46,9 @@ class LoopbackConnection {
 
 class LoopbackListener {
   public:
+    // Listens on 127.0.0.1 and, where the PC has it, on ::1 with the same port (#162). Each has a
+    // socket of its own that no other program can share, never one on [::] for both. If another
+    // program has the port on ::1, it picks another port, and fails if it can't find one.
     [[nodiscard]] static std::expected<LoopbackListener, std::error_code> open();
 
     ~LoopbackListener();
@@ -53,7 +59,12 @@ class LoopbackListener {
 
     [[nodiscard]] std::uint16_t port() const noexcept;
 
-    // Any address but 127.0.0.1 is closed unread: a program connecting from 127.0.0.2 with a
+    // Whether it has ::1 too. If not, never send a browser to a *.localhost name: it may try ::1
+    // first, where another user's program could answer. False until the platform's half of #162 is
+    // written.
+    [[nodiscard]] bool has_ipv6() const noexcept;
+
+    // Any address but 127.0.0.1 or ::1 is closed unread: a program connecting from 127.0.0.2 with a
     // browser's port would pass loopback_peer_is_this_user().
     // The connection may not outlive the listener.
     [[nodiscard]] std::expected<LoopbackConnection, std::error_code>
