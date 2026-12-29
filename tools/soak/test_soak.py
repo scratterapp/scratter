@@ -23,7 +23,7 @@ def rows(anon_mb, swap_mb) -> list[dict]:
         row = {f"{kind}_mb": 0.0 for kind in soak.KINDS}
         row |= {"elapsed_s": minute * 60, "total_mb": 300.0, "total_shmem_mb": 20.0,
                 "total_anon_mb": anon_mb(minute / 60), "total_swap_mb": swap_mb(minute / 60),
-                "state": "playing", "sample_rate_hz": 48000, "stalled": False, "reloads": 0, "played_s": 60.0}
+                "state": "playing", "sample_rate_hz": 48000, "stalled": False, "played_s": 60.0}
         made.append(row)
     return made
 

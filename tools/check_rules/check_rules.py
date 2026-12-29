@@ -12,14 +12,13 @@ all runs every check of the files in the repo; ctest runs it too (the check_rule
 so a local test run catches what CI's rules job would.
 
 includes: shared code (the folders below, plus src/pal/interfaces) includes no
-OS or audio-stack header, and am-ui's code (src/client, src/common, src/net)
-includes no CEF header, so am-ui never links CEF.
+OS or audio-stack header.
 
 layers: every #include "..." in src/, tools/ and bench/ reaches only the
 folders LAYERS allows for the including file's folder. An include is found
 the way the compiler finds it: next to the file first, then under the
 include roots CMake sets (src/, src/pal/interfaces/, tools/, tests/). One
-found nowhere in the repo (a CEF header, say) isn't ours, so it's skipped.
+found nowhere in the repo (a library's header, say) isn't ours, so it's skipped.
 A new folder fails until it has a LAYERS line.
 
 nolint: every NOLINT names the checks it turns off, and says why: text after
@@ -28,8 +27,8 @@ it on the same line, or a comment on the line above.
 tests: every tests/test_*.cpp is named in tests/CMakeLists.txt, so it builds
 and runs.
 
-tracked: git tracks no credentials, tokens, keys, CEF binaries or Widevine
-files (the CEF patches in third_party/cef-patches/ are allowed).
+tracked: git tracks no credentials, tokens, keys, browser binaries or Widevine
+files.
 
 secrets: no file git tracks holds a signed JWT, such as a developer token, or
 a private key, such as the MusicKit one. The line it prints leaves out the
@@ -220,9 +219,6 @@ PLATFORM_HEADER = re.compile(
     r"webview2\.h|webview2environmentoptions\.h|wil/[\w/.]+"
     r")[>\"]", re.IGNORECASE)
 PLATFORM_HEADER_DIRS = (*SHARED_DIRS, "src/pal/interfaces")
-# am-ui links am_common, am_net and its own code; CEF stays in the daemon.
-CEF_HEADER = re.compile(r"^\s*#\s*include\s*[<\"](include/(cef_|wrapper/|base/cef_)|cef_)")
-CEF_FREE_DIRS = ("src/client", "src/common", "src/net")
 
 
 def source_files(root: Path, folder: str):
@@ -233,20 +229,17 @@ def source_files(root: Path, folder: str):
 
 def check_includes(root: Path) -> list[str]:
     problems = []
-    for folders, pattern, what in (
-        (PLATFORM_HEADER_DIRS, PLATFORM_HEADER, "platform header outside src/pal/linux|win32"),
-        (CEF_FREE_DIRS, CEF_HEADER, "CEF header in code am-ui links"),
-    ):
-        for folder in folders:
-            if not (root / folder).is_dir():
-                problems.append(f"{folder}: missing; update check_rules.py")
-                continue
-            for path in source_files(root, folder):
-                text = path.read_text(encoding="utf-8", errors="replace")
-                for number, line in enumerate(text.splitlines(), 1):
-                    if pattern.match(line):
-                        where = path.relative_to(root).as_posix()
-                        problems.append(f"{where}:{number}: {what}: {line.strip()}")
+    for folder in PLATFORM_HEADER_DIRS:
+        if not (root / folder).is_dir():
+            problems.append(f"{folder}: missing; update check_rules.py")
+            continue
+        for path in source_files(root, folder):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for number, line in enumerate(text.splitlines(), 1):
+                if PLATFORM_HEADER.match(line):
+                    where = path.relative_to(root).as_posix()
+                    problems.append(f"{where}:{number}: platform header outside "
+                                    f"src/pal/linux|win32: {line.strip()}")
     return problems
 
 
@@ -352,12 +345,11 @@ def check_tests_registered(root: Path) -> list[str]:
 FORBIDDEN_FILE = re.compile(
     r"(widevine|\.token$|\.key$|\.pem$|\.p8$|\.p12$|(^|/)\.env|^third_party/cef/|"
     r"\.(so|dll|dylib|pak|dat|bin)$|credentials?\.json$)", re.IGNORECASE)
-ALLOWED_FILE = re.compile(r"^third_party/cef-patches/[\w.-]+\.(patch|md)$")
 
 
 def tracked_problems_in(paths: list[str]) -> list[str]:
-    return [f"{p}: tracked by git, but credentials, keys, CEF and Widevine files must never be committed"
-            for p in paths if FORBIDDEN_FILE.search(p) and not ALLOWED_FILE.match(p)]
+    return [f"{p}: tracked by git, but credentials, keys, browser and Widevine files must never be committed"
+            for p in paths if FORBIDDEN_FILE.search(p)]
 
 
 def tracked_files(root: Path) -> list[str]:
@@ -470,7 +462,7 @@ def check_doc_paths(root: Path) -> list[str]:
             continue
         for path in doc_paths_in(doc.read_text(encoding="utf-8", errors="replace")):
             # A link is relative to the file; a backticked path to the repo root.
-            # Paths git ignores (third_party/cef/, build/) exist only once made.
+            # Paths git ignores (build/) exist only once made.
             if not ((doc.parent / path).exists() or (root / path).exists()
                     or ignored_by_git(root, path)):
                 problems.append(f"{name}: names {path}, which doesn't exist")
@@ -870,7 +862,7 @@ def check_banned(root: Path) -> list[str]:
 
 LOCAL_CHECKS = {
     "os-conditionals": (check_os_conditionals, "OS conditionals outside src/pal/"),
-    "includes": (check_includes, "platform or CEF headers where they don't belong"),
+    "includes": (check_includes, "platform headers where they don't belong"),
     "layers": (check_layers, "includes that cross a layer"),
     "nolint": (check_nolint, "NOLINTs without check names or a reason"),
     "tests": (check_tests_registered, "test files missing from tests/CMakeLists.txt"),

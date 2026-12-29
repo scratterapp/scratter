@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Relaunch test: open and close the window 50 times while music plays.
 
-    tools/relaunch/relaunch.py                  50 times, against the clear film
+    tools/relaunch/relaunch.py                  50 times, while the test tone plays
     tools/relaunch/relaunch.py --times 10       fewer
-    tools/relaunch/relaunch.py -- --test-film   anything after -- goes to the daemon
+    tools/relaunch/relaunch.py -- --tone --exclusive   anything after -- goes to the daemon
 
 This is the spec's phase 5 gate (section 6, issue #43): closing am-ui and
 starting it again must never make the daemon's sound skip, because the window
@@ -12,8 +12,8 @@ is only a remote control and the music lives in the daemon.
 On Linux, where there's no tray icon, closing the last window quits the daemon
 (#803), so one more window stays open during the whole run there.
 
-It starts the daemon (by default build/linux-cef-release/scratterd
---clear-film; a Release build, so the start-up times mean something) and
+It starts the daemon (by default build/linux-release/scratterd
+--tone; a Release build, so the start-up times mean something) and
 waits until it plays. Then, 50 times in a row, it starts am-ui with
 --print-startup-time, waits until the window shows the daemon's state, and
 closes it again: every other time cleanly and every other time with kill -9
@@ -26,8 +26,8 @@ Sound: while it plays, the daemon prints "audio: N late audio buffers, M
 frames dropped so far" whenever either number goes up. A late buffer is a gap
 the sound card had to fill with silence, a dropped frame is audio thrown away
 because the ring buffer was full; either is a glitch you'd hear. The script
-notes the numbers once playback has settled (the film's start can leave one
-late buffer, see docs/BENCHMARKS.md), and both must be the same after the 50
+notes the numbers once playback has settled (the start can leave one late
+buffer, see docs/BENCHMARKS.md), and both must be the same after the 50
 windows. It also checks that the play position kept moving with the clock.
 
 Start-up time: am-ui prints how long creating its renderer took, when its
@@ -60,9 +60,7 @@ daemon.log and ui.log (what the windows printed besides the timings).
 Linux and Windows. Needs a desktop session for the window; on Linux,
 SDL_VIDEO_DRIVER=offscreen works without one. On Windows a clean close needs a
 real window to send WM_CLOSE to, so offscreen windows can't be closed cleanly
-there. On Windows the default build folder is build/windows-msvc-release, which
-has no CEF: point --build at a CEF build (build/windows-cef) for the films, or
-pass -- --tone to play the tone. Python 3 and nothing else (on Windows, `py` runs it).
+there. On Windows the default build folder is build/windows-msvc-release. Python 3 and nothing else (on Windows, `py` runs it).
 The daemon must not already be running under the same name; use --name to run
 next to one you use.
 
@@ -122,15 +120,15 @@ MIN_PLAYED_SHARE = 0.9
 def parse_arguments():
     parser = argparse.ArgumentParser(
         description="Open and close am-ui many times while the daemon plays.",
-        epilog="Arguments after -- go to the daemon instead of --clear-film.",
+        epilog="Arguments after -- go to the daemon instead of --tone.",
     )
     parser.add_argument("--times", type=int, default=50, help="how many windows (default 50)")
     parser.add_argument(
         "--build",
         type=Path,
-        default=REPO / "build" / ("windows-msvc-release" if WINDOWS else "linux-cef-release"),
+        default=REPO / "build" / ("windows-msvc-release" if WINDOWS else "linux-release"),
         help="build folder holding scratterd, amctl and am-ui "
-        "(default build/linux-cef-release, or build/windows-msvc-release on Windows)",
+        "(default build/linux-release, or build/windows-msvc-release on Windows)",
     )
     parser.add_argument(
         "--name",
@@ -141,7 +139,7 @@ def parse_arguments():
         "--start-timeout",
         type=float,
         default=60.0,
-        help="seconds to wait for the daemon to start playing (default 60; CEF takes a while)",
+        help="seconds to wait for the daemon to start playing (default 60)",
     )
     parser.add_argument(
         "--window-timeout",
@@ -162,7 +160,7 @@ def parse_arguments():
     )
     # Split at -- by hand, or argparse reads the daemon's flags.
     argv = sys.argv[1:]
-    daemon_args = ["--clear-film"]
+    daemon_args = ["--tone"]
     if "--" in argv:
         split = argv.index("--")
         argv, daemon_args = argv[:split], argv[split + 1 :]
@@ -535,7 +533,7 @@ def main() -> int:
                 end_status = playback_status(amctl, args.name)
                 elapsed = now() - started
                 after = settled_glitches(log_path)
-                # Only a daemon with sound output moves its play position. The films loop, so add a
+                # Only a daemon with sound output moves its play position. A repeated song starts again, so add a
                 # length back.
                 if start_status and end_status and end_status.get("sample_rate_hz"):
                     moved = position_s(end_status) - position_s(start_status)
