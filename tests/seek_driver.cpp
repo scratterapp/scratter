@@ -128,6 +128,7 @@ class Driver {
                 },
             .find_similar = nullptr,
             .ask_station = nullptr,
+            .drop_station = nullptr,
             .station_done = nullptr,
             .seek_page =
                 [this](std::chrono::microseconds to) { page_.seek(am::daemon::seek_script(to)); },

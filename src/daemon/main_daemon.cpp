@@ -762,6 +762,12 @@ int run_daemon(int argc, char** argv) {
                     station_wants_token = {.id = std::string(id), .number = number};
                     token_reader.start(playback->song_load()); // and for a song waiting on it
                 },
+            .drop_station =
+                [&](std::uint64_t number) {
+                    if (cef) {
+                        cef->drop_station(number);
+                    }
+                },
             .station_done = [&](CommandStatus status) { server->station_result(status); },
             .seek_page =
                 [&](microseconds to) {

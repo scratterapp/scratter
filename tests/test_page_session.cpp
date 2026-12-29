@@ -176,6 +176,34 @@ TEST_CASE("a station is asked for again until the page answers (#484)") {
     CHECK(browser.take().empty());
 }
 
+TEST_CASE("a station nobody wants any more isn't asked for again (#484)") {
+    FakeBrowser browser;
+    PageSession<FakeBrowser> session(browser);
+    const auto now = Clock::now();
+    CHECK(session.opening(kPlayerUrl) == kPlayer);
+    session.ask_station("amStation(1)", 1);
+    session.drop_station("amDropStation(1)", 1); // before the page is up
+    session.page_loaded(kPlayerUrl, now);
+    CHECK(browser.take().empty());
+
+    session.ask_station("amStation(2)", 2);
+    session.drop_station("amDropStation(1)", 1); // the older one's, late
+    CHECK(browser.take() == Strings{"run amStation(2)"});
+    session.drop_station("amDropStation(2)", 2);
+    CHECK(browser.take() == Strings{"run amDropStation(2)"});
+    session.reload_now();
+    browser.take();
+    session.page_loaded(kPlayerUrl, now);
+    CHECK(browser.take().empty());
+
+    session.ask_station("amStation(3)", 3);
+    std::string answer = "am:station 3 5";
+    session.page_line(answer);
+    browser.take();
+    session.drop_station("amDropStation(3)", 3); // answered already
+    CHECK(browser.take().empty());
+}
+
 TEST_CASE("similar songs are only asked of a page that has the song") {
     FakeBrowser browser;
     PageSession<FakeBrowser> session(browser);

@@ -3722,10 +3722,60 @@ test('amStation says so when a station has no songs', async () => {
     await tuneIn(p, [[itemOf('ra.live')]]); // a live station's item isn't a song
     p.page.amStation('ra.gone', '2');
     await tuneIn(p, [new Error('NOT_FOUND')]);
+    p.asks[0].resolve({ status: 200 }); // it isn't the developer token
+    await settle();
     p.page.amStation('ra.half', '3');
     await tuneIn(p, [[itemOf(21)], new Error('NETWORK_ERROR')]); // keeps what it got
     assert.deepEqual(stations(p), ['am:station 1', 'am:station 2', 'am:station 3 21']);
     assert.ok(p.frames.every((frame) => !frame.inPage));
+});
+
+test('a developer token Apple refuses for a station is reported, before the answer (#484)', async () => {
+    for (const [code, status, reported] of [
+        ['AUTHORIZATION_ERROR', 401, true], ['REQUEST_ERROR', 401, true],
+        ['AUTHORIZATION_ERROR', 200, false], ['REQUEST_ERROR', 500, false],
+    ]) {
+        const p = openPage();
+        await configure(p);
+        p.page.amStation('ra.5', '1');
+        await tuneIn(p, [Object.assign(new Error('No'), { errorCode: code })]);
+        assert.equal(p.asks.length, 1);
+        p.asks[0].resolve({ status });
+        await settle();
+        assert.deepEqual(p.events(), [
+            'am:ready', ...(reported ? [`am:error - token ${code}: No`] : []), 'am:station 1',
+        ]);
+    }
+});
+
+test('a station isn\'t asked for with a developer token that has run out (#484)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.developerToken = tokenEnding(-1);
+    p.page.amStation('ra.5', '1');
+    await settle();
+    assert.equal(p.frames.length, 0);
+    assert.deepEqual(p.asks, []);
+    assert.deepEqual(p.events().slice(1), [
+        'am:error - token TOKEN_EXPIRED: the developer token has run out', 'am:station 1',
+    ]);
+});
+
+test('amDropStation ends the one it names, without an answer (#484)', async () => {
+    const p = openPage();
+    p.page.amDropStation('1'); // none yet
+    await configure(p);
+    p.page.amStation('ra.5', '2');
+    await settle();
+    p.page.amDropStation('1');
+    assert.equal(p.frames[0].inPage, true);
+    p.page.amDropStation('2');
+    assert.equal(p.frames[0].inPage, false);
+    assert.equal(p.pending(15000), 0);
+    p.frames[0].loadMusicKit();
+    await settle();
+    assert.equal(p.frames[0].configures.length, 0);
+    assert.deepEqual(stations(p), []);
 });
 
 test('a station that doesn\'t answer is given up after 15 seconds', async () => {

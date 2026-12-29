@@ -170,6 +170,17 @@ template <typename Browser> class PageSession {
         }
     }
 
+    // Nobody wants that answer any more.
+    void drop_station(const std::string& script, std::uint64_t number) {
+        if (station_script_.empty() || number != station_number_) {
+            return;
+        }
+        station_script_.clear();
+        if (loaded_ && url_ == kPlayerUrl) {
+            browser_.run(script);
+        }
+    }
+
     // Only the newest seek is kept, and only until it has run.
     void seek(std::string script) {
         seek_script_ = std::move(script);

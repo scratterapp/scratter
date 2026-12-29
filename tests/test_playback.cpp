@@ -115,6 +115,7 @@ struct Fixture {
     std::vector<std::uint64_t> next_songs;
     std::vector<std::uint64_t> similar_asked;
     std::vector<std::pair<std::string, std::uint64_t>> stations_asked;
+    std::vector<std::uint64_t> stations_dropped;
     std::vector<CommandStatus> stations_done;
     std::vector<PlaybackProblem> problems;
     PlaybackState state_when_done = PlaybackState::Stopped;
@@ -159,6 +160,7 @@ struct Fixture {
                 [this](std::string_view id, std::uint64_t number) {
                     stations_asked.emplace_back(id, number);
                 },
+            .drop_station = [this](std::uint64_t number) { stations_dropped.push_back(number); },
             .station_done = [this](CommandStatus status) { stations_done.push_back(status); },
             .seek_page =
                 [this](microseconds to) {
@@ -3534,11 +3536,15 @@ TEST_CASE("a question about a station is dropped when something ends it (#484)",
     const std::uint64_t number = f.stations_asked.back().second;
     CHECK(f.playback->asks_station(number));
     CHECK_FALSE(f.playback->asks_station(number + 1));
-    SECTION("a sign-out") { (void)f.playback->on_signed_out(); }
+    SECTION("a sign-out") {
+        (void)f.playback->on_signed_out();
+        CHECK(f.stations_dropped == std::vector{number});
+    }
     SECTION("a new queue") {
         CHECK(f.playback->replace(list_of({song(3)}, 0)) == CommandStatus::Ok);
+        CHECK(f.stations_dropped == std::vector{number});
     }
-    SECTION("a newer station") {
+    SECTION("a newer station") { // which takes its place in the page by itself
         REQUIRE(f.playback->play_station("ra.2") == CommandStatus::Ok);
         CHECK(f.playback->asks_station(f.stations_asked.back().second));
     }
@@ -3563,6 +3569,7 @@ TEST_CASE("what ends a station (#484)", "[playback][station]") {
         CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
         CHECK(f.playback->remove(0, revision(f)) == CommandStatus::Ok);
     }
+    CHECK(f.stations_dropped == std::vector{f.stations_asked[1].second});
     CHECK(f.playback->judge(late) == PageVerdict::Ignore);
     f.playback->tick();
     f.playback->tick();
@@ -3612,9 +3619,11 @@ TEST_CASE("a page that never answers about a station fails it (#484)", "[playbac
     f.advance(am::daemon::kStationWait - 1s);
     f.playback->tick();
     CHECK(f.stations_done.empty());
+    CHECK(f.stations_dropped.empty());
     f.advance(1s);
     f.playback->tick();
     CHECK(f.stations_done == std::vector{CommandStatus::Failed});
+    CHECK(f.stations_dropped == std::vector{f.stations_asked[0].second});
 }
 
 TEST_CASE("an answer about a station is heard during a switch (#484)", "[playback][station]") {

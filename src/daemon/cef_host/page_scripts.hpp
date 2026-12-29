@@ -103,6 +103,10 @@ static_assert(!is_user_token_text("a b"));
     return script;
 }
 
+[[nodiscard]] inline std::string drop_station_script(std::uint64_t number) {
+    return "amDropStation(\"" + std::to_string(number) + "\")";
+}
+
 // Whole numbers, because %f prints a comma under some locales and JavaScript would read two
 // arguments.
 [[nodiscard]] inline std::string seek_script(std::chrono::microseconds position) {

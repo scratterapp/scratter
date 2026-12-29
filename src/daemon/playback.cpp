@@ -576,6 +576,7 @@ std::size_t Playback::take_station(std::span<const std::uint64_t> songs) {
 void Playback::top_up_station() {
     if (station_ask_) {
         if (now() - station_ask_->at >= kStationWait) {
+            call(hooks_.drop_station, station_ask_->number);
             (void)take_station({});
         }
         return;
@@ -592,14 +593,20 @@ void Playback::top_up_station() {
 void Playback::stop_station() {
     station_.clear();
     if (station_ask_ && !station_ask_->wanted) {
-        station_ask_.reset();
+        drop_station_ask();
     }
+}
+
+void Playback::drop_station_ask() {
+    const std::uint64_t number = station_ask_->number;
+    station_ask_.reset();
+    call(hooks_.drop_station, number);
 }
 
 void Playback::end_station() {
     stop_station();
     if (station_ask_) {
-        station_ask_.reset();
+        drop_station_ask();
         call(hooks_.station_done, CommandStatus::Failed);
     }
 }

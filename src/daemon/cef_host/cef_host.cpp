@@ -528,6 +528,9 @@ class PageClient final : public CefClient,
     void ask_station(std::string script, std::uint64_t number) {
         session_.ask_station(std::move(script), number);
     }
+    void drop_station(const std::string& script, std::uint64_t number) {
+        session_.drop_station(script, number);
+    }
 
     void seek(const std::string& script) { session_.seek(script); }
 
@@ -1178,6 +1181,11 @@ void BrowserHost::ask_station(std::string_view id, std::uint64_t number) {
         CefPostTask(TID_UI, base::BindOnce(&PageClient::ask_station, impl_->client,
                                            std::move(*script), number));
     }
+}
+
+void BrowserHost::drop_station(std::uint64_t number) {
+    CefPostTask(TID_UI, base::BindOnce(&PageClient::drop_station, impl_->client,
+                                       drop_station_script(number), number));
 }
 
 std::vector<PageEvent> BrowserHost::take_page_events() { return impl_->client->take_events(); }
