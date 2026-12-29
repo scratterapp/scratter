@@ -8,7 +8,7 @@ inline constexpr std::string_view kPlayerUrl = "https://player.invalid/player.ht
 
 // AM_APP_NAME (the root CMakeLists.txt) is the name MusicKit shows Apple as the
 // app's; it's spliced in between the first two pieces. The script is split
-// four times more, since Visual Studio 2022 takes at most 16 KB in one string
+// six times more, since Visual Studio 2022 takes at most 16 KB in one string
 // literal (C2026, and CI's newer one doesn't mind); the pieces join with nothing
 // in between.
 inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
@@ -141,6 +141,7 @@ let queued = null;        // nextId in MusicKit's queue: { id, index, item }
 let queueing = false;     // a playLater() for this load hasn't answered yet
 let joined = false;       // MusicKit went on to this load's song by itself
 let underway = false;     // this load has been heard, so the next song can be queued
+let cleared = false;      // MusicKit's queue was emptied near this song's end (takeOutNext)
 let startsOver = false;   // stopped, so MusicKit starts the song from 0 and forgets where it was moved
 let stops = 0;            // stop() calls that haven't answered yet
 const lateStarts = new Set(); // songs MusicKit would start at an old amSeek()'s spot
@@ -168,7 +169,8 @@ let tokenApplied = Promise.resolve(); // the sign-in changes queued so far; a lo
 
 const errorCode = (error) =>
   String(error?.errorCode ?? error?.code ?? error?.name ?? '').toUpperCase();
-
+)html"
+                                                R"html(
 // Sorts a MusicKit error into one of the contract's kinds by its code.
 function errorKind(error) {
   const code = errorCode(error);
@@ -374,14 +376,18 @@ function onItemChanged() {
   sendTrack();
 }
 
-// Whether the audio element is within 200 ms of the song's end with the next song already joined on.
-function stuckAtEnd() {
-  if (!ready || wanted !== 'play' || songEnd <= 0 || !songElement()) return false;
-  const end = songStart() + songEnd / 1000;
-  const loaded = element.buffered;
-  return end - element.currentTime < 0.2 &&
-    loaded?.length > 0 && loaded.end(loaded.length - 1) >= end + 1;
+const millisLeft = () =>
+  songEnd - (songElement() ? element.currentTime - songStart() : music.currentPlaybackTime) * 1000;
+
+// Whether the next song's first part has loaded: the audio then goes on past this song's end.
+function nextLoaded() {
+  const loaded = songElement()?.buffered;
+  return loaded?.length > 0 && loaded.end(loaded.length - 1) >= songStart() + songEnd / 1000 + 1;
 }
+
+// Whether the song is within 200 ms of its end with the next song already joined on.
+const stuckAtEnd = () =>
+  ready && wanted === 'play' && songEnd > 0 && millisLeft() < 200 && nextLoaded();
 
 // Turns MusicKit's play state into the contract's am:state and am:ended.
 function onPlaybackState(state) {
@@ -423,7 +429,7 @@ const kMostQueued = 100;
 function queueNext(mine) {
   const id = nextId;
   const instance = music;
-  if (!id || lateStarts.has(id) || tokenRanOut() ||
+  if (!id || cleared || lateStarts.has(id) || tokenRanOut() ||
       (instance.queue?.items?.length ?? kMostQueued) >= kMostQueued) {
     return;
   }
@@ -458,6 +464,7 @@ function onTimeChanged() {
     queueNext(loads);
     askForSimilar();
   }
+  takeOutNext();
   onItemChanged();
 }
 
@@ -476,9 +483,30 @@ function dropNext() {
   }
 }
 
+// With no next song, the queued one stays until takeOutNext(): it may come back, as when the
+// repeat button passes Repeat One, and then the change has no gap.
 function replaceNext(mine) {
+  if (queued?.id === nextId || (queued && !nextId && millisLeft() > kTakeOutMillis)) return;
   dropNext();
   queueNext(mine);
+}
+
+// The browser decodes up to 3.2 s ahead, and what it has decoded can't be taken out.
+const kTakeOutMillis = 4000;
+
+// Near the end, takes out a queued song that isn't next any more. Its audio is joined on by then,
+// and queue.remove() leaves that: up to 0.7 s of it is heard, or this song's end is cut (#706).
+// clearQueue() takes the audio out too. Not while its first part is still loading: MusicKit would
+// add that afterwards. What has loaded can also be an older next song's, before MusicKit swaps it.
+function takeOutNext() {
+  if (!queued || nextId || !ready || endSent || millisLeft() > kTakeOutMillis) return;
+  if (!nextLoaded() || songBuffer()?.currentItem?.id !== queued.id) {
+    dropNext();
+    return;
+  }
+  queued = null;
+  cleared = true;
+  music.clearQueue().catch((e) => console.log(`clear the queue: ${clean(e?.message ?? e)}`));
 }
 
 // Songs like this one (#469). Only MusicKit's autoplay knows them, and it adds
@@ -491,6 +519,7 @@ function askForSimilar() {
   if (similarFor !== songLoad || asking || queueing || !ready || !underway || endSent || nextId) {
     return;
   }
+  dropNext(); // the songs are chosen by what's in the queue
   hadQueued = music.queue?.items?.length ?? 0;
   asking = true;
   music.autoplayEnabled = true;
@@ -644,6 +673,7 @@ async function load() {
   queueing = false;
   joined = false;
   underway = false;
+  cleared = false;
   startsOver = false;
   if (asking) autoplayOff();
   // MusicKit drops the sign-in when Apple refuses a song. It gets it back here, or this one
@@ -981,7 +1011,8 @@ window.amConfigure = async (developerToken) => {
   say('ready');
   if (songId !== null) load(); // an amLoad that came before amConfigure
 };
-
+)html"
+                                                R"html(
 // catalogId, number and next are strings: they can be bigger than a JavaScript
 // number holds. number is the daemon's for this amLoad, never reused. next is
 // the song after this one in the daemon's queue, or missing. (Not called load:
@@ -1025,7 +1056,8 @@ window.amSimilar = (number) => {
 
 window.amPlay = () => {
   wanted = 'play';
-  if (music && stopLoadFailed) {
+  // With an empty queue MusicKit has nothing to play after a stop.
+  if (music && (stopLoadFailed || (cleared && stopped))) {
     load();
     return;
   }
@@ -1089,12 +1121,13 @@ window.amSetUserToken = (token) => {
   if (music) queueUserToken();
 };
 
+// MusicKit's audio buffer, which has no public name. Its currentItem is the song it loads last.
+const songBuffer = () => music._playbackController?._mediaItemPlayback?._currentPlayer?._buffer;
+
 // Where the song starts on the audio element's clock. A song MusicKit joined on
-// to the one before starts where that one ended (#652). MusicKit has no public
-// name for it; without this one, a joined song's element isn't found below.
-const songStart = () =>
-  Number(music._playbackController?._mediaItemPlayback?._currentPlayer?._buffer
-    ?.currentTimestampOffset) || 0;
+// to the one before starts where that one ended (#652). Without this, a joined
+// song's element isn't found below.
+const songStart = () => Number(songBuffer()?.currentTimestampOffset) || 0;
 
 // The audio element MusicKit plays the song through, or null if none is seen to
 // keep the song's time. Their clocks agree within 1.5 seconds: MusicKit's is in
@@ -1173,7 +1206,7 @@ window.amSeek = (seconds) => {
     // moving. MusicKit only asks for that song's licence when the clock moves, which it
     // doesn't until then, so both would wait for good (#821).
     element.dispatchEvent(new Event('timeupdate'));
-  } else if (music && ready && (!underway || startsOver || queued || queueing || joined)) {
+  } else if (music && ready && (!underway || startsOver || queued || queueing || joined || cleared)) {
     queued = null;
     seekTo = seconds;
     load();
