@@ -1767,11 +1767,8 @@ async function nearEnd(left, start = 0) {
     const music = await configure(p);
     music.isAuthorized = true;
     await loadWithNext(p, music, '1', '1', '2');
-    if (start) {
-        music._playbackController = {
-            _mediaItemPlayback: { _currentPlayer: { _buffer: { currentTimestampOffset: start } } },
-        };
-    }
+    const buffer = { currentTimestampOffset: start, currentItem: { id: '2' } };
+    music._playbackController = { _mediaItemPlayback: { _currentPlayer: { _buffer: buffer } } };
     const element = { readyState: 4, duration: Infinity, buffered: loadedRanges([0, start + 210]) };
     p.elements.push(element);
     const at = (seconds) => {
@@ -1848,6 +1845,16 @@ test('a removed next song whose first part is still loading only leaves the queu
         at(3.9);
         assert.deepEqual(music.calls, ['remove 1']);
     }
+});
+
+test('a removed next song only leaves the queue while an older one is still joined on (#706)', async () => {
+    const { p, music, at } = await nearEnd(8);
+    p.page.amNext('3');
+    music.laters.at(-1).resolve();
+    await settle();
+    p.page.amNext();
+    at(3.9);
+    assert.deepEqual(music.calls, ['remove 1', 'playLater', 'remove 1']);
 });
 
 test('nothing is queued behind a song once the queue was cleared, and the next one loads (#706)', async () => {

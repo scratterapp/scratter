@@ -390,9 +390,9 @@ ever holds the songs the daemon named, in order:
   queue (`queue.remove`) and adds the new one; MusicKit then swaps the audio it
   had joined on. With no song, `queue.remove` would leave that audio, so the
   queued song stays until 4 seconds before the end, and `clearQueue()` then
-  takes it out with its audio (#706). In a song's last 4 seconds it's still
-  `queue.remove`: up to 0.7 s of the removed song can be heard, or this one's
-  end is cut.
+  takes it out with its audio (#706). It's still `queue.remove` in a song's last
+  4 seconds, and while MusicKit loads the queued song: up to 0.7 s of the
+  removed song can be heard, or this one's end is cut.
 - MusicKit can miss the licence of a song queued in the last 15 seconds, and
   waits for it at the end of this one. If the next song's first part has
   loaded, the page then says `am:ended`, and that song's `amLoad` starts it

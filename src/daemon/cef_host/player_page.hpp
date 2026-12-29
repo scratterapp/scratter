@@ -415,11 +415,10 @@ const kTakeOutMillis = 4000;
 // Near the end, takes out a queued song that isn't next any more. Its audio is joined on by then,
 // and queue.remove() leaves that: up to 0.7 s of it is heard, or this song's end is cut (#706).
 // clearQueue() takes the audio out too. Not while its first part is still loading: MusicKit would
-// add that afterwards.
+// add that afterwards. What has loaded can also be an older next song's, before MusicKit swaps it.
 function takeOutNext() {
   if (!queued || nextId || !ready || endSent || millisLeft() > kTakeOutMillis) return;
-  const loaded = songElement()?.buffered;
-  if (!loaded?.length || loaded.end(loaded.length - 1) < songStart() + songEnd / 1000 + 1) {
+  if (!nextLoaded() || songBuffer()?.currentItem?.id !== queued.id) {
     dropNext();
     return;
   }
@@ -994,12 +993,13 @@ window.amSetUserToken = (token) => {
   if (music) queueUserToken();
 };
 
+// MusicKit's audio buffer, which has no public name. Its currentItem is the song it loads last.
+const songBuffer = () => music._playbackController?._mediaItemPlayback?._currentPlayer?._buffer;
+
 // Where the song starts on the audio element's clock. A song MusicKit joined on
-// to the one before starts where that one ended (#652). MusicKit has no public
-// name for it; without this one, a joined song's element isn't found below.
-const songStart = () =>
-  Number(music._playbackController?._mediaItemPlayback?._currentPlayer?._buffer
-    ?.currentTimestampOffset) || 0;
+// to the one before starts where that one ended (#652). Without this, a joined
+// song's element isn't found below.
+const songStart = () => Number(songBuffer()?.currentTimestampOffset) || 0;
 
 // The audio element MusicKit plays the song through, or null if none is seen to
 // keep the song's time. Their clocks agree within 1.5 seconds: MusicKit's is in
