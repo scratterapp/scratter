@@ -210,6 +210,7 @@ async function tokenRefused() {
 }
 
 const kNotStarted = { errorCode: 'NOT_STARTED', message: 'MusicKit did not start the song' };
+const kStopped = { errorCode: 'STOPPED', message: 'MusicKit stopped the song' };
 const kRanOut = { errorCode: 'TOKEN_EXPIRED', message: 'the developer token has run out' };
 
 // Whether the developer token's own end time has passed.
@@ -315,6 +316,8 @@ function onPlaybackState(state) {
     sayState('paused');
   } else if (state === S.stopped || state === S.none) {
     sayState('stopped');
+    // Apple refusing the next song, which MusicKit fetches ahead, stops this one too (#767).
+    if (ready && underway && !endSent) checkSilent(loads, kStopped);
   } else if (state === S.ended || state === S.completed) {
     sayEnded();
   } else if (state === S.loading || state === S.waiting || state === S.stalled ||
@@ -607,7 +610,8 @@ async function load() {
     if (mine !== loads) return;
   }
   if (wanted === 'play') {
-    if (started) checkStarted(mine); else if (!moving) play(); // a newer amSeek() plays it then
+    if (started) checkSilent(mine, kNotStarted);
+    else if (!moving) play(); // a newer amSeek() plays it then
   } else {
     sayState(wanted === 'stop' ? 'stopped' : 'paused');
   }
@@ -669,19 +673,20 @@ async function play() {
     songError(mine, e);
     return;
   }
-  checkStarted(mine);
+  checkSilent(mine, kNotStarted);
 }
 
 // Apple's cache can give a song's details whatever the token, and when Apple
 // then refuses to play it, MusicKit gives no error: play() and
 // changeToMediaAtIndex() succeed, and nothing plays (#767). They also answer
-// early when MusicKit is still busy with another call, so not playing yet is
-// only an error if Apple refuses the token.
-async function checkStarted(mine) {
+// early when MusicKit is still busy with another call, and quick presses can
+// stop a good song for a moment. So silence is only an error if Apple refuses
+// the token.
+async function checkSilent(mine, error) {
   const S = MusicKit.PlaybackStates;
   const silent = () => mine === loads && wanted === 'play' &&
     (music.playbackState === S.none || music.playbackState === S.stopped);
-  if (silent() && await tokenRefused() && silent()) songError(mine, kNotStarted, 'token');
+  if (silent() && await tokenRefused() && silent()) songError(mine, error, 'token');
 }
 
 // Gives MusicKit the daemon's Music-User-Token, or signs it out if there's
