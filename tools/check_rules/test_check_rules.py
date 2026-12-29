@@ -320,7 +320,7 @@ class TestsRegistered(unittest.TestCase):
 
 class Tracked(unittest.TestCase):
     def test_flags_secrets_and_blobs(self):
-        bad = ["libwidevinecdm.so", ".env", "config/.env.local", "dev.token", "AuthKey_X.key",
+        bad = ["libwidevinecdm.so", ".env", "config/.env.local", "dev.token", "AuthKey_X.key", "AuthKey_X.p8",
                "third_party/cef/linux64/libcef.so", "build/x.pak", "a/credentials.json"]
         good = ["third_party/cef-patches/widevine-cdm-dir.patch", "third_party/cef-patches/README.md",
                 "src/net/developer_token.hpp", "tests/data/catalog/song.json", "docs/keys.md"]
@@ -329,6 +329,44 @@ class Tracked(unittest.TestCase):
 
     def test_repo_is_clean(self):
         self.assertEqual(check_rules.check_tracked(check_rules.REPO), [])
+
+
+class Secrets(unittest.TestCase):
+    # Put together here, so that this file holds nothing the check looks for.
+    JWT = ".".join(("eyJ" + "hbGciOiJFUzI1NiJ9", "eyJ" + "pc3MiOiJURUFNIn0", "s" * 86))
+    BEGIN = "-----BEGIN " + "PRIVATE KEY-----"
+    KEY_LINE = "M" * 64
+
+    def test_flags_secrets(self):
+        for text in (
+            f'constexpr auto kToken = "{self.JWT}";',
+            f"{self.BEGIN}\r\n{self.KEY_LINE}\r\n",
+            f'"{self.BEGIN}\\n"\n    "{self.KEY_LINE}\\n"',
+            f"{self.BEGIN.replace('PRIVATE', 'EC PRIVATE')}\n{self.KEY_LINE}\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(len(check_rules.secrets_in(text.encode())), 1)
+
+    def test_allows_made_up_ones(self):
+        for text in (
+            self.JWT[:-60],  # a signature too short to be real
+            f"{self.BEGIN}\nMIGTAgEAMBMG\n",
+            self.BEGIN.replace("PRIVATE", "PUBLIC") + "\n" + self.KEY_LINE,
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(check_rules.secrets_in(text.encode()), [])
+
+    def test_names_the_line_but_not_the_secret(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            subprocess.run(["git", "-C", folder, "init", "-q"], check=True)
+            (root / "notes.md").write_text(f"one\ntwo {self.JWT}\n", encoding="utf-8")
+            (root / "untracked.md").write_text(self.JWT, encoding="utf-8")
+            subprocess.run(["git", "-C", folder, "add", "notes.md"], check=True)
+            problems = check_rules.check_secrets(root)
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith("notes.md:2: "), problems[0])
+        self.assertNotIn("eyJ", problems[0])
 
 
 class ConflictMarkers(unittest.TestCase):

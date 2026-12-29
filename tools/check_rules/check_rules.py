@@ -2,7 +2,7 @@
 """Checks the repo rules that would otherwise rest on people and agents remembering them.
 
     tools/check_rules/check_rules.py all
-    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | conflict-markers | doc-paths | app-name | banned | proc-reads | cloexec | ci-workflows | client-platform-words | long-strings
+    tools/check_rules/check_rules.py os-conditionals | includes | layers | nolint | tests | tracked | secrets | conflict-markers | doc-paths | app-name | banned | proc-reads | cloexec | ci-workflows | client-platform-words | long-strings
     tools/check_rules/check_rules.py commits BASE HEAD
     tools/check_rules/check_rules.py pr BRANCH [--no-issue] < description
     tools/check_rules/check_rules.py clean-description < description
@@ -29,6 +29,12 @@ and runs.
 
 tracked: git tracks no credentials, tokens, keys, CEF binaries or Widevine
 files (the CEF patches in third_party/cef-patches/ are allowed).
+
+secrets: no file git tracks holds a signed JWT, such as a developer token, or
+a private key, such as the MusicKit one. The line it prints leaves out the
+secret, because CI's log would show it. A test puts its made-up ones together
+from pieces or keeps them shorter than a real one. A Music-User-Token has no
+fixed form, so this can't find one.
 
 conflict-markers: no text file git tracks has a line a merge or rebase left
 behind: "<<<<<<< ", "||||||| ", ">>>>>>> ", or "=======" alone. The compiler
@@ -344,7 +350,7 @@ def check_tests_registered(root: Path) -> list[str]:
 
 
 FORBIDDEN_FILE = re.compile(
-    r"(widevine|\.token$|\.key$|\.pem$|\.p12$|(^|/)\.env|^third_party/cef/|"
+    r"(widevine|\.token$|\.key$|\.pem$|\.p8$|\.p12$|(^|/)\.env|^third_party/cef/|"
     r"\.(so|dll|dylib|pak|dat|bin)$|credentials?\.json$)", re.IGNORECASE)
 ALLOWED_FILE = re.compile(r"^third_party/cef-patches/[\w.-]+\.(patch|md)$")
 
@@ -354,10 +360,34 @@ def tracked_problems_in(paths: list[str]) -> list[str]:
             for p in paths if FORBIDDEN_FILE.search(p) and not ALLOWED_FILE.match(p)]
 
 
-def check_tracked(root: Path) -> list[str]:
+def tracked_files(root: Path) -> list[str]:
     out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], check=True,
                          stdout=subprocess.PIPE, encoding="utf-8").stdout
-    return tracked_problems_in([p for p in out.split("\0") if p])
+    return sorted({p for p in out.split("\0") if p})  # a file in conflict is listed three times
+
+
+def check_tracked(root: Path) -> list[str]:
+    return tracked_problems_in(tracked_files(root))
+
+
+# A real signature is 43 characters or more (HS256), and a developer token's is 86.
+JWT = re.compile(rb"eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{43,}")
+# A real key's first line is 64 characters. Between it and the BEGIN line there
+# can be a line break, or an escaped one and quotes when it sits in a string.
+PRIVATE_KEY = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\\[rn]|[\s\"'])*[A-Za-z0-9+/]{40}")
+
+
+def secrets_in(data: bytes) -> list[tuple[int, str]]:
+    """Returns (line, what it looks like) for each secret, never the secret itself."""
+    return [(data.count(b"\n", 0, match.start()) + 1, what)
+            for pattern, what in ((JWT, "a signed token (JWT)"), (PRIVATE_KEY, "a private key"))
+            for match in pattern.finditer(data)]
+
+
+def check_secrets(root: Path) -> list[str]:
+    return [f"{name}:{number}: holds what looks like {what}; take it out, and revoke it if it's real"
+            for name in tracked_files(root) if (root / name).is_file()
+            for number, what in secrets_in((root / name).read_bytes())]
 
 
 # At the start of a line, as git writes them. git ends "=======" there.
@@ -370,10 +400,8 @@ def conflict_markers_in(text: str) -> list[tuple[int, str]]:
 
 
 def check_conflict_markers(root: Path) -> list[str]:
-    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], check=True,
-                         stdout=subprocess.PIPE, encoding="utf-8").stdout
     problems = []
-    for name in sorted({p for p in out.split("\0") if p}):  # a file in conflict is listed three times
+    for name in tracked_files(root):
         path = root / name
         if not path.is_file():
             continue
@@ -846,6 +874,7 @@ LOCAL_CHECKS = {
     "nolint": (check_nolint, "NOLINTs without check names or a reason"),
     "tests": (check_tests_registered, "test files missing from tests/CMakeLists.txt"),
     "tracked": (check_tracked, "files that must never be committed"),
+    "secrets": (check_secrets, "tokens or private keys in tracked files"),
     "conflict-markers": (check_conflict_markers, "leftover merge conflict markers"),
     "text-encoding": (check_text_encoding, "subprocess calls that read text without an encoding"),
     "doc-paths": (check_doc_paths, "Markdown paths that don't exist"),
