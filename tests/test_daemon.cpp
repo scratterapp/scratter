@@ -2,16 +2,12 @@
 // Runs with --no-audio and a private runtime dir; browser tests never read the real keyring.
 
 #include "amctl/amctl_args.hpp"
-#include "browser_files.hpp"
 #include "connection_counter.hpp"
 #include "daemon_process.hpp"
 #include "common/ipc_messages.hpp"
 #include "common/telemetry_shm.hpp"
-#include "daemon/cef_host/cef_logs.hpp"
 #include "credential_vault.hpp"
 #include "ipc_channel.hpp"
-#include "media_players.hpp"
-#include "pal/linux/browser_files_internal.hpp"
 #include "pal/linux/browser_sandbox_internal.hpp"
 #include "private_bus.hpp"
 #include "reactor.hpp"
@@ -234,40 +230,24 @@ std::string read_file(const std::filesystem::path& path) {
     return text.str();
 }
 
-enum class Plays : std::uint8_t { Songs, Films };
-
 // Prints AM_TEST_SKIPPED and leaves `available` false if the browser can't run here.
 struct TestBrowser {
     bool available = false;
 
-    explicit TestBrowser(Plays what = Plays::Songs) {
-        if (what == Plays::Films && !AM_DAEMON_HAS_CEF) {
-            std::puts("AM_TEST_SKIPPED: the films need a daemon built with CEF");
-            return;
-        }
+    TestBrowser() {
         if (!AM_DAEMON_PLAYS_SONGS) {
-            std::puts("AM_TEST_SKIPPED: songs need a daemon built with CEF or QtWebEngine");
+            std::puts("AM_TEST_SKIPPED: songs need a daemon built with QtWebEngine");
             return;
         }
-        const bool sandbox = AM_DAEMON_HAS_CEF
-                                 ? am::pal::check_browser_sandbox(
-                                       std::filesystem::path(AM_DAEMON_PATH).parent_path())
-                                       .has_value()
-                                 : am::pal::linux_sandbox::user_namespaces_work();
-        if (!sandbox) {
+        if (!am::pal::linux_sandbox::user_namespaces_work()) {
             std::puts("AM_TEST_SKIPPED: the browser's sandbox can't start here");
-            return;
-        }
-        if (AM_DAEMON_HAS_CEF && !am::pal::find_widevine_cdm()) {
-            std::puts("AM_TEST_SKIPPED: CEF needs an installed Widevine");
             return;
         }
         available = true;
     }
 };
 
-// Private $XDG_CACHE_HOME so concurrent CEF tests don't collide on the profile
-// lock or touch the real profile.
+// Private $XDG_CACHE_HOME so browser tests don't touch the real cache folder.
 struct ScopedCache {
     am::test::ScopedEnv env;
     explicit ScopedCache(const RuntimeDir& dir)
@@ -415,16 +395,6 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
         REQUIRE(changed.has_value());
         CHECK(decode_body<TrackChangedBody>(*changed)->source == TrackSource::Tone);
         CHECK(telemetry_shows(page, PlaybackState::Paused));
-
-        if (!AM_DAEMON_HAS_CEF) {
-            for (const TrackSource film : {TrackSource::ClearFilm, TrackSource::WidevineFilm}) {
-                seq = client.send(Opcode::LoadTrackReq,
-                                  LoadTrackBody{.catalog_id = 0, .source = film, .reserved = {}});
-                result = client.wait_for_result(Opcode::CommandNak, seq);
-                REQUIRE(result.has_value());
-                CHECK(result->status == CommandStatus::NotSupported);
-            }
-        }
 
         seq = client.send(
             Opcode::LoadTrackReq,
@@ -1741,15 +1711,12 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(run_amctl({"--name", name, "seek", "1:00"}) == 1);
     CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
     CHECK(telemetry_shows(page, PlaybackState::Paused));
-    if (!AM_DAEMON_HAS_CEF) {
-        CHECK(run_amctl({"--name", name, "load", "clear-film"}) == 1);
-    }
     if (!AM_DAEMON_PLAYS_SONGS) {
         const auto out = dir.path / "load-song.txt";
         CHECK(wait_for_amctl(start_amctl({"--name", name, "load", "song", "1440833098"}, out)) ==
               1);
-        CHECK(read_file(out) == "load song 1440833098: this daemon was built without CEF, so it "
-                                "can only play the tone\n");
+        CHECK(read_file(out) == "load song 1440833098: this daemon was built without a web view, "
+                                "so it can only play the tone\n");
     }
     CHECK(run_amctl({"--name", name, "load", "song", "0"}) == 2);
 
@@ -2112,7 +2079,7 @@ TEST_CASE("signing out while playing the test tone leaves it playing (#263)", "[
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
+TEST_CASE("what loads after a song stopped by itself plays", "[daemon][browser]") {
     const TestBrowser browser;
     if (!browser.available) {
         return;
@@ -2151,7 +2118,7 @@ TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
         CHECK(decode_body<PlaybackStateBody>(*state)->state == PlaybackState::Stopped);
     }
 
-    CHECK(run_amctl({"--name", name, "load", AM_DAEMON_HAS_CEF ? "clear-film" : "tone"}) == 0);
+    CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
     CHECK(telemetry_shows(page, PlaybackState::Playing, 10s));
 
     CHECK(run_amctl({"--name", name, "stop"}) == 0);
@@ -2164,7 +2131,7 @@ TEST_CASE("what loads after a song stopped by itself plays", "[daemon][cef]") {
 }
 
 TEST_CASE("a song goes to the player page, and stops when the page can't play it",
-          "[daemon][cef]") {
+          "[daemon][browser]") {
     const TestBrowser browser;
     if (!browser.available) {
         return;
@@ -2232,7 +2199,7 @@ TEST_CASE("a song goes to the player page, and stops when the page can't play it
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-TEST_CASE("a song asked for while the keyring is read uses that one read", "[daemon][cef]") {
+TEST_CASE("a song asked for while the keyring is read uses that one read", "[daemon][browser]") {
     const TestBrowser browser;
     if (!browser.available) {
         return;
@@ -2301,39 +2268,9 @@ TEST_CASE("a song asked for while the keyring is read uses that one read", "[dae
     CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
-// Chromium logs may hold addresses and errors from the player page (#294).
-TEST_CASE("CEF's logs are owner-only", "[daemon][cef]") {
-    const TestBrowser browser(Plays::Films);
-    if (!browser.available) {
-        return;
-    }
-    RuntimeDir dir;
-    const ScopedCache cache(dir);
-    const std::string name = unique_name() + "-cef-logs";
-    Daemon daemon(name, {"--clear-film"});
-    const auto shm = open_telemetry(name);
-    REQUIRE(shm.has_value());
-    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
-    REQUIRE(telemetry_shows(page, PlaybackState::Playing, 60s));
-
-    const auto standard = am::pal::browser_profile_dir();
-    REQUIRE(standard.has_value());
-    const auto profile = standard->parent_path() / ("browser-" + name);
-    for (const auto log_name : am::daemon::kCefLogNames) {
-        const auto log = profile / log_name;
-        INFO(log.string());
-        struct stat info{};
-        CHECK(::stat(log.c_str(), &info) == 0);
-        CHECK((info.st_mode & 07777U) == 0600);
-    }
-
-    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
-    CHECK(daemon.wait_for_exit(10s) == 0);
-}
-
-// #306: closing synchronously in OnAfterCreated() used to crash CEF.
+// The browser may still be starting when the daemon closes it.
 TEST_CASE("stopping the daemon right after its browser starts exits cleanly (#306)",
-          "[daemon][cef]") {
+          "[daemon][browser]") {
     const TestBrowser browser;
     if (!browser.available) {
         return;
@@ -2343,15 +2280,7 @@ TEST_CASE("stopping the daemon right after its browser starts exits cleanly (#30
         CAPTURE(attempt);
         RuntimeDir dir;
         const ScopedCache cache(dir);
-        const std::string name = unique_name() + "-cef-early-stop-" + std::to_string(attempt);
-        if (AM_DAEMON_HAS_CEF) {
-            Daemon daemon(name, {"--clear-film"});
-            const auto shm = open_telemetry(name); // appears right after CefInitialize()
-            REQUIRE(shm.has_value());
-            REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
-            CHECK(daemon.wait_for_exit(10s) == 0);
-            continue;
-        }
+        const std::string name = unique_name() + "-early-stop-" + std::to_string(attempt);
         const std::filesystem::path log = dir.path / "daemon.log";
         Daemon daemon(name, {}, Start::Quiet, log);
         REQUIRE(open_telemetry(name).has_value());
@@ -2364,7 +2293,7 @@ TEST_CASE("stopping the daemon right after its browser starts exits cleanly (#30
 }
 
 // Outliving the desktop session would hang if the browser held a display connection (#649).
-TEST_CASE("the daemon's browser connects to no display (#649)", "[daemon][cef]") {
+TEST_CASE("the daemon's browser connects to no display (#649)", "[daemon][browser]") {
     const TestBrowser browser;
     if (!browser.available) {
         return;
@@ -2379,7 +2308,7 @@ TEST_CASE("the daemon's browser connects to no display (#649)", "[daemon][cef]")
         Daemon daemon(name, {}, Start::Quiet, log);
         REQUIRE(open_telemetry(name).has_value());
         const pid_t loading = start_amctl({"--name", name, "load", "song", "1440833098"});
-        CHECK(wait_for_log(log, AM_DAEMON_HAS_CEF ? "started (sandbox" : "web view started"));
+        CHECK(wait_for_log(log, "web view started"));
         REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
         (void)wait_for_amctl(loading);
         CHECK(daemon.wait_for_exit(10s) == 0);
@@ -2398,107 +2327,41 @@ TEST_CASE("the daemon's browser connects to no display (#649)", "[daemon][cef]")
     }
 }
 
-// Chromium otherwise exposes its own MPRIS player bypassing the daemon (#396).
-TEST_CASE("the daemon is the only media player on the bus while a page plays", "[daemon][cef]") {
-    const TestBrowser browser(Plays::Films);
-    if (!browser.available) {
-        return;
-    }
-    const am::test::PrivateBus private_bus("daemon-one-player");
-    if (!private_bus.running()) {
-        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
-        return;
-    }
-    RuntimeDir dir;
-    const ScopedCache cache(dir);
-    const std::string name = unique_name() + "-one-player";
-    const std::filesystem::path log = dir.path / "daemon.log";
-    Daemon daemon(name, {"--clear-film"}, Start::Quiet, log);
-
-    const auto logged = [&log](std::string_view line) {
-        return read_file(log).find(line) != std::string::npos;
-    };
-    const auto film_deadline = std::chrono::steady_clock::now() + 60s;
-    while (!logged("page audio started") && std::chrono::steady_clock::now() < film_deadline) {
-        if (logged("Shaka Player did not load") || logged("cannot decode AAC")) {
-            std::puts("AM_TEST_SKIPPED: the film needs the internet and a CEF with AAC");
-            return;
-        }
-        std::this_thread::sleep_for(50ms);
-    }
-    INFO(read_file(log));
-    REQUIRE(logged("page audio started"));
-
-    // Chromium's shows up within a moment of the sound.
-    sd_bus* bus = nullptr;
-    REQUIRE(sd_bus_open_user(&bus) >= 0);
-    const std::vector<std::string> only_ours = {"org.mpris.MediaPlayer2." + name};
-    std::vector<std::string> players;
-    const auto deadline = std::chrono::steady_clock::now() + 3s;
-    do {
-        players = am::test::media_players(bus);
-        std::this_thread::sleep_for(50ms);
-    } while (players == only_ours && std::chrono::steady_clock::now() < deadline);
-    CHECK(players == only_ours);
-    sd_bus_flush_close_unref(bus);
-
-    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
-    CHECK(daemon.wait_for_exit(10s) == 0);
-}
-
-TEST_CASE("two daemons with their own names run browsers side by side (#308)", "[daemon][cef]") {
+TEST_CASE("two daemons with their own names run browsers side by side (#308)",
+          "[daemon][browser]") {
     const TestBrowser browser;
     if (!browser.available) {
         return;
     }
     RuntimeDir dir;
     const ScopedCache cache(dir);
-    const std::string first_name = unique_name() + "-cef-first";
-    const std::string second_name = unique_name() + "-cef-second";
-    if (!AM_DAEMON_HAS_CEF) {
-        const am::test::PrivateBus bus("daemon-side-by-side");
-        if (!bus.running()) {
-            std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
-            return;
-        }
-        am::test::KeyringBehavior behavior;
-        behavior.secret = developer_token();
-        behavior.only_name = am::pal::kDeveloperTokenSecret;
-        const am::test::TestKeyring keyring(bus, std::move(behavior));
-        REQUIRE(keyring.running());
-        const std::filesystem::path first_log = dir.path / "first.log";
-        const std::filesystem::path second_log = dir.path / "second.log";
-        Daemon first(first_name, {}, Start::Quiet, first_log);
-        Daemon second(second_name, {}, Start::Quiet, second_log);
-        for (const auto& name : {first_name, second_name}) {
-            REQUIRE(open_telemetry(name).has_value());
-            CHECK(run_amctl({"--name", name, "load", "song", "1440833098"}) == 0);
-        }
-        if (!page_refuses_token(first_log) || !page_refuses_token(second_log)) {
-            return;
-        }
-        for (Daemon* daemon : {&second, &first}) {
-            REQUIRE(::kill(daemon->pid, SIGTERM) == 0);
-            CHECK(daemon->wait_for_exit(10s) == 0);
-        }
+    const std::string first_name = unique_name() + "-browser-first";
+    const std::string second_name = unique_name() + "-browser-second";
+    const am::test::PrivateBus bus("daemon-side-by-side");
+    if (!bus.running()) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
         return;
     }
-    Daemon first(first_name, {"--clear-film"});
-    const auto first_shm = open_telemetry(first_name);
-    REQUIRE(first_shm.has_value());
-    Daemon second(second_name, {"--clear-film"});
-    const auto second_shm = open_telemetry(second_name);
-    REQUIRE(second_shm.has_value());
-
-    const auto& first_page = *reinterpret_cast<const TelemetryPage*>(first_shm->bytes().data());
-    const auto& second_page = *reinterpret_cast<const TelemetryPage*>(second_shm->bytes().data());
-    CHECK(telemetry_shows(second_page, PlaybackState::Playing, 60s));
-    CHECK(telemetry_shows(first_page, PlaybackState::Playing, 60s));
-
-    REQUIRE(::kill(second.pid, SIGTERM) == 0);
-    CHECK(second.wait_for_exit(10s) == 0);
-    REQUIRE(::kill(first.pid, SIGTERM) == 0);
-    CHECK(first.wait_for_exit(10s) == 0);
+    am::test::KeyringBehavior behavior;
+    behavior.secret = developer_token();
+    behavior.only_name = am::pal::kDeveloperTokenSecret;
+    const am::test::TestKeyring keyring(bus, std::move(behavior));
+    REQUIRE(keyring.running());
+    const std::filesystem::path first_log = dir.path / "first.log";
+    const std::filesystem::path second_log = dir.path / "second.log";
+    Daemon first(first_name, {}, Start::Quiet, first_log);
+    Daemon second(second_name, {}, Start::Quiet, second_log);
+    for (const auto& name : {first_name, second_name}) {
+        REQUIRE(open_telemetry(name).has_value());
+        CHECK(run_amctl({"--name", name, "load", "song", "1440833098"}) == 0);
+    }
+    if (!page_refuses_token(first_log) || !page_refuses_token(second_log)) {
+        return;
+    }
+    for (Daemon* daemon : {&second, &first}) {
+        REQUIRE(::kill(daemon->pid, SIGTERM) == 0);
+        CHECK(daemon->wait_for_exit(10s) == 0);
+    }
 }
 
 namespace {
@@ -2523,12 +2386,12 @@ bool refuse_user_namespaces() {
 } // namespace
 
 TEST_CASE("after the browser fails to start, later loads fail too and the daemon plays on",
-          "[daemon][cef]") {
+          "[daemon][browser]") {
     const TestBrowser browser;
     if (!browser.available) {
         return;
     }
-    const am::test::PrivateBus bus("daemon-cef-failed");
+    const am::test::PrivateBus bus("daemon-browser-failed");
     if (!bus.running()) {
         std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
         return;
@@ -2537,28 +2400,19 @@ TEST_CASE("after the browser fails to start, later loads fail too and the daemon
     REQUIRE(keyring.running());
     RuntimeDir dir;
     const ScopedCache cache(dir);
-    const std::string name = unique_name() + "-cef-failed";
+    const std::string name = unique_name() + "-browser-failed";
     std::optional<Daemon> started;
-    if (AM_DAEMON_HAS_CEF) {
-        // Occupied SingletonLock forces CefInitialize() to fail (#138).
-        const auto standard = am::pal::browser_profile_dir();
-        REQUIRE(standard.has_value());
-        REQUIRE(std::filesystem::create_directories(standard->parent_path() / ("browser-" + name) /
-                                                    "SingletonLock" / "taken"));
-        started.emplace(name);
-    } else {
-        // Seccomp filter lasts for this thread, denying user namespaces only to this daemon.
-        bool refused = false;
-        std::thread([&] {
-            refused = refuse_user_namespaces();
-            if (refused) {
-                started.emplace(name);
-            }
-        }).join();
-        if (!refused) {
-            std::puts("AM_TEST_SKIPPED: can't refuse the browser its sandbox here");
-            return;
+    // Seccomp filter lasts for this thread, denying user namespaces only to this daemon.
+    bool refused = false;
+    std::thread([&] {
+        refused = refuse_user_namespaces();
+        if (refused) {
+            started.emplace(name);
         }
+    }).join();
+    if (!refused) {
+        std::puts("AM_TEST_SKIPPED: can't refuse the browser its sandbox here");
+        return;
     }
     Daemon& daemon = *started;
     const auto shm = open_telemetry(name);
@@ -2571,19 +2425,16 @@ TEST_CASE("after the browser fails to start, later loads fail too and the daemon
     Client client(std::move(*reactor));
     REQUIRE(client.connect(name));
     const auto load = [&client] {
-        const auto seq = client.send(
-            Opcode::LoadTrackReq,
-            AM_DAEMON_HAS_CEF
-                ? LoadTrackBody{.catalog_id = 0, .source = TrackSource::ClearFilm, .reserved = {}}
-                : LoadTrackBody{
-                      .catalog_id = 1440833098, .source = TrackSource::Catalog, .reserved = {}});
+        const auto seq =
+            client.send(Opcode::LoadTrackReq, LoadTrackBody{.catalog_id = 1440833098,
+                                                            .source = TrackSource::Catalog,
+                                                            .reserved = {}});
         return client.wait_for_result(Opcode::CommandNak, seq);
     };
 
     const auto first = load();
     REQUIRE(first.has_value());
     CHECK(first->status == CommandStatus::Failed);
-    // The second load used to call CefInitialize() again and crash.
     const auto second = load();
     REQUIRE(second.has_value());
     CHECK(second->status == CommandStatus::Failed);
@@ -2605,18 +2456,6 @@ TEST_CASE("after the browser fails to start, later loads fail too and the daemon
 
 namespace {
 
-std::filesystem::path memory_profile(const RuntimeDir& dir, const std::string& name) {
-    return dir.path / kAppName / ("browser-" + name);
-}
-std::filesystem::path disk_profile(const RuntimeDir& dir) {
-    return dir.path / "cache" / kAppName / "browser";
-}
-
-bool profile_in_memory(const RuntimeDir& dir) {
-    const auto facts = am::pal::linux_profile::folder_facts(dir.path);
-    return facts && facts->tmpfs;
-}
-
 std::vector<std::filesystem::path> files_holding(const std::filesystem::path& root,
                                                  std::string_view needle) {
     std::vector<std::filesystem::path> found;
@@ -2634,84 +2473,9 @@ std::vector<std::filesystem::path> files_holding(const std::filesystem::path& ro
     return found;
 }
 
-std::string top_entries(const std::filesystem::path& root) {
-    std::string names;
-    std::error_code error;
-    for (std::filesystem::directory_iterator it(root, error), end; !error && it != end;
-         it.increment(error)) {
-        names += it->path().filename().string() + "; ";
-    }
-    return names;
-}
-
 } // namespace
 
-TEST_CASE("the browser's profile is in memory, and the one left on disk goes (#266)",
-          "[daemon][cef]") {
-    const TestBrowser browser(Plays::Films);
-    if (!browser.available) {
-        return;
-    }
-    const am::test::ScopedEnv no_bus("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
-    RuntimeDir dir;
-    if (!profile_in_memory(dir)) {
-        std::puts("AM_TEST_SKIPPED: the system temp folder isn't a tmpfs here");
-        return;
-    }
-    const ScopedCache cache(dir);
-    const am::test::ScopedEnv home("HOME", (dir.path / "home").string());
-
-    const std::string sentinel = "AmTestProfileSentinel" + std::to_string(::getpid());
-    const auto old = disk_profile(dir);
-    const auto leveldb = old / "Default" / "Local Storage" / "leveldb";
-    REQUIRE(std::filesystem::create_directories(leveldb));
-    std::ofstream(leveldb / "000003.log") << "media-user-token" << sentinel;
-    std::ofstream(old / "Default" / "Cookies") << sentinel;
-    std::ofstream(old / ".org.chromium.Chromium.Ab12Cd") << sentinel;
-    REQUIRE(files_holding(old, sentinel).size() == 3);
-
-    const bool widevine = am::pal::find_widevine_cdm().has_value();
-    const std::string name = unique_name() + "-profile";
-    Daemon daemon(name, {widevine ? "--test-film" : "--clear-film"});
-    const auto shm = open_telemetry(name);
-    REQUIRE(shm.has_value());
-    const auto& page = *reinterpret_cast<const TelemetryPage*>(shm->bytes().data());
-
-    REQUIRE(telemetry_shows(page, PlaybackState::Playing, 60s));
-    std::this_thread::sleep_for(5s);
-    CHECK(page.read().playback_state == PlaybackState::Playing);
-
-    const auto now = memory_profile(dir, name);
-    INFO("at the top of the profile in memory: " << top_entries(now));
-    CHECK(std::filesystem::is_directory(now / "Default"));
-    if (widevine) {
-        CHECK(std::filesystem::is_regular_file(now / "WidevineCdm" /
-                                               "latest-component-updated-widevine-cdm"));
-    }
-
-    REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
-    CHECK(daemon.wait_for_exit(10s) == 0);
-
-    // Only Chromium's shared NSS db should remain under $HOME.
-    CHECK_FALSE(std::filesystem::exists(old));
-    CHECK(files_holding(dir.path, sentinel).empty());
-    const auto nss = dir.path / "home" / ".local" / "share" / "pki" / "nssdb";
-    std::error_code error;
-    for (std::filesystem::recursive_directory_iterator it(dir.path / "home", error), end;
-         !error && it != end; it.increment(error)) {
-        std::error_code type_error;
-        if (!it->is_directory(type_error)) {
-            INFO(it->path().string());
-            CHECK(it->path().parent_path() == nss);
-        }
-    }
-}
-
 TEST_CASE("the Qt player leaves nothing of its page on disk (#266)", "[daemon][qt]") {
-    if (AM_DAEMON_HAS_CEF) {
-        std::puts("AM_TEST_SKIPPED: CEF has a profile, and a test of its own");
-        return;
-    }
     const TestBrowser browser;
     if (!browser.available) {
         return;
@@ -2760,7 +2524,7 @@ TEST_CASE("the Qt player leaves nothing of its page on disk (#266)", "[daemon][q
 }
 
 TEST_CASE("a signed-in player page leaves the Music-User-Token nowhere on disk (#266)",
-          "[daemon][cef]") {
+          "[daemon][browser]") {
     // Needs a real developer token because MusicKit only persists state after Apple accepts it.
     const char* developer = std::getenv("AM_TEST_DEVELOPER_TOKEN");
     if (developer == nullptr || *developer == '\0') {
@@ -2804,8 +2568,6 @@ TEST_CASE("a signed-in player page leaves the Music-User-Token nowhere on disk (
     REQUIRE(::kill(daemon.pid, SIGTERM) == 0);
     CHECK(daemon.wait_for_exit(10s) == 0);
 
-    INFO("at the top of the profile in memory: " << top_entries(memory_profile(dir, name)));
-    INFO("at the top of the profile on disk: " << top_entries(disk_profile(dir)));
     CHECK(files_holding(dir.path, sentinel).empty());
     CHECK(files_holding(dir.path, developer).empty());
 }

@@ -19,7 +19,7 @@ that are comments, declarations or #if'd out aren't code and don't count.
 
 A changed .cpp file this build doesn't compile at all has no counts. It must
 match an entry in NOT_BUILT_HERE, with the reason, or the check fails: that's
-how Windows-only and CEF-only code is left out.
+how Windows-only and QtWebEngine-only code is left out.
 
 A file listed in UNREACHABLE_STUBS isn't counted either, even though this
 build compiles it: it's a stub whose lines no code can reach, so no test can
@@ -51,12 +51,10 @@ CPP_SUFFIXES = (".cpp", ".hpp", ".h", ".cc")
 # Folders and files under src/ the linux-coverage build doesn't compile, and why.
 NOT_BUILT_HERE = {
     "src/pal/win32/": "Windows-only; the Windows CI job builds and tests it",
-    "src/daemon/cef_host/": "needs CEF, which the coverage build doesn't download",
-    "src/pal/linux/cef_main_args.cpp": "needs CEF, which the coverage build doesn't download",
     "src/pal/linux/qt_web_view.cpp": "needs QtWebEngine 6.7 (#426), newer than CI's Ubuntu 24.04 has; "
     "only a local build with AM_WITH_QTWEBENGINE tests it",
-    "src/daemon/browser_host/web_view_host.cpp": "Windows-only (the WebView2 host, #200); the "
-    "Windows CI job builds it",
+    "src/daemon/browser_host/web_view_host.cpp": "needs a web view: WebView2 (#200), "
+    "which the Windows CI job builds, or QtWebEngine",
 }
 
 # Files this build compiles whose lines no code can reach, and why. Only for a

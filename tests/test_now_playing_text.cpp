@@ -101,23 +101,23 @@ TEST_CASE("the details line shows rate, buffer fill and drift", "[now_playing]")
 TEST_CASE("a refused switch says why, and each source has a label", "[now_playing]") {
     CHECK(command_failure_text(
               {.id = 4, .command = Command::LoadTrack, .outcome = CommandOutcome::NotSupported}) ==
-          "Couldn't switch sources: this daemon was built without CEF, so it can only play the "
-          "tone.");
-    // Since #141 a switch to a film or a song fails only when CEF won't start.
+          "Couldn't switch sources: this daemon was built without a web view, so it can only "
+          "play the tone.");
+    // Since #141 a switch to a song fails only when the browser won't start.
     CHECK(command_failure_text(
               {.id = 5, .command = Command::LoadTrack, .outcome = CommandOutcome::Failed}) ==
-          "Couldn't switch sources: the daemon couldn't start its browser (CEF).");
+          "Couldn't switch sources: the daemon couldn't start its browser.");
     CHECK(command_failure_text(
               {.id = 6, .command = Command::Seek, .outcome = CommandOutcome::Failed}) ==
           "Couldn't seek: the daemon tried and it went wrong.");
     CHECK(
         command_failure_text(
             {.id = 7, .command = Command::ReplaceQueue, .outcome = CommandOutcome::NotSupported}) ==
-        "Couldn't play the queue: this daemon was built without CEF, so it can't play Apple "
-        "Music songs.");
+        "Couldn't play the queue: this daemon was built without a web view, so it can't play "
+        "Apple Music songs.");
     CHECK(command_failure_text(
               {.id = 8, .command = Command::ReplaceQueue, .outcome = CommandOutcome::Failed}) ==
-          "Couldn't play the queue: the daemon couldn't start its browser (CEF).");
+          "Couldn't play the queue: the daemon couldn't start its browser.");
 
     // Changing the queue (#466).
     CHECK(command_failure_text(
@@ -131,8 +131,6 @@ TEST_CASE("a refused switch says why, and each source has a label", "[now_playin
           "Couldn't play it: the queue had just changed, or the song couldn't start.");
 
     CHECK(std::string(source_label(am::common::TrackSource::Tone)) == "Tone");
-    CHECK(std::string(source_label(am::common::TrackSource::ClearFilm)) == "Clear film");
-    CHECK(std::string(source_label(am::common::TrackSource::WidevineFilm)) == "Widevine film");
     CHECK(std::string(source_label(am::common::TrackSource::Catalog)) == "Apple Music");
     CHECK(std::string(source_label(am::common::TrackSource::None)) == "Nothing");
 }
@@ -247,7 +245,7 @@ TEST_CASE("a developer's build says how to save a token", "[now_playing][problem
 }
 
 TEST_CASE("the position bar turns a mouse position into a point in the track", "[now_playing]") {
-    constexpr std::uint64_t kLength = 734'000'000; // the test film
+    constexpr std::uint64_t kLength = 734'000'000;
     CHECK(bar_position(100.0f, 100.0f, 200.0f, kLength) == 0);
     CHECK(bar_position(200.0f, 100.0f, 200.0f, kLength) == kLength / 2);
     CHECK(bar_position(300.0f, 100.0f, 200.0f, kLength) == kLength);
@@ -257,19 +255,19 @@ TEST_CASE("the position bar turns a mouse position into a point in the track", "
     CHECK(bar_position(150.0f, 100.0f, 0.0f, kLength) == 0); // no bar at all
 }
 
-// Next and Previous (#290): Failed when CEF won't start for the item they go
-// to; NotSupported without CEF. Next on the last item stops, with an Ok.
+// Next and Previous (#290): Failed when the browser won't start for the item they
+// go to; NotSupported without one. Next on the last item stops, with an Ok.
 TEST_CASE("a refused Next or Previous says why", "[now_playing]") {
     CHECK(command_failure_text(
               {.id = 1, .command = Command::Next, .outcome = CommandOutcome::Failed}) ==
-          "Couldn't skip ahead: the daemon couldn't start its browser (CEF).");
+          "Couldn't skip ahead: the daemon couldn't start its browser.");
     CHECK(command_failure_text(
               {.id = 2, .command = Command::Previous, .outcome = CommandOutcome::Failed}) ==
-          "Couldn't go back: the daemon couldn't start its browser (CEF).");
+          "Couldn't go back: the daemon couldn't start its browser.");
     CHECK(command_failure_text(
               {.id = 3, .command = Command::Next, .outcome = CommandOutcome::NotSupported}) ==
-          "Couldn't skip ahead: this daemon was built without CEF, so it can't play Apple Music "
-          "songs.");
+          "Couldn't skip ahead: this daemon was built without a web view, so it can't play Apple "
+          "Music songs.");
     CHECK(command_failure_text(
               {.id = 4, .command = Command::Previous, .outcome = CommandOutcome::NotConnected}) ==
           "Couldn't go back: the daemon isn't running.");
@@ -312,15 +310,15 @@ TEST_CASE("a song that can't play without WebView2 says what to do", "[now_playi
     // The rest has nothing to do with the browser.
     for (const Command command : {Command::Seek, Command::SignOut, Command::SetVolume}) {
         CHECK(command_failure_text(failed(command), kWebView2) ==
-              command_failure_text(failed(command), SongBrowser::Cef));
+              command_failure_text(failed(command), SongBrowser::None));
     }
     CHECK(song_answer_line(CommandOutcome::TimedOut, kWebView2) ==
-          song_answer_line(CommandOutcome::TimedOut, SongBrowser::Cef));
+          song_answer_line(CommandOutcome::TimedOut, SongBrowser::None));
 }
 
 // On Linux they can play in the system's QtWebEngine (#426). The daemon is linked
 // to it, so it's never missing here: the log has the reason.
-TEST_CASE("a song that can't play without QtWebEngine names it, not CEF", "[now_playing]") {
+TEST_CASE("a song that can't play without QtWebEngine names it", "[now_playing]") {
     using am::client::CommandResult;
     using am::common::AuthState;
     constexpr auto kQt = SongBrowser::QtWebEngine;
@@ -338,19 +336,19 @@ TEST_CASE("a song that can't play without QtWebEngine names it, not CEF", "[now_
           "Couldn't sign in: the daemon is still reading the keyring, there's no keyring, or "
           "QtWebEngine didn't start.");
     CHECK(command_failure_text(failed(Command::Seek), kQt) ==
-          command_failure_text(failed(Command::Seek), SongBrowser::Cef));
+          command_failure_text(failed(Command::Seek), SongBrowser::None));
 }
 
 TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_playing]") {
     using am::common::AuthState;
     CHECK(command_failure_text(
               {.id = 4, .command = Command::SignIn, .outcome = CommandOutcome::NotSupported}) ==
-          "Couldn't sign in: this daemon was built without CEF, so it can't serve the sign-in "
-          "page.");
+          "Couldn't sign in: this daemon was built without a web view, so it can't serve the "
+          "sign-in page.");
     CHECK(command_failure_text(
               {.id = 4, .command = Command::SignIn, .outcome = CommandOutcome::Failed}) ==
-          "Couldn't sign in: the daemon is still reading the keyring, there's no keyring, or CEF "
-          "didn't start.");
+          "Couldn't sign in: the daemon is still reading the keyring, there's no keyring, or its "
+          "browser didn't start.");
     // Refused while signed out, it's the browser that didn't start (#308).
     // Any other state, command or answer reads as without the state.
     const am::client::CommandResult refused{

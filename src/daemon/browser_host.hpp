@@ -4,7 +4,6 @@
 // browser types here, so main_daemon.cpp builds either way. Call everything from the reactor
 // thread.
 
-#include "common/app_name.hpp"
 #include "common/telemetry_shm.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/browser_host/page_events.hpp"
@@ -23,17 +22,8 @@ namespace am::daemon {
 
 struct BrowserHostOptions {
     std::uint32_t sample_rate_hz = 48000;
-    bool sandbox = true;
-    std::filesystem::path widevine_dir;
-    enum class Page : std::uint8_t {
-        WidevineFilm,
-        ClearFilm,
-        Player,
-    };
-    Page page = Page::WidevineFilm;
     // Called on the browser's thread; must not block.
     std::function<void()> on_page_event;
-    std::string daemon_name{common::kDaemonName};
 
     std::filesystem::path profile_dir;
     bool offline = false;
@@ -41,8 +31,7 @@ struct BrowserHostOptions {
 
 class BrowserHost {
   public:
-    // Nothing else may write to `audio`'s ring buffer, and `audio` must outlive the host. With CEF,
-    // once a start reaches CefInitialize() it's the last one this process gets (#138).
+    // Nothing else may write to `audio`'s ring buffer, and `audio` must outlive the host.
     static std::expected<BrowserHost, std::string> start(const BrowserHostOptions& options,
                                                          audio::AudioPath& audio);
 
@@ -56,15 +45,13 @@ class BrowserHost {
 
     void set_state(common::PlaybackState state);
 
-    void load_film(bool clear_film);
-
     // Kept and reapplied after page reloads. `token` is moved from; false if it isn't a token (it's
     // wiped either way).
     [[nodiscard]] bool set_developer_token(std::string&& token);
     [[nodiscard]] bool has_developer_token() const noexcept;
     void forget_developer_token();
 
-    // Drops whatever the film page had waiting, so no film plays meanwhile.
+    // Goes to the player page and drops what it had waiting.
     void show_player();
 
     // For a player page MusicKit has wedged (#373). Call load_song() after this for a new song.
@@ -99,9 +86,8 @@ class BrowserHost {
 
     [[nodiscard]] static bool built_in() noexcept;
 
-    [[nodiscard]] static bool plays_films() noexcept;
-
-    // WebView2's audio comes with holes of 90 to 135 ms, so it needs more buffered (#316, #340).
+    // The web view's audio comes with holes of 90 to 135 ms, so it needs more buffered (#316,
+    // #340).
     [[nodiscard]] static std::chrono::milliseconds audio_target() noexcept;
 
   private:

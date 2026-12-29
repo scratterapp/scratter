@@ -1,6 +1,6 @@
 #pragma once
 
-// One sign-in page without CEF (#289, spec 3.3.3), served on its own thread. push() is called
+// One sign-in page (#289, spec 3.3.3), served on its own thread. push() is called
 // without the lock and must be thread safe. Who connected is checked before a byte is read, and
 // each client has a deadline.
 

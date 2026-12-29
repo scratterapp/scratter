@@ -15,22 +15,7 @@ using am::daemon::source_info;
 using am::daemon::track_changed;
 using am::daemon::track_info;
 
-constexpr TrackSource kAllSources[] = {TrackSource::Tone, TrackSource::ClearFilm,
-                                       TrackSource::WidevineFilm};
-
 } // namespace
-
-TEST_CASE("the films carry the film's own metadata", "[track-metadata]") {
-    for (const TrackSource film : {TrackSource::ClearFilm, TrackSource::WidevineFilm}) {
-        const auto info = source_info(film);
-        CHECK(info.title == "Tears of Steel");
-        CHECK(info.artist == "Blender Foundation");
-        CHECK(info.artwork_url == am::daemon::kTestFilmPoster);
-        CHECK(info.artwork_url.starts_with("https://"));
-    }
-    CHECK(source_info(TrackSource::ClearFilm).album !=
-          source_info(TrackSource::WidevineFilm).album);
-}
 
 TEST_CASE("the tone is by the app and has no artwork", "[track-metadata]") {
     const auto info = source_info(TrackSource::Tone);
@@ -55,13 +40,12 @@ TEST_CASE("the tone is by the app and has no artwork", "[track-metadata]") {
 }
 
 TEST_CASE("the desktop and the TrackChangedEvent hear the same thing", "[track-metadata]") {
-    for (const TrackSource source : kAllSources) {
-        INFO("source " << static_cast<int>(source));
-        const auto length = source == TrackSource::Tone ? 0us : 734s;
-        const auto desktop = track_info(source, length);
-        const auto event = track_changed(source, length);
+    for (const std::chrono::microseconds length : {0us, std::chrono::microseconds{734s}}) {
+        INFO("length " << length.count());
+        const auto desktop = track_info(TrackSource::Tone, length);
+        const auto event = track_changed(TrackSource::Tone, length);
 
-        CHECK(event.source == source);
+        CHECK(event.source == TrackSource::Tone);
         CHECK(event.catalog_id == 0);
         CHECK(event.duration_micros == static_cast<std::uint64_t>(desktop.length.count()));
         CHECK(am::common::track_title(event) == desktop.title);

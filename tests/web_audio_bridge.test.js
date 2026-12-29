@@ -172,7 +172,7 @@ function makeEnvironment({ top = true, contextRate = null, contextState = 'runni
     };
 }
 
-// A page in a context of its own. `webView` false is CEF's page (no
+// A page in a context of its own. `webView` false is a page without WebView2 (no
 // chrome.webview), `top` false a frame in the page. `canTransfer` says
 // whether the fake WebView2 lets the ring's buffer go to the worklet; when
 // it doesn't, the transfer throws and the page writes the ring itself, as
@@ -294,7 +294,7 @@ test('the ring layout is web_audio_ring.hpp\'s', () => {
     assert.equal(L.ringBytes, L.headerBytes + 2 * L.capacityFrames * 4);
 });
 
-test('without WebView2 (CEF) the script does nothing', () => {
+test('without WebView2 the script does nothing', () => {
     const p = openPage({ webView: false });
     assert.equal(p.page.amAudioBridge, undefined);
     assert.equal(p.page.HTMLMediaElement.prototype.play.name, 'play');

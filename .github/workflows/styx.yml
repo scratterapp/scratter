@@ -19,7 +19,6 @@ on:
       - "src/daemon/test_sources.hpp"
       - "src/daemon/audio_engine/*.hpp"
       - "src/daemon/browser_host/page_events.hpp"
-      - "src/daemon/cef_host/test_film_page.hpp"
       - "src/common/ipc_*.hpp"
       - "src/common/app_name.hpp"
       - "src/common/crc32c.hpp"

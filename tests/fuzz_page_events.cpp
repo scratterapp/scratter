@@ -28,7 +28,6 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         }
     }
     (void)am::daemon::is_allowed_url(line, am::daemon::PageSites::Player);
-    (void)am::daemon::is_allowed_url(line, am::daemon::PageSites::Film);
     (void)am::common::is_cover_art_url(line);
     (void)am::daemon::printable_text(line, size / 2);
     return 0;

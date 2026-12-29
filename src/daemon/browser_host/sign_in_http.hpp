@@ -1,6 +1,6 @@
 #pragma once
 
-// The minimal HTTP the sign-in page needs without CEF (#289). One request per connection, anything
+// The minimal HTTP the sign-in page needs (#289). One request per connection, anything
 // unusual refused. The caller checks who connected and drops slow clients.
 
 #include "daemon/browser_host/sign_in_server.hpp"

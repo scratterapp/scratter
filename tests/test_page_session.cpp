@@ -9,12 +9,10 @@
 
 namespace {
 
-using am::daemon::kClearFilmUrl;
 using am::daemon::kFirstReloadDelay;
 using am::daemon::kMaxReloadDelay;
 using am::daemon::kPlayerUrl;
 using am::daemon::kStableAfter;
-using am::daemon::kTestFilmUrl;
 using am::daemon::PageEvent;
 using am::daemon::PageEventKind;
 using am::daemon::PageSession;
@@ -37,7 +35,6 @@ struct FakeBrowser {
 using Strings = std::vector<std::string>;
 
 const std::string kPlayer(kPlayerUrl);
-const std::string kFilm(kTestFilmUrl);
 
 struct OnPlayer {
     FakeBrowser browser;
@@ -161,51 +158,25 @@ TEST_CASE("similar songs are only asked of a page that has the song") {
     CHECK(browser.take().empty());
 }
 
-TEST_CASE("a page asked for before the browser is up is the one it opens") {
+TEST_CASE("a song asked for before the browser is up plays once its page has loaded") {
     FakeBrowser browser;
     PageSession<FakeBrowser> session(browser);
-    session.load_film("amLoad(true)", true);
-    CHECK(browser.take() == Strings{"navigate " + std::string(kClearFilmUrl)});
-    CHECK(session.opening(kPlayerUrl) == kClearFilmUrl);
-    CHECK(session.url() == kClearFilmUrl);
-}
-
-TEST_CASE("switching between the film and the player page") {
-    FakeBrowser browser;
-    PageSession<FakeBrowser> session(browser);
-    const auto now = Clock::now();
-    CHECK(session.opening(kTestFilmUrl) == kFilm);
-    session.page_loaded(kTestFilmUrl, now);
-    browser.take();
-
-    session.load_film("amLoad(true)", true);
-    CHECK(browser.take() == Strings{"run amLoad(true)"});
-
-    session.seek("amSeek(9 + 0 / 1000)");
     session.load_song("amLoad(\"1\", \"2\")");
-    CHECK(browser.take() == Strings{"run amSeek(9 + 0 / 1000)", "navigate " + kPlayer});
-    session.page_loaded(kPlayerUrl, now);
-    CHECK(browser.take() == Strings{"run amLoad(\"1\", \"2\")"});
-
-    session.load_film("amLoad(false)", false);
-    CHECK(browser.take() == Strings{"navigate " + kFilm});
-    session.page_loaded(kTestFilmUrl, now);
-    CHECK(browser.take() == Strings{"run amLoad(false)"});
-
-    session.show_player();
     CHECK(browser.take() == Strings{"navigate " + kPlayer});
+    CHECK(session.opening(kPlayerUrl) == kPlayer);
     CHECK(session.url() == kPlayer);
+    session.page_loaded(kPlayerUrl, Clock::now());
+    CHECK(browser.take() == Strings{"run amLoad(\"1\", \"2\")"});
 }
 
 TEST_CASE("show_player() goes to the player page with nothing waiting") {
     FakeBrowser browser;
     PageSession<FakeBrowser> session(browser);
-    const auto now = Clock::now();
-    CHECK(session.opening(kTestFilmUrl) == kFilm);
-    session.load_film("amLoad(true)", true);
+    session.load_song("amLoad(\"1\", \"2\")");
+    session.seek("amSeek(9 + 0 / 1000)");
     session.show_player();
     CHECK(browser.take() == Strings{"navigate " + kPlayer});
-    session.page_loaded(kPlayerUrl, now);
+    session.page_loaded(kPlayerUrl, Clock::now());
     CHECK(browser.take().empty());
     session.show_player();
     CHECK(browser.take().empty());

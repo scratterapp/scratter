@@ -25,12 +25,8 @@ using common::PlaybackProblem;
 using common::PlaybackState;
 using common::TrackSource;
 
-[[nodiscard]] constexpr bool is_film(TrackSource source) noexcept {
-    return source == TrackSource::ClearFilm || source == TrackSource::WidevineFilm;
-}
-
 [[nodiscard]] constexpr bool uses_page(TrackSource source) noexcept {
-    return source == TrackSource::Catalog || is_film(source);
+    return source == TrackSource::Catalog;
 }
 
 [[nodiscard]] constexpr std::uint64_t frames_in(std::chrono::microseconds time,
@@ -49,9 +45,9 @@ enum class PageVerdict : std::uint8_t {
 };
 
 struct PlaybackHooks {
-    std::function<CommandStatus(TrackSource to)> prepare_page;
+    std::function<CommandStatus()> prepare_page;
     std::function<void()> drop_page_events;
-    std::function<void(TrackSource to)> show_page;
+    std::function<void()> show_page;
     std::function<void(std::uint64_t catalog_id, std::uint64_t load, bool again)> request_song;
     // next_song_id() changed under a song the page already has.
     std::function<void(std::uint64_t catalog_id)> next_song_changed;

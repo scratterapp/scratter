@@ -1,6 +1,6 @@
 #pragma once
 
-// Keeps the page's MusicKit sign-in in step with the keyring (#203). No CEF here, so the tests
+// Keeps the page's MusicKit sign-in in step with the keyring (#203). No browser here, so the tests
 // drive it directly.
 
 #include "common/ipc_messages.hpp"

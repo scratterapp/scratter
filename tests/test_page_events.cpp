@@ -38,7 +38,7 @@ std::string with(std::string_view key, std::string_view value) {
 } // namespace
 
 static_assert(is_page_event("am:ready"));
-static_assert(!is_page_event("playing the Widevine test film"));
+static_assert(!is_page_event("playing the next song"));
 static_assert(!is_page_event("AM:ready"));
 static_assert(page_error_name(PageError::NotPlayable) == "not-playable");
 

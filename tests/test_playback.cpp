@@ -33,7 +33,6 @@ using am::common::QueueList;
 using am::common::RepeatMode;
 using am::common::TrackSource;
 using am::daemon::frames_in;
-using am::daemon::is_film;
 using am::daemon::kEndOfSongGrace;
 using am::daemon::kPageSilence;
 using am::daemon::PageError;
@@ -49,15 +48,12 @@ using std::chrono::microseconds;
 
 constexpr std::uint32_t kRate = 48000;
 
-static_assert(is_film(TrackSource::ClearFilm) && is_film(TrackSource::WidevineFilm));
-static_assert(!is_film(TrackSource::Tone) && !is_film(TrackSource::Catalog));
-static_assert(uses_page(TrackSource::Catalog) && uses_page(TrackSource::ClearFilm));
+static_assert(uses_page(TrackSource::Catalog));
 static_assert(!uses_page(TrackSource::Tone));
 static_assert(frames_in(1s, kRate) == kRate);
 static_assert(frames_in(1500ms, kRate) == 72000);
 
 QueueItem tone() { return {.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}}; }
-QueueItem film() { return {.catalog_id = 0, .source = TrackSource::ClearFilm, .reserved = {}}; }
 QueueItem song(std::uint64_t id) {
     return {.catalog_id = id, .source = TrackSource::Catalog, .reserved = {}};
 }
@@ -132,12 +128,12 @@ struct Fixture {
     PlaybackHooks hooks() {
         return PlaybackHooks{
             .prepare_page =
-                [this](TrackSource) {
+                [this] {
                     calls.emplace_back("prepare_page");
                     return page_answer;
                 },
             .drop_page_events = [this] { calls.emplace_back("drop_page_events"); },
-            .show_page = [this](TrackSource) { calls.emplace_back("show_page"); },
+            .show_page = [this] { calls.emplace_back("show_page"); },
             .request_song =
                 [this](std::uint64_t id, std::uint64_t load, bool again) {
                     calls.emplace_back("request_song");
@@ -242,12 +238,6 @@ TEST_CASE("playback starts with what the daemon was started with", "[playback]")
     CHECK(f.playback->current_track().queue_index == 0);
     CHECK_FALSE(f.playback->switching());
     CHECK_FALSE(f.playback->seeking());
-
-    Fixture films(PlaybackSetup{.first = TrackSource::ClearFilm});
-    CHECK(films.playback->length() > 0s);
-    films.audio->render(films.out);
-    CHECK(std::ranges::all_of(films.out, [](float sample) { return sample == 0.0f; }));
-    CHECK(films.calls.empty());
 }
 
 TEST_CASE("playback can start with nothing loaded (#181)", "[playback]") {
@@ -305,7 +295,7 @@ TEST_CASE("appending to an empty queue loads item 0, or leaves it empty if not r
                               .tone_length = 0s,
                               .has_output = false,
                               .state = PlaybackState::Stopped};
-    const std::array items{film(), tone()};
+    const std::array items{song(1), tone()};
 
     Fixture refused(empty);
     refused.page_answer = CommandStatus::NotSupported;
@@ -324,7 +314,7 @@ TEST_CASE("appending to an empty queue loads item 0, or leaves it empty if not r
     CHECK(f.playback->queue().index() == 0);
     CHECK(f.playback->current_track().queue_index == am::common::kNoQueueIndex);
     f.playback->tick();
-    CHECK(f.playback->source() == TrackSource::ClearFilm);
+    CHECK(f.playback->source() == TrackSource::Catalog);
     CHECK(f.playback->current_track().queue_index == 0);
     CHECK(f.audio->state() == PlaybackState::Playing);
 }
@@ -356,26 +346,26 @@ TEST_CASE("what's loaded first after a quiet start plays", "[playback][switch]")
                               .has_output = false,
                               .state = PlaybackState::Stopped};
     Fixture f(quiet);
-    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    REQUIRE(f.playback->load(song(1)) == CommandStatus::Ok);
     f.playback->tick();
-    CHECK(f.playback->source() == TrackSource::ClearFilm);
+    CHECK(f.playback->source() == TrackSource::Catalog);
     CHECK(f.audio->state() == PlaybackState::Playing);
 
     Fixture played(quiet);
     played.command(PlaybackState::Playing);
     played.command(PlaybackState::Stopped);
-    REQUIRE(played.playback->load(film()) == CommandStatus::Ok);
+    REQUIRE(played.playback->load(song(1)) == CommandStatus::Ok);
     played.playback->tick();
     CHECK(played.audio->state() == PlaybackState::Stopped);
 }
 
 TEST_CASE("a switch waits for the old source to fade out", "[playback][switch]") {
     Fixture f;
-    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    REQUIRE(f.playback->load(song(1)) == CommandStatus::Ok);
     CHECK(f.calls == std::vector<std::string>{"prepare_page", "drop_page_events", "sync_outputs",
                                               "tick_soon"});
     CHECK(f.playback->switching());
-    CHECK(f.playback->heading_to() == TrackSource::ClearFilm);
+    CHECK(f.playback->heading_to() == TrackSource::Catalog);
     CHECK(f.playback->source() == TrackSource::Tone);
     CHECK(f.audio->state() == PlaybackState::Stopped);
     CHECK(f.playback->current_track().queue_index == am::common::kNoQueueIndex);
@@ -386,27 +376,27 @@ TEST_CASE("a switch waits for the old source to fade out", "[playback][switch]")
     f.calls.clear();
     f.finish();
     CHECK_FALSE(f.playback->switching());
-    CHECK(f.playback->source() == TrackSource::ClearFilm);
-    CHECK(f.calls == std::vector<std::string>{"show_page", "switched"});
+    CHECK(f.playback->source() == TrackSource::Catalog);
+    CHECK(f.calls == std::vector<std::string>{"show_page", "request_song", "switched"});
     CHECK(f.state_when_done == PlaybackState::Playing);
     CHECK(f.audio->state() == PlaybackState::Playing);
     CHECK(f.position() == 0us);
     CHECK(f.playback->current_track().queue_index == 0);
-    CHECK(f.playback->current_track().source == TrackSource::ClearFilm);
+    CHECK(f.playback->current_track().source == TrackSource::Catalog);
 }
 
 TEST_CASE("without a sound card a switch is done on the next tick", "[playback][switch]") {
     Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false});
-    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    REQUIRE(f.playback->load(song(1)) == CommandStatus::Ok);
     f.playback->tick();
     CHECK_FALSE(f.playback->switching());
-    CHECK(f.playback->source() == TrackSource::ClearFilm);
+    CHECK(f.playback->source() == TrackSource::Catalog);
 }
 
 TEST_CASE("a source that can't play changes nothing", "[playback][switch]") {
     Fixture f;
     f.page_answer = CommandStatus::NotSupported;
-    CHECK(f.playback->load(film()) == CommandStatus::NotSupported);
+    CHECK(f.playback->load(song(1)) == CommandStatus::NotSupported);
     f.page_answer = CommandStatus::Failed;
     CHECK(f.playback->replace(list_of({tone(), song(1)}, 1)) == CommandStatus::Failed);
     CHECK(f.calls == std::vector<std::string>{"prepare_page", "prepare_page"});
@@ -429,9 +419,9 @@ TEST_CASE("a switch's hooks see the new queue in place", "[playback][switch]") {
     hooks.tick_soon = [&] { f.playback->tick(); };
     f.playback.emplace(*f.audio, f.sine, setup, hooks);
 
-    REQUIRE(f.playback->replace(list_of({tone(), film(), tone()}, 1)) == CommandStatus::Ok);
+    REQUIRE(f.playback->replace(list_of({tone(), song(1), tone()}, 1)) == CommandStatus::Ok);
     CHECK_FALSE(f.playback->switching());
-    CHECK(f.playback->source() == TrackSource::ClearFilm);
+    CHECK(f.playback->source() == TrackSource::Catalog);
     CHECK(f.playback->current_track().queue_index == 1);
     CHECK(sizes_seen == std::vector<std::size_t>{3});
 
@@ -439,7 +429,7 @@ TEST_CASE("a switch's hooks see the new queue in place", "[playback][switch]") {
     CHECK(f.playback->source() == TrackSource::Tone);
     CHECK(f.playback->current_track().queue_index == 2);
 
-    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    REQUIRE(f.playback->load(song(1)) == CommandStatus::Ok);
     CHECK(f.playback->current_track().queue_index == 0);
     CHECK(sizes_seen == std::vector<std::size_t>{3, 3, 1});
 }
@@ -616,9 +606,9 @@ TEST_CASE("Stop during a seek ends at 0, and so does a Play right after it", "[p
 TEST_CASE("a second load during a switch keeps the first one's play state", "[playback][switch]") {
     Fixture f;
     REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
-    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    REQUIRE(f.playback->load(song(1)) == CommandStatus::Ok);
     f.finish();
-    CHECK(f.playback->source() == TrackSource::ClearFilm);
+    CHECK(f.playback->source() == TrackSource::Catalog);
     CHECK(f.audio->state() == PlaybackState::Playing);
 }
 
@@ -627,7 +617,7 @@ TEST_CASE("a load during a seek drops the seek and plays on as before it",
     Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = true});
     REQUIRE(f.playback->seek(20s) == CommandStatus::Ok);
     REQUIRE(f.audio->state() == PlaybackState::Paused);
-    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    REQUIRE(f.playback->load(song(1)) == CommandStatus::Ok);
     CHECK_FALSE(f.playback->seeking());
     f.finish();
     CHECK_FALSE(f.called("seeked"));
@@ -690,9 +680,10 @@ TEST_CASE("a seek pauses, waits for the fade-out, then plays on from there", "[p
 TEST_CASE("a seek is refused with no length, and during a switch", "[playback][seek]") {
     Fixture f;
     CHECK(f.playback->seek(5s) == CommandStatus::NotSupported);
-    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    REQUIRE(f.playback->load(song(1)) == CommandStatus::Ok);
     CHECK(f.playback->seek(5s) == CommandStatus::NotSupported);
     f.finish();
+    f.playback->take_song(track_of(1).track);
     f.calls.clear();
     CHECK(f.playback->seek(5s) == CommandStatus::Ok);
     CHECK(f.calls == std::vector<std::string>{"sync_outputs", "seek_page", "tick_soon"});
@@ -888,7 +879,7 @@ TEST_CASE("a song that stops by itself after a stop during a seek changes nothin
 
 TEST_CASE("append adds to the queue and leaves what plays", "[playback][queue]") {
     Fixture f;
-    const std::vector<QueueItem> more{tone(), film()};
+    const std::vector<QueueItem> more{tone(), song(1)};
     CHECK(f.playback->append(more) == CommandStatus::Ok);
     CHECK(f.playback->queue().size() == 3);
     CHECK(f.playback->queue().has_next());
@@ -985,8 +976,8 @@ TEST_CASE("what the page says, and what playback does about it", "[playback][pag
         CHECK(f.playback->judge(error_of(PageError::Token, second)) == PageVerdict::Retry);
         CHECK(f.playback->judge(ended_of(second)) == PageVerdict::PlayNext);
     }
-    SECTION("a film's page never stops anything") {
-        REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
+    SECTION("nothing the page says stops the tone") {
+        REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
         f.playback->tick();
         CHECK(f.playback->judge(error_of(PageError::Other, first)) == PageVerdict::Ignore);
         CHECK(f.playback->judge(ended_of(first)) == PageVerdict::Ignore);
@@ -1675,14 +1666,6 @@ TEST_CASE("a sign-out during a switch stops a catalog song and leaves test sourc
         CHECK(f.playback->source() == TrackSource::Tone);
         CHECK(f.audio->state() == PlaybackState::Playing);
     }
-    SECTION("switching from a catalog song to a film keeps playing") {
-        SongFixture f({song(7)});
-        REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
-        CHECK_FALSE(f.playback->on_signed_out());
-        f.playback->tick();
-        CHECK(f.playback->source() == TrackSource::ClearFilm);
-        CHECK(f.audio->state() == PlaybackState::Playing);
-    }
 }
 
 TEST_CASE("a song not yet known loads again after a sign-in", "[playback][song][sign-in]") {
@@ -1693,7 +1676,7 @@ TEST_CASE("a song not yet known loads again after a sign-in", "[playback][song][
 }
 
 TEST_CASE("a sign-in or sign-out leaves non-catalog sources alone", "[playback][song][sign-in]") {
-    SECTION("the tone and the films") {
+    SECTION("the tone") {
         Fixture f(
             PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false});
         CHECK(f.playback->on_signed_in() == CommandStatus::Ok);
@@ -1705,25 +1688,6 @@ TEST_CASE("a sign-in or sign-out leaves non-catalog sources alone", "[playback][
         f.calls.clear();
         CHECK_FALSE(f.playback->on_signed_out());
         CHECK(f.audio->state() == PlaybackState::Paused);
-        CHECK(f.calls.empty());
-        f.command(PlaybackState::Playing);
-
-        REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
-        f.playback->tick();
-        f.calls.clear();
-        CHECK(f.playback->on_signed_in() == CommandStatus::Ok);
-        CHECK_FALSE(f.playback->on_signed_out());
-        CHECK(f.audio->state() == PlaybackState::Playing);
-        CHECK(f.calls.empty());
-        CHECK_FALSE(f.playback->switching());
-
-        const QueueItem widevine{
-            .catalog_id = 0, .source = TrackSource::WidevineFilm, .reserved = {}};
-        REQUIRE(f.playback->load(widevine) == CommandStatus::Ok);
-        f.playback->tick();
-        f.calls.clear();
-        CHECK_FALSE(f.playback->on_signed_out());
-        CHECK(f.audio->state() == PlaybackState::Playing);
         CHECK(f.calls.empty());
     }
     SECTION("nothing loaded") {
@@ -1825,8 +1789,8 @@ TEST_CASE("next_song_id is the song after the one playing, if the next item is o
         CHECK(f.playback->song_id() == 2);
         CHECK(f.playback->next_song_id() == 0);
     }
-    SECTION("a film next") {
-        SongFixture f({song(1), film()});
+    SECTION("the tone next") {
+        SongFixture f({song(1), tone()});
         CHECK(f.playback->next_song_id() == 0);
     }
     SECTION("the last item") {
@@ -3011,7 +2975,7 @@ TEST_CASE("repeat All: Next on the last item goes to the first", "[playback][rep
         CHECK(f.audio->state() == PlaybackState::Playing);
     }
     SECTION("a first item that can't start changes nothing") {
-        REQUIRE(f.playback->replace(list_of({film(), tone()}, 1)) == CommandStatus::Ok);
+        REQUIRE(f.playback->replace(list_of({song(1), tone()}, 1)) == CommandStatus::Ok);
         f.finish();
         f.page_answer = CommandStatus::NotSupported;
         const Playback::NextPress pressed = f.playback->press_next();
@@ -3194,9 +3158,8 @@ TEST_CASE("the repeat mode stays when the queue changes", "[playback][repeat]") 
     }
 }
 
-TEST_CASE("test sources loop whatever the repeat mode", "[playback][repeat]") {
-    Fixture f(
-        PlaybackSetup{.first = TrackSource::ClearFilm, .tone_length = 0s, .has_output = false});
+TEST_CASE("the tone loops whatever the repeat mode", "[playback][repeat]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 60s, .has_output = false});
     for (const RepeatMode mode : {RepeatMode::All, RepeatMode::One}) {
         (void)f.playback->set_repeat(mode);
         CHECK(f.playback->judge(ended_of(1)) == PageVerdict::Ignore);

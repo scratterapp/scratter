@@ -20,14 +20,12 @@ option(AM_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
 option(AM_ENABLE_RTSAN "Enable RealtimeSanitizer on the AM_NONBLOCKING functions (Clang 20+)" OFF)
 option(AM_ENABLE_COVERAGE "Instrument the build for code coverage" OFF)
 option(AM_BUILD_FUZZERS "Build the libFuzzer targets in tests/ (Clang only)" OFF)
-# CEF only exists on machines that built it (it takes hours), so it's off by
-# default and CI builds without it. The linux-cef preset turns it on.
-option(AM_WITH_CEF "Build the daemon with CEF from third_party/cef/ (see cmake/FindCEF.cmake)" OFF)
-# The system's own browser on Linux, as WebView2 is on Windows. Off until the
-# Linux web view is ready to take over from CEF.
-option(AM_WITH_QTWEBENGINE "Play through the system's QtWebEngine instead of CEF (Linux, #426)" OFF)
-if(AM_WITH_QTWEBENGINE AND (AM_WITH_CEF OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"))
-    message(FATAL_ERROR "AM_WITH_QTWEBENGINE is for Linux, and in place of AM_WITH_CEF.")
+# Songs play through the system's own browser: WebView2 on Windows, always, and
+# QtWebEngine on Linux. This is off by default, so a build without Qt still has
+# the tone, the window and the tests, but plays no songs.
+option(AM_WITH_QTWEBENGINE "Play songs through the system's QtWebEngine (Linux, #426)" OFF)
+if(AM_WITH_QTWEBENGINE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "AM_WITH_QTWEBENGINE is for Linux.")
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -47,7 +45,7 @@ add_subdirectory(src/pal)
 add_subdirectory(src/net)
 
 # What the Apple Music player page tells the daemon (its am: console lines,
-# #4), apart from the daemon so the tests and the fuzzer can use it. No CEF.
+# #4), apart from the daemon so the tests and the fuzzer can use it. No browser.
 add_library(am_page_events STATIC src/daemon/browser_host/page_events.cpp)
 target_include_directories(am_page_events PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(am_page_events PUBLIC am_common PRIVATE simdjson::simdjson)
@@ -55,7 +53,7 @@ am_enable_warnings(am_page_events)
 
 # What plays, and the switches and seeks on their way (#143,
 # src/daemon/playback.hpp), apart from the daemon so the tests can drive it.
-# No CEF and no platform code; am_pal only for media_controls.hpp's TrackInfo.
+# No browser and no platform code; am_pal only for media_controls.hpp's TrackInfo.
 add_library(am_playback STATIC src/daemon/playback.cpp)
 target_link_libraries(am_playback PUBLIC am_page_events am_pal am_common)
 am_enable_warnings(am_playback)
@@ -78,64 +76,16 @@ if(WIN32)
     target_sources(${AM_DAEMON_TARGET} PRIVATE packaging/windows/am-ui.rc)
 endif()
 
-if(AM_WITH_CEF)
-    if(AM_ENABLE_ASAN OR AM_ENABLE_TSAN)
-        message(FATAL_ERROR "AM_WITH_CEF doesn't mix with the sanitizer presets: libcef isn't "
-                            "built with them. Use linux-cef.")
-    endif()
-    find_package(CEF REQUIRED)
-
-    # How CefMainArgs is built differs by OS (src/pal/interfaces/cef_main_args.hpp).
-    # Its .cpp files need CEF's headers, so they're built here and not in
-    # am_pal, which never links CEF.
-    if(WIN32)
-        add_library(am_pal_cef STATIC src/pal/win32/cef_main_args.cpp)
-    else()
-        add_library(am_pal_cef STATIC src/pal/linux/cef_main_args.cpp)
-    endif()
-    target_include_directories(am_pal_cef PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/pal/interfaces")
-    target_link_libraries(am_pal_cef PUBLIC CEF::CEF)
-    if(WIN32)
-        # The Windows header settings am_pal uses. The helper doesn't link
-        # am_pal, and CEF's headers need NOMINMAX at least.
-        target_link_libraries(am_pal_cef PUBLIC am_win32_headers)
-    endif()
-    am_enable_warnings(am_pal_cef)
-
-    # The real CEF host, and the small program CEF runs for its subprocesses.
-    set(AM_CEF_HELPER_TARGET "${AM_DAEMON_TARGET}-cef-helper")
-    target_sources(${AM_DAEMON_TARGET} PRIVATE src/daemon/cef_host/cef_host.cpp)
-    target_link_libraries(${AM_DAEMON_TARGET} PRIVATE am_pal_cef CEF::CEF)
-    # The helper's file name as it is on disk, so with .exe on Windows.
-    target_compile_definitions(${AM_DAEMON_TARGET} PRIVATE
-        AM_CEF_HELPER_NAME="$<TARGET_FILE_NAME:${AM_CEF_HELPER_TARGET}>")
-
-    add_executable(${AM_CEF_HELPER_TARGET} src/daemon/cef_host/cef_helper_main.cpp)
-    target_link_libraries(${AM_CEF_HELPER_TARGET} PRIVATE am_pal_cef CEF::CEF)
-    am_enable_warnings(${AM_CEF_HELPER_TARGET})
-    if(MSVC AND AM_HARDENING)
-        # The helper runs CEF's renderers, and V8 isn't shadow-stack safe: with
-        # /CETCOMPAT from Hardening.cmake the renderer dies with fast fail 0x39
-        # (a shadow-stack violation) about 40 s into the test film. The daemon
-        # keeps it.
-        target_link_options(${AM_CEF_HELPER_TARGET} PRIVATE /CETCOMPAT:NO)
-    endif()
-    add_dependencies(${AM_DAEMON_TARGET} ${AM_CEF_HELPER_TARGET})
-
-    am_cef_copy_runtime(${AM_DAEMON_TARGET})
-    set_target_properties(${AM_CEF_HELPER_TARGET} PROPERTIES BUILD_RPATH "$ORIGIN")
-elseif(WIN32 OR AM_WITH_QTWEBENGINE)
-    # The system's own browser instead of CEF: WebView2 on Windows (#200),
-    # QtWebEngine on Linux (#426), both through the PAL web view.
-    # It plays the player page, without audio (step 4) or sign-in (#289) yet;
-    # the test films need CEF.
+if(WIN32 OR AM_WITH_QTWEBENGINE)
+    # WebView2 on Windows (#200), QtWebEngine on Linux (#426), both through the
+    # PAL web view.
     target_sources(${AM_DAEMON_TARGET} PRIVATE src/daemon/browser_host/web_view_host.cpp)
     if(AM_WITH_QTWEBENGINE)
         target_link_libraries(${AM_DAEMON_TARGET} PRIVATE am_pal_qt)
     endif()
 else()
-    # Stands in for the CEF host and says how to turn CEF on.
-    target_sources(${AM_DAEMON_TARGET} PRIVATE src/daemon/cef_host/cef_host_off.cpp)
+    # Stands in for the web view and says how to turn it on.
+    target_sources(${AM_DAEMON_TARGET} PRIVATE src/daemon/browser_host/browser_host_off.cpp)
 endif()
 
 # A command-line remote for the daemon (play, pause, volume, status), for

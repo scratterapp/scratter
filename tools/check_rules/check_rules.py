@@ -261,13 +261,9 @@ LAYERS = {
     "src/pal/win32": ("src/common", "src/pal/interfaces"),
     "src/daemon/audio_engine": ("src/common",),
     # The host implements daemon/browser_host.hpp on the PAL web view, so it reaches up to it.
-    "src/daemon/browser_host": ("src/common", "src/net", "src/pal/interfaces", "src/daemon",
-                                "src/daemon/cef_host"),
-    # The CEF host implements it too, and shares the page, its policy and its scripts.
-    "src/daemon/cef_host": ("src/common", "src/net", "src/pal/interfaces", "src/daemon",
-                            "src/daemon/browser_host"),
+    "src/daemon/browser_host": ("src/common", "src/net", "src/pal/interfaces", "src/daemon"),
     "src/daemon": ("src/common", "src/net", "src/pal/interfaces", "src/daemon/audio_engine",
-                   "src/daemon/browser_host", "src/daemon/cef_host"),
+                   "src/daemon/browser_host"),
     "src/client/fonts": (),
     "src/client/views": ("src/common", "src/client"),
     "src/client": ("src/common", "src/net", "src/pal/interfaces", "src/client/views",

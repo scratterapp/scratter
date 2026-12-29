@@ -17,27 +17,22 @@ namespace {
 
 // Either page.
 bool allowed_anywhere(std::string_view url) {
-    return is_allowed_url(url, PageSites::Player) || is_allowed_url(url, PageSites::Film) ||
-           is_allowed_url(url, PageSites::SignIn);
+    return is_allowed_url(url, PageSites::Player) || is_allowed_url(url, PageSites::SignIn);
 }
 
 } // namespace
 
-// The pages' own addresses, MusicKit and the films, each on its own page.
+// Our own page's address and MusicKit.
 static_assert(is_allowed_url("https://player.invalid/player.html", PageSites::Player));
-static_assert(is_allowed_url("https://player.invalid/test-film.html", PageSites::Film));
 static_assert(is_allowed_url("https://js-cdn.music.apple.com/musickit/v3/musickit.js",
                              PageSites::Player));
 static_assert(is_allowed_url("https://api.music.apple.com/v1/catalog/us/songs/1440833098",
                              PageSites::Player));
 static_assert(is_allowed_url("https://is1-ssl.mzstatic.com/image/thumb/x/600x600bb.jpg",
                              PageSites::Player));
-static_assert(is_allowed_url("https://storage.googleapis.com/wvmedia/cenc/h264/tears/tears.mpd",
-                             PageSites::Film));
 static_assert(!is_allowed_url("https://example.com/", PageSites::Player));
-// The films' hosts aren't on the player page's list, and Apple isn't on the films'.
+// Anyone can publish there.
 static_assert(!is_allowed_url("https://storage.googleapis.com/bucket/x", PageSites::Player));
-static_assert(!is_allowed_url("https://api.music.apple.com/v1", PageSites::Film));
 
 TEST_CASE("the player page may load our pages and Apple's sites", "[page]") {
     for (const char* url : {
@@ -63,18 +58,16 @@ TEST_CASE("the player page may load our pages and Apple's sites", "[page]") {
     }
 }
 
-TEST_CASE("the player page may not load the films' hosts", "[page]") {
-    // Anyone can publish on the first two, so a script on the page holding
-    // the developer token could hand it over in an address.
+TEST_CASE("the player page may not load hosts where anyone can publish", "[page]") {
+    // A script on the page holding the developer token could hand it over in an
+    // address.
     for (const char* url : {
              "https://storage.googleapis.com/some-bucket/eyJhbGciOi",
              "https://cdn.jsdelivr.net/gh/someone/repo@eyJhbGciOi/x.js",
-             "https://proxy.uat.widevine.com/proxy?provider=widevine_test",
              "blob:https://storage.googleapis.com/1f0c",
          }) {
         INFO(url);
         CHECK_FALSE(is_allowed_url(url, PageSites::Player));
-        CHECK(is_allowed_url(url, PageSites::Film));
     }
 }
 
@@ -106,30 +99,7 @@ TEST_CASE("MusicKit can't sign the user out while the page has the sign-in", "[p
     CHECK_FALSE(guard.refuses(kSignOut));
 }
 
-TEST_CASE("the test films may load our pages and the films' hosts, not Apple's", "[page]") {
-    for (const char* url : {
-             "https://player.invalid/test-film.html",
-             "https://player.invalid/test-film.html?clear",
-             "https://cdn.jsdelivr.net/npm/shaka-player@4.11.2/dist/shaka-player.compiled.js",
-             "https://storage.googleapis.com/wvmedia/clear/h264/tears/tears.mpd",
-             "https://proxy.uat.widevine.com/proxy?provider=widevine_test",
-             "blob:https://player.invalid/1f0c",
-             "data:text/plain,hi",
-         }) {
-        INFO(url);
-        CHECK(is_allowed_url(url, PageSites::Film));
-    }
-    for (const char* url : {
-             "https://api.music.apple.com/v1/me/storefront",
-             "https://js-cdn.music.apple.com/musickit/v3/musickit.js",
-             "https://is1-ssl.mzstatic.com/image/thumb/x/600x600bb.jpg",
-         }) {
-        INFO(url);
-        CHECK_FALSE(is_allowed_url(url, PageSites::Film));
-    }
-}
-
-TEST_CASE("the sign-in window may load Apple's sign-in sites, not the films'", "[page]") {
+TEST_CASE("the sign-in window may load Apple's sign-in sites, and no others", "[page]") {
     for (const char* url : {
              "https://authorize.music.apple.com/woa",
              "https://idmsa.apple.com/appleauth/auth/signin",
@@ -168,7 +138,7 @@ TEST_CASE("no page may load anything else", "[page]") {
              "https://api_music.apple.com/", // _ isn't in a host name
              "https://apple.com_/",
              "https://storage.googleapis.com.evil.example/",
-             "https://x.storage.googleapis.com/", // exact hosts only, not names under them
+             "https://x.storage.googleapis.com/",
              "blob:https://example.com/1f0c",
              "blob:blob:https://player.invalid/1f0c",
              "blob:BLOB:https://player.invalid/1f0c",
@@ -183,8 +153,7 @@ TEST_CASE("host names are matched whole and without case", "[page]") {
     CHECK(is_allowed_host("music.apple.com", PageSites::Player));
     CHECK(is_allowed_host("Music.Apple.Com", PageSites::Player));
     CHECK(is_allowed_host("mzstatic.com", PageSites::Player));
-    CHECK(is_allowed_host("Player.Invalid", PageSites::Film));
-    CHECK(is_allowed_host("Storage.GoogleAPIs.com", PageSites::Film));
+    CHECK(is_allowed_host("Player.Invalid", PageSites::Player));
     CHECK_FALSE(is_allowed_host("pple.com", PageSites::Player));
     CHECK_FALSE(is_allowed_host("apple.co", PageSites::Player));
     CHECK_FALSE(is_allowed_host("api..apple.com", PageSites::Player));

@@ -6,5 +6,4 @@ includePaths:
   - /src/daemon/
 excludePaths:
   - /src/daemon/browser_host/
-  - /src/daemon/cef_host/
   - /_deps/

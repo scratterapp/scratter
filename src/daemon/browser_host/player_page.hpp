@@ -63,8 +63,8 @@ const clean = (text) => String(text)
   .replace(/\s+/g, ' ').trim().slice(0, 300);
 
 // Sends an am: line to the daemon: as a WebView2 message where the page runs
-// in WebView2 (#200), as a console line otherwise (CEF reads those, and so do
-// the Node tests).
+// in WebView2 (#200), as a console line otherwise (QtWebEngine's web view reads
+// those, and so do the Node tests).
 const say = (line) => {
   if (window.chrome?.webview?.postMessage) {
     window.chrome.webview.postMessage(`am:${line}`);
@@ -861,7 +861,7 @@ function queueUserToken() {
   return tokenApplied;
 }
 
-// --- What the daemon calls (docs/CEF.md) ---------------------------------
+// --- What the daemon calls (docs/PLAYER.md) ------------------------------
 
 // Resolves true once MusicKit JS has loaded, false if it hasn't in 15 seconds.
 const musicKitLoaded = () => new Promise((resolve) => {
