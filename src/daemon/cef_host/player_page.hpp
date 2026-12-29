@@ -176,11 +176,14 @@ function sayError(number, kind, error) {
 // the song on an am:error, so each load prints at most one, and only while it's
 // still the current load: MusicKit can report one failure more than once, and
 // can report the previous song's after amLoad has moved on.
-async function songError(mine, error, kind = errorKind(error)) {
+async function songError(mine, error, kind = songErrorKind(error)) {
   if (mine !== loads || errorSent === mine) return;
   errorSent = mine;
   if ((kind === 'other' || kind === 'license') && await tokenRefused()) kind = 'token';
   if (mine !== loads) return;
+  if (kind === 'refused') kind = await refusedKind();
+  if (mine !== loads) return;
+  if (kind === 'sign-in') queueUserToken(); // MusicKit may have dropped it; Play asks with it again
   if (mine === stopLoad && wanted !== 'play') {
     stopLoadFailed = true;
     note(`the stopped song: ${kind} ${clean(error?.description || error?.message || error)}`);
@@ -197,15 +200,17 @@ async function songError(mine, error, kind = errorKind(error)) {
 // keeps the token it had before a second amConfigure().
 async function tokenRefused() {
   if (tokenRanOut()) return true;
+  tokenTaken = false;
   try {
     const answer = await fetch('https://api.music.apple.com/v1/test', {
       headers: { Authorization: `Bearer ${music.developerToken}` },
       cache: 'no-store',
       signal: AbortSignal.timeout(5000),
     });
+    tokenTaken = answer.status === 200;
     return answer.status === 401;
   } catch {
-    return false; // no answer, or no MusicKit
+    return null;
   }
 }
 
@@ -219,6 +224,36 @@ function tokenRanOut() {
     return JSON.parse(atob(claims)).exp * 1000 <= Date.now();
   } catch {
     return false; // no MusicKit, or not a token it can read
+  }
+}
+
+let tokenTaken = false; // Apple said yes to the developer token when tokenRefused() last asked
+
+// The codes errorKind() calls token can be about the user's sign-in as well (#828).
+function songErrorKind(error) {
+  const kind = errorKind(error);
+  return kind === 'token' && !/CONFIGURATION/i.test(error?.errorCode) ? 'refused' : kind;
+}
+
+// Which one Apple refused. It's only called the sign-in if Apple takes the developer token, and
+// the sign-in is still the one from when the song failed.
+async function refusedKind() {
+  const signIn = userToken;
+  const refused = await tokenRefused();
+  if (refused) return 'token';
+  if (refused === null) return 'network'; // Apple didn't answer
+  return tokenTaken && signIn && signIn === userToken ? 'sign-in' : 'other';
+}
+
+// When Apple refuses a song, MusicKit can also drop the sign-in and go silent without an error,
+// whichever token it was about (#767).
+async function checkSignIn(mine) {
+  const dropped = () => mine === loads && ready && wanted === 'play' && userToken &&
+    appliedToken === userToken && !music.musicUserToken;
+  if (!dropped() || await refusedKind() !== 'sign-in' || !dropped()) return;
+  const S = MusicKit.PlaybackStates;
+  if (music.playbackState === S.none || music.playbackState === S.stopped) {
+    songError(mine, kNotStarted, 'sign-in');
   }
 }
 
@@ -607,7 +642,12 @@ async function load() {
     if (mine !== loads) return;
   }
   if (wanted === 'play') {
-    if (started) checkStarted(mine); else if (!moving) play(); // a newer amSeek() plays it then
+    if (started) {
+      checkSignIn(mine);
+      checkStarted(mine);
+    } else if (!moving) { // a newer amSeek() plays it then
+      play();
+    }
   } else {
     sayState(wanted === 'stop' ? 'stopped' : 'paused');
   }
@@ -669,6 +709,7 @@ async function play() {
     songError(mine, e);
     return;
   }
+  checkSignIn(mine);
   checkStarted(mine);
 }
 
@@ -819,7 +860,9 @@ window.amConfigure = async (developerToken) => {
       checkRenewedToken(); // in case a renewal came with no event of its own
     });
     configured.addEventListener('userTokenDidChange', () => {
-      if (music === configured) checkRenewedToken();
+      if (music !== configured) return;
+      checkRenewedToken();
+      checkSignIn(loads);
     });
     const itemChanged = () => { if (music === configured) sendTrack(); };
     configured.addEventListener('nowPlayingItemDidChange', () => {
