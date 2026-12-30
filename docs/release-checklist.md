@@ -83,7 +83,7 @@ These have to be settled before the first public binary.
   `docs/assets/` and the `.desktop` icon are our own work, except the wordmark's
   letters, outlined from Figtree (SIL OFL 1.1; see `docs/assets/README.md`). No
   Apple logo, no Apple Music icon, no album art bundled in the release. The README's
-  screenshot, `docs/assets/now-playing.png`, shows a real album cover. The installer doesn't
+  first screenshot, `docs/assets/now-playing.png`, shows a real album cover. The installer doesn't
   carry it, but the source archive GitHub adds to every release does.
 
 ## What we say about it

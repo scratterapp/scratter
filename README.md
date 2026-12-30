@@ -48,6 +48,13 @@ quits there too.
   <sub>The now-playing view in the Sleeve theme, which takes its colors from the album cover.</sub>
 </p>
 
+<p align="center">
+  <img src="docs/assets/home.png" alt="Home: a large playlist with Play and Show songs buttons, a row of recently played covers below it, and the floating player at the bottom" width="49%">
+  <img src="docs/assets/playlist.png" alt="A playlist's songs on the left and the play queue on the right, with the playing song marked in both, and the floating player at the bottom" width="49%">
+  <br>
+  <sub>Home, and a playlist with the queue open. The covers and names in these two are made up.</sub>
+</p>
+
 ## Try it
 
 You'll need CMake 3.25+, Ninja and Clang on Linux, or MSVC on Windows.
