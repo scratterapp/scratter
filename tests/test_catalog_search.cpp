@@ -1072,6 +1072,32 @@ TEST_CASE("with no token every lookup comes back not found, once", "[search][loo
     CHECK(server.requests() == 0);
 }
 
+TEST_CASE("names missing for want of a token are looked up once there is one (#880)",
+          "[search][lookup]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::vector<std::uint64_t> ids{1, 2};
+    const std::vector<std::uint64_t> all{3, 1, 2};
+    server.answer(songs_path(all), Answer{.body = songs_body(all)});
+    server.answer(songs_path(std::array<std::uint64_t, 1>{3}),
+                  Answer{.body = songs_body(std::array<std::uint64_t, 1>{3})});
+    server.answer(songs_path(ids), Answer{.body = songs_body(ids)});
+    Keyring keyring;
+    keyring.set_has_token(false);
+    CatalogSearch search{options_for(server), keyring.source(), {}};
+    search.lookup_songs(ids);
+    REQUIRE(wait_for_lookups(search, 2).size() == 2);
+    std::this_thread::sleep_for(50ms);
+    CHECK(keyring.reads() == 1); // it isn't read again just for them
+
+    keyring.set_has_token(true);
+    search.lookup_songs(std::array<std::uint64_t, 1>{3});
+    const auto got = wait_for_lookups(search, 3);
+    REQUIRE(got.size() == 3);
+    CHECK(std::ranges::all_of(got, [](const auto& song) { return song.found; }));
+    CHECK(keyring.reads() == 2);
+}
+
 TEST_CASE("the newest call's ids are sent first", "[search][lookup]") {
     TestServer server;
     REQUIRE(server.ok());

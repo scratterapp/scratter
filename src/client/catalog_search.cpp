@@ -218,6 +218,7 @@ struct CatalogSearch::Impl {
     };
     std::unordered_map<net::RequestId, Lookup> lookup_requests;
     std::vector<LookedUpSong> lookup_results;
+    std::vector<std::uint64_t> lookup_no_token; // asked for while there was no token
     struct Retry {
         std::uint64_t id = 0;
         std::chrono::steady_clock::time_point due;
@@ -372,6 +373,8 @@ struct CatalogSearch::Impl {
                 token_reads.fetch_sub(1, std::memory_order_release);
                 if (!read) {
                     const Lookup dropped = take_lookup_batch();
+                    lookup_no_token.insert(lookup_no_token.end(), dropped.ids.begin(),
+                                           dropped.ids.end());
                     lock.unlock();
                     if (term) {
                         fail(search, {SearchStatus::NoToken, read.error()});
@@ -386,6 +389,11 @@ struct CatalogSearch::Impl {
                     continue;
                 }
                 token = std::move(*read);
+                // Said to be not found for want of a token: now Apple can be asked.
+                for (const std::uint64_t id : std::exchange(lookup_no_token, {})) {
+                    lookup_wanted.push_back(id);
+                    lookup_waiting.insert(id);
+                }
             }
             if (!http) {
                 lock.unlock();
@@ -842,6 +850,7 @@ void CatalogSearch::set_storefront(std::string_view storefront) {
         impl_->lookup_seen.erase(id);
     }
     impl_->lookup_not_found.clear();
+    impl_->lookup_no_token.clear(); // they were all in lookup_not_found
     std::erase_if(impl_->lookup_results, [](const LookedUpSong& song) { return !song.found; });
 }
 
