@@ -6,7 +6,7 @@
 // needs (spec 3.1.1). Each page gets its own list:
 //
 //   any page          player.invalid           our own pages, served from
-//                                              memory (docs/CEF.md)
+//                                              memory (docs/PLAYER.md)
 //   the player page   *.apple.com              MusicKit JS, the Apple Music API,
 //                                              playback and its license server
 //                     *.mzstatic.com           Apple's cover art and other
@@ -15,21 +15,13 @@
 //     window          *.mzstatic.com           the same static files
 //                     *.cdn-apple.com          the sign-in pages' scripts and
 //                                              styles
-//   the test films    cdn.jsdelivr.net         Shaka Player
-//                     storage.googleapis.com   the films themselves
-//                     proxy.uat.widevine.com   the films' license server
 //
-// The films' hosts are kept off the player page's list on purpose: anyone can
-// publish on the first two, so a script on the player page could hand the
-// token to them in an address. And the films never need Apple's sites.
+// Everything else is refused, both as a page to go to and as something a page
+// asks for (WebView::Options::allows). Only https:// counts, on its usual
+// port. data: and blob: addresses don't leave the browser, so they're allowed:
+// MusicKit builds media streams out of blob: addresses.
 //
-// Everything else is refused, both as a page to go to (CefRequestHandler::
-// OnBeforeBrowse) and as something a page asks for (OnBeforeResourceLoad).
-// Only https:// counts, on its usual port. data: and blob: addresses don't
-// leave the browser, so they're allowed: MusicKit and Shaka build media
-// streams out of blob: addresses.
-//
-// No CEF types here, so the tests check the lists in every build. Reading
+// No browser types here, so the tests check the lists in every build. Reading
 // the host out of an address is common/https_url.hpp's.
 
 #include "common/https_url.hpp"
@@ -45,7 +37,6 @@ namespace am::daemon {
 // Which page the browser shows, and so which list applies.
 enum class PageSites : std::uint8_t {
     Player, // the Apple Music player page, with the developer token in reach
-    Film,   // the Widevine or clear test film
     SignIn, // Apple's sign-in window, which MusicKit opens from the player page
 };
 
@@ -65,8 +56,7 @@ inline constexpr std::array<std::string_view, 2> kPlayerDomains{"apple.com", "mz
 // Nor does it stop <link rel=preconnect> or WebRTC, which don't ask allows()
 // either (#531). In QtWebEngine a WebRTC switch and proxy rules stop those, but
 // the rules go when the person has a proxy we can't put in them
-// (qt_web_view_proxy.hpp). CEF only has the switch, which stops WebRTC over UDP:
-// preconnect and TURN over TCP still get out.
+// (qt_web_view_proxy.hpp).
 inline constexpr std::string_view kPlayerSitesPolicy =
     "default-src blob: data: 'unsafe-inline' 'unsafe-eval' https://apple.com https://*.apple.com "
     "https://mzstatic.com https://*.mzstatic.com";
@@ -74,13 +64,6 @@ inline constexpr std::string_view kPlayerSitesPolicy =
 // The sign-in window's sites, with every name under them.
 inline constexpr std::array<std::string_view, 3> kSignInDomains{"apple.com", "mzstatic.com",
                                                                 "cdn-apple.com"};
-
-// The test films' hosts, by their exact names only.
-inline constexpr std::array<std::string_view, 3> kFilmHosts{
-    "cdn.jsdelivr.net",
-    "storage.googleapis.com",
-    "proxy.uat.widevine.com",
-};
 
 // Whether `host` (a bare host name, no port) is on the list for `sites`.
 [[nodiscard]] constexpr bool is_allowed_host(std::string_view host, PageSites sites) noexcept {
@@ -106,19 +89,12 @@ inline constexpr std::array<std::string_view, 3> kFilmHosts{
             }
         }
         return false;
-    case PageSites::Film:
-        for (const std::string_view allowed : kFilmHosts) {
-            if (same_ignoring_case(host, allowed)) {
-                return true;
-            }
-        }
-        return false;
     }
     return false;
 }
 
-// Whether the browser may load `url`, a whole address as CEF gives it, while
-// it shows the page `sites` names.
+// Whether the browser may load `url`, a whole address, while it
+// shows the page `sites` names.
 [[nodiscard]] constexpr bool is_allowed_url(std::string_view url, PageSites sites) noexcept {
     using namespace common;
     // Schemes compare without case (Chromium hands them over in lower case

@@ -61,4 +61,5 @@ or the sound stops. `tools/soak/soak_silent.sh` is the same run on your machine.
 
 `tools/ci_report/ci_report.py` prints how long pull requests wait for CI, the slowest
 job and step, and how many jobs were flaky, for this week and the one before. Run it
-before and after a change meant to make CI faster.
+before and after a change meant to make CI faster. `.github/workflows/weekly-report.yml` puts the
+last week's numbers in its run summary every Monday, for merged pull requests and `main` only.

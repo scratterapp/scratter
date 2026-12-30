@@ -10,7 +10,6 @@ compile_commands.json
 *.user
 
 third_party/cef/*
-cef_binary_*
 [Ww]idevine[Cc]dm/
 *widevinecdm*
 
@@ -19,6 +18,9 @@ cef_binary_*
 *.p8
 *.pem
 .env*
+# Wrangler's local secrets and account data (tools/token_service/).
+.dev.vars*
+.wrangler/
 
 *.d
 *.slo

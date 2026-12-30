@@ -84,6 +84,22 @@ class Fetch(unittest.TestCase):
             found = ci_report.fetch_runs("a/b", self.SINCE, self.UNTIL)
         self.assertEqual([run["id"] for run, _ in found], [2])
 
+    def test_given_commits_only_their_pull_request_runs_and_main_are_asked_about(self):
+        def listed(number, event, sha):
+            return {"id": number, "status": "completed", "conclusion": "success", "run_attempt": 1, "event": event, "head_sha": sha}
+        runs = [listed(1, "pull_request", "last"), listed(2, "pull_request", "earlier"), listed(3, "push", "main")]
+        asked = []
+
+        def answer(path):
+            if "/jobs" not in path:
+                return {"workflow_runs": runs, "total_count": 3}
+            asked.append(path.split("/runs/")[1].split("/")[0])
+            return {"jobs": []}
+        with mock.patch.object(ci_report, "gh_api", answer):
+            found = ci_report.fetch_runs("a/b", self.SINCE, self.UNTIL, {"last"})
+        self.assertEqual([run["id"] for run, _ in found], [1, 3])
+        self.assertEqual(sorted(asked), ["1", "3"])
+
     def test_says_when_pull_requests_are_left_out(self):
         pull = {"merged_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z", "user": {"type": "User"}}
         for size, noted in ((100, True), (99, False)):
