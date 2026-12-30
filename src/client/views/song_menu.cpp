@@ -21,6 +21,16 @@ constexpr const char* kNewPlaylist = "New playlist\xE2\x80\xA6";
 
 std::string in_quotes(const std::string& name) { return "\xE2\x80\x9C" + name + "\xE2\x80\x9D"; }
 
+// For a new playlist that went without some of its songs.
+std::string left_out_text(std::size_t songs) {
+    if (songs == 0) {
+        return {};
+    }
+    return songs == 1
+               ? std::string{", without 1 song that Apple Music no longer has"}
+               : ", without " + std::to_string(songs) + " songs that Apple Music no longer has";
+}
+
 std::string_view shown_name(const net::Playlist& playlist) {
     return playlist.name.empty() ? std::string_view{"Untitled playlist"} : playlist.name;
 }
@@ -85,7 +95,8 @@ void SongMenu::follow(const DaemonState& state) {
             break;
         case SongAddStatus::Added:
             say(making_
-                    ? "Made " + in_quotes(adding_playlist_) + ". It can take a moment to show"
+                    ? "Made " + in_quotes(adding_playlist_) + left_out_text(add.left_out) +
+                          ". It can take a moment to show"
                     : "Added " + in_quotes(adding_title_) + " to " + in_quotes(adding_playlist_),
                 false);
             break;
@@ -97,8 +108,10 @@ void SongMenu::follow(const DaemonState& state) {
             break;
         case SongAddStatus::Unknown:
             // Never just "try again": it may already be there.
-            say(making_ ? "No clear answer from Apple. Press Refresh and look for " +
-                              in_quotes(adding_playlist_) + " before trying again"
+            say(making_ ? "No clear answer from Apple" +
+                              (add.message.empty() ? "" : " (" + add.message + ")") +
+                              ". Press Refresh and look for " + in_quotes(adding_playlist_) +
+                              " before trying again"
                         : "No clear answer from Apple. Look in " + in_quotes(adding_playlist_) +
                               " for " + in_quotes(adding_title_) + " before adding it again",
                 true);
