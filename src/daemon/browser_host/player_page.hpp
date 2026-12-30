@@ -471,7 +471,16 @@ function onTimeChanged() {
     askForSimilar();
   }
   takeOutNext();
+  askForNextLicence();
   onItemChanged();
+}
+
+// MusicKit asks for the next song's licence once, when its clock moves with less than 15 seconds
+// left. Right after a change of the next song it can still know only the old one: it asks for that
+// one's, and never for the new one's (#815). Its own check again at every move finds the new one,
+// and skips a licence it has asked for.
+function askForNextLicence() {
+  if (queued && ready && !endSent) songPlayer()?.onTimeUpdate?.();
 }
 
 // Takes the queued song out of MusicKit's queue, or MusicKit would move on to it
@@ -1165,8 +1174,10 @@ window.amSetUserToken = (token) => {
   if (music) queueUserToken();
 };
 
-// MusicKit's audio buffer, which has no public name. Its currentItem is the song it loads last.
-const songBuffer = () => music._playbackController?._mediaItemPlayback?._currentPlayer?._buffer;
+// MusicKit's player and its audio buffer, which have no public names. The buffer's currentItem is
+// the song it loads last.
+const songPlayer = () => music._playbackController?._mediaItemPlayback?._currentPlayer;
+const songBuffer = () => songPlayer()?._buffer;
 
 // Where the song starts on the audio element's clock. A song MusicKit joined on
 // to the one before starts where that one ended (#652). Without this, a joined

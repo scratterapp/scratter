@@ -2289,6 +2289,52 @@ test('MusicKit waiting at the end while paused or stopped does not end it (#815)
     }
 });
 
+// MusicKit's own check: it asks for the licence of the next song it knows, at the first move of its
+// clock with less than 15 seconds left, and then never again.
+function licences(music) {
+    const player = music._playbackController._mediaItemPlayback._currentPlayer;
+    const asked = [];
+    player.next = '2';
+    player.onTimeUpdate = function () {
+        if (!this.next || 200 - music.currentPlaybackTime >= 15) return;
+        if (!asked.includes(this.next)) asked.push(this.next); // it skips one it has asked for
+    };
+    return { player, asked };
+}
+
+test('a next song changed near the end gets its licence, whenever MusicKit knows it (#815)', async () => {
+    const { p, music, at } = await nearEnd(12);
+    const { player, asked } = licences(music);
+    p.page.amNext('3');
+    music.laters.at(-1).resolve();
+    await settle();
+    at(11); // MusicKit still knows only the old one
+    assert.deepEqual(asked, ['2']);
+    player.next = '3';
+    at(10);
+    at(9);
+    assert.deepEqual(asked, ['2', '3']);
+});
+
+test('MusicKit is not asked about a licence without a next song in its queue (#815)', async () => {
+    const { p, music, at } = await nearEnd(3.5);
+    const { asked } = licences(music);
+    p.page.amNext();
+    at(3);
+    assert.deepEqual(asked, []);
+    p.page.amNext('3'); // on its way into the queue
+    at(2);
+    assert.deepEqual(asked, []);
+});
+
+test('a MusicKit without that check plays on as before (#815)', async () => {
+    const { p, music, at } = await nearEnd(12);
+    at(11);
+    delete music._playbackController;
+    at(10);
+    assert.deepEqual(p.events().filter((line) => line.startsWith('am:error')), []);
+});
+
 test('a removed next song is taken out with its audio 4 seconds before the end (#706)', async () => {
     for (const start of [0, 300]) {
         const { p, music, at } = await nearEnd(8, start);
