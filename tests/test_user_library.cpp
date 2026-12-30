@@ -1015,11 +1015,54 @@ TEST_CASE("songs Apple no longer has are left out of a new playlist, and counted
         CHECK(server.last_request().ends_with(kAll));
         CHECK(lib.state().add.left_out == 0);
     }
-    SECTION("none of them, it says: all are sent, and Apple decides") {
-        server.answer(check_path(kSongs), Answer{.body = R"({"data":[]})"});
+    SECTION("none of them: no playlist is made") {
+        const bool not_found = GENERATE(true, false);
+        INFO(not_found);
+        server.answer(check_path(kSongs),
+                      not_found ? Answer{.status = 404} : Answer{.body = R"({"data":[]})"});
         make(kSongs);
-        CHECK(server.last_request().ends_with(kAll));
-        CHECK(lib.state().add.left_out == 0);
+        CHECK(server.requests() == 2); // the store and the question
+        CHECK(lib.state().add.status == SongAddStatus::NotAdded);
+        CHECK(lib.state().add.message == "Apple Music no longer has any of the songs");
+    }
+    SECTION("none of the songs in the second question") {
+        std::vector<std::uint64_t> many(am::net::kMaxSongIdsPerRequest + 2);
+        std::iota(many.begin(), many.end(), std::uint64_t{100});
+        const auto first = std::span<const std::uint64_t>{many}.first(many.size() - 2);
+        std::string body = R"({"data":[)" + song(first.front());
+        for (const std::uint64_t id : first.subspan(1)) {
+            body += ',';
+            body += song(id);
+        }
+        server.answer(check_path(first), Answer{.body = body + "]}"});
+        server.answer(check_path(std::span<const std::uint64_t>{many}.last(2)),
+                      Answer{.status = 404});
+        make(many);
+        CHECK(server.requests() == 4);
+        CHECK(lib.state().add.left_out == 2);
+        CHECK(server.last_request().ends_with(R"({"id":")" + std::to_string(first.back()) +
+                                              R"(","type":"songs"}]}}})"));
+    }
+    SECTION("only the last song is left to ask about") {
+        std::vector<std::uint64_t> many(am::net::kMaxSongIdsPerRequest + 1);
+        std::iota(many.begin(), many.end(), std::uint64_t{100});
+        const std::span<const std::uint64_t> all{many};
+        server.answer(check_path(all.first(many.size() - 1)), Answer{.status = 404});
+        SECTION("Apple has it") {
+            server.answer(check_path(all.last(1)),
+                          Answer{.body = R"({"data":[)" + song(many.back()) + "]}"});
+            make(many);
+            CHECK(server.requests() == 4);
+            CHECK(lib.state().add.left_out == many.size() - 1);
+            CHECK(server.last_request().ends_with(
+                R"("data":[{"id":")" + std::to_string(many.back()) + R"(","type":"songs"}]}}})"));
+        }
+        SECTION("Apple doesn't") {
+            server.answer(check_path(all.last(1)), Answer{.status = 404});
+            make(many);
+            CHECK(server.requests() == 3);
+            CHECK(lib.state().add.message == "Apple Music no longer has any of the songs");
+        }
     }
     SECTION("more than one question can hold") {
         std::vector<std::uint64_t> many(am::net::kMaxSongIdsPerRequest + 2);
