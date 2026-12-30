@@ -94,7 +94,8 @@ struct SlowDaemon {
     std::atomic<bool> quit_after_first_hello = false;
     std::atomic<bool> quit_before_later_hellos = false;
     int hellos = 0;
-    std::atomic<int> pauses = 0; // PauseReqs received, over every connection
+    std::atomic<bool> sends_address = true; // for a sign-in, which otherwise ends without one
+    std::atomic<int> pauses = 0;            // PauseReqs received, over every connection
 
     SlowDaemon(Reactor r, std::chrono::milliseconds s, bool h)
         : reactor(std::move(r)), stall(s), hung(h) {}
@@ -179,12 +180,31 @@ struct SlowDaemon {
                                           .revision = 5,
                                           .reserved = {}}));
             acknowledge(channel, request->seq_id, Opcode::QueueGetReq);
+        } else if (request->opcode == Opcode::AuthEscalationReq) {
+            using am::common::AuthState;
+            acknowledge(channel, request->seq_id, Opcode::AuthEscalationReq);
+            say_auth(channel, AuthState::SigningIn);
+            if (sends_address) {
+                (void)channel->send(am::common::encode_message(
+                    header(Opcode::SignInPageEvent),
+                    *am::common::make_sign_in_page(
+                        "http://127.0.0.1:50123/AAAAAAAAAAAAAAAAAAAAAA")));
+            } else {
+                say_auth(channel, AuthState::SignedOut);
+            }
         } else if (request->opcode == Opcode::PauseReq) {
             ++pauses;
             if (!hung) {
                 acknowledge(channel, request->seq_id, Opcode::PauseReq);
             }
         }
+    }
+
+    static void say_auth(IpcChannel* channel, am::common::AuthState state) {
+        (void)channel->send(am::common::encode_message(
+            header(Opcode::AuthStatusEvent),
+            am::common::AuthStatusBody{
+                .state = state, .problem = am::common::AuthProblem::None, .reserved = {}}));
     }
 
     static void acknowledge(IpcChannel* channel, std::uint64_t seq_id, Opcode opcode) {
@@ -264,6 +284,41 @@ TEST_CASE("a just-connected daemon that never answers is still given up on", "[d
         wait_for(l, [](const DaemonState& s) { return connected(s) && s.connection_count == 2; }));
     std::this_thread::sleep_for(100ms);
     CHECK(daemon->pauses.load() == 1);
+}
+
+TEST_CASE("a sign-in page's address is due from the click until it can't come any more (#853)",
+          "[daemon_link][auth]") {
+    const RuntimeDir dir;
+    const std::string name = unique_name();
+    auto daemon = SlowDaemon::start(name, 0ms, false);
+    auto link = DaemonLink::start(
+        {.name = name, .retry_interval = 100ms, .reply_timeout = 5s, .first_reply_timeout = 20s},
+        {});
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(wait_for(l, connected));
+    CHECK_FALSE(l.state().sign_in_page_due);
+
+    SECTION("it comes") {
+        l.sign_in();
+        CHECK(wait_for(l, [](const DaemonState& s) { return s.sign_in_page_count == 1; }));
+        CHECK_FALSE(l.state().sign_in_page_due);
+    }
+    SECTION("the sign-in ends without one") {
+        daemon->sends_address = false;
+        const RequestId asked = l.sign_in();
+        CHECK(outcome_of(l, asked) == CommandOutcome::Ok);
+        CHECK(wait_for(l, [](const DaemonState& s) {
+            return s.auth == am::common::AuthState::SignedOut && !s.sign_in_page_due;
+        }));
+        CHECK(l.state().sign_in_page_count == 0);
+    }
+    SECTION("the daemon is gone") {
+        daemon.reset();
+        CHECK(wait_for(l, [](const DaemonState& s) { return !connected(s); }));
+        CHECK(outcome_of(l, l.sign_in()) == CommandOutcome::NotConnected);
+        CHECK_FALSE(l.state().sign_in_page_due);
+    }
 }
 
 TEST_CASE("a QuitEvent before the hello is answered changes nothing (#803)", "[daemon_link]") {
