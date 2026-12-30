@@ -101,7 +101,8 @@ set(AM_TESTS
 # browser's files are and that its sandbox can start, test_secret_vault plays a
 # broken keyring on a private D-Bus bus,
 # test_device_reservation plays WirePlumber holding a sound card on one, and
-# test_signalfd_shutdown sends itself SIGINT and SIGTERM. test_posix_shm covers
+# test_signalfd_shutdown sends itself SIGINT and SIGTERM, and plays logind at a
+# logout (#649). test_posix_shm covers
 # the ways /dev/shm can refuse a mapping, and test_launch_ui what test_daemon's
 # MPRIS Raise doesn't reach in launch_ui(). test_flag_bits checks how the
 # Linux code tests and joins POSIX and PipeWire flags. test_loopback_peer_linux
@@ -214,6 +215,8 @@ if(LINUX)
     target_link_libraries(test_device_reservation PRIVATE PkgConfig::LIBSYSTEMD)
     # Plays a sound card that breaks, in place of alsa-lib's playback calls.
     target_link_libraries(test_alsa_recovery PRIVATE PkgConfig::ALSA)
+    # Plays a logout, in place of libsystemd's sd-login calls.
+    target_link_libraries(test_signalfd_shutdown PRIVATE PkgConfig::LIBSYSTEMD)
     # Plays a broken keyring with sd-bus, and resets libsecret between tests.
     target_link_libraries(test_secret_vault PRIVATE am_client_library am_client_search am_net
                                                     PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
