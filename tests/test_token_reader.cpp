@@ -109,9 +109,11 @@ TEST_CASE("asking again during a read reuses it, for the newest request", "[toke
     REQUIRE(result.has_value());
     CHECK(result->request == 2);
     // A second read could still be starting.
-    while (TokenReader::reads_under_way()) {
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (TokenReader::reads_under_way() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(1ms);
     }
+    CHECK_FALSE(TokenReader::reads_under_way());
     CHECK(reads == 1);
 }
 

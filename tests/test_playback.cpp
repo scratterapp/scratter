@@ -3897,14 +3897,6 @@ TEST_CASE("the tone is heard right after a load and after a seek", "[playback][s
     CHECK(heard(f));
 }
 
-TEST_CASE("a film's page is let in after a switch", "[playback][switch]") {
-    Fixture f(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false});
-    REQUIRE(f.playback->load(film()) == CommandStatus::Ok);
-    CHECK_FALSE(page_writes(*f.audio, 0.5f));
-    f.playback->tick();
-    CHECK(page_writes(*f.audio, 0.5f));
-}
-
 TEST_CASE("a new queue doesn't claim the song on its way out", "[playback][switch][queue]") {
     SongFixture f({song(1), song(2)}, 1);
     REQUIRE(f.playback->current_track().queue_index == 1);

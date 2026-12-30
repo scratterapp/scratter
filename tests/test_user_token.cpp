@@ -488,6 +488,7 @@ TEST_CASE("signing in works again after a sign-out during a refused save", "[use
     user_token.start_reading();
     REQUIRE(wait_for_finish(*reactor, user_token));
     REQUIRE(user_token.begin_sign_in());
+    (void)user_token.take_finished();
     REQUIRE(user_token.save_sign_in("first-token"));
     CHECK(user_token.sign_out() == CommandStatus::Ok);
     REQUIRE(wait_for_finish(*reactor, user_token));
@@ -498,6 +499,7 @@ TEST_CASE("signing in works again after a sign-out during a refused save", "[use
         saves->refuse = false;
     }
     REQUIRE(user_token.begin_sign_in());
+    (void)user_token.take_finished();
     REQUIRE(user_token.save_sign_in("second-token"));
     REQUIRE(wait_for_finish(*reactor, user_token));
     CHECK(user_token.state() == AuthState::SignedIn);
