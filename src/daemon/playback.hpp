@@ -45,6 +45,7 @@ enum class PageVerdict : std::uint8_t {
     Skip,
     Stop,
     Retry,
+    WaitForConnection,
     AddSimilar,
 };
 
@@ -69,6 +70,7 @@ struct PlaybackHooks {
     std::function<void()> problem_changed;
     // Without it, nothing settles. Tests set it to move time by hand.
     std::function<std::chrono::steady_clock::time_point()> now;
+    std::function<std::chrono::system_clock::time_point()> wall_now;
 };
 
 [[nodiscard]] constexpr PlaybackProblem problem_of(PageError error) noexcept {
@@ -97,6 +99,13 @@ inline constexpr std::chrono::milliseconds kEndOfSongMargin{500};
 // How long a page may say nothing before it's taken as hung (#425). Longer than a cold start: 15 s
 // for MusicKit JS, then configure().
 inline constexpr std::chrono::seconds kPageSilence{30};
+
+// A song the connection stopped goes on by itself if it's back within kReconnectLimit (#810).
+inline constexpr std::chrono::minutes kReconnectLimit{5};
+inline constexpr std::chrono::seconds kReconnectEvery{10};
+// Until a resumed song has played this long, the limit still counts from the first stop. Otherwise
+// a song that always fails at one spot would stop and start there for good.
+inline constexpr std::chrono::seconds kReconnectedAfter{30};
 
 struct PlaybackSetup {
     TrackSource first = TrackSource::Tone;
@@ -182,6 +191,9 @@ class Playback {
     void stop_song(PlaybackProblem why = PlaybackProblem::SongFailed);
     // Once per song, so a real outage can't loop.
     void retry_song();
+    // Stops the song, then tries it out of sight until it loads or kReconnectLimit is up. Anything
+    // the user does to what plays ends that.
+    void wait_for_connection();
     void next_or_stop();
     // Why the song asked for last isn't playing.
     [[nodiscard]] PlaybackProblem problem() const noexcept { return problem_; }
@@ -207,7 +219,7 @@ class Playback {
 
     bool on_signed_out();
 
-    [[nodiscard]] PageVerdict judge(const PageEvent& event) const noexcept;
+    [[nodiscard]] PageVerdict judge(const PageEvent& event) const;
     void take_song(PageTrack song);
 
   private:
@@ -224,6 +236,15 @@ class Playback {
     struct Seek {
         std::chrono::microseconds to;
         PlaybackState resume;
+    };
+
+    struct Outage {
+        std::chrono::steady_clock::time_point since;
+        // The steady clock stands still while a Linux machine sleeps.
+        std::chrono::system_clock::time_point wall_since;
+        std::chrono::microseconds at{0};
+        std::chrono::steady_clock::time_point next_try{};
+        bool trying = false;
     };
 
     [[nodiscard]] bool song_known() const noexcept {
@@ -245,9 +266,17 @@ class Playback {
     void end_song_if_stuck();
     void reload_page_if_silent();
     void find_similar_if_last();
+    void check_connection();
+    void end_outage() noexcept;
+    [[nodiscard]] bool outage_too_long() const;
+    [[nodiscard]] bool trying_again() const;
+    void play_on_after_outage();
+    [[nodiscard]] std::chrono::microseconds spot() const noexcept;
+    void start_seek(std::chrono::microseconds to, PlaybackState resume);
     void set_problem(PlaybackProblem problem);
     void sign_in_changed();
     [[nodiscard]] std::chrono::steady_clock::time_point now() const;
+    [[nodiscard]] std::chrono::system_clock::time_point wall_now() const;
     void request_song(bool again);
     [[nodiscard]] bool note_press();
 
@@ -295,6 +324,7 @@ class Playback {
     std::optional<std::chrono::steady_clock::time_point> silent_since_;
     std::optional<Switch> switching_;
     std::optional<Seek> seeking_;
+    std::optional<Outage> outage_;
 };
 
 } // namespace am::daemon
