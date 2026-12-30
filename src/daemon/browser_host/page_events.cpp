@@ -10,8 +10,10 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <optional>
 #include <ranges>
 #include <utility>
+#include <vector>
 
 namespace am::daemon {
 
@@ -94,6 +96,19 @@ using Result = std::expected<PageEvent, std::string_view>;
     return event;
 }
 
+// "ID ID..."
+[[nodiscard]] std::optional<std::vector<std::uint64_t>> song_ids(std::string_view text) {
+    std::vector<std::uint64_t> songs;
+    for (const auto word : std::views::split(text, ' ')) {
+        const auto id = catalog_id(std::string_view(word));
+        if (!id || songs.size() == kMaxPageSongs) {
+            return std::nullopt;
+        }
+        songs.push_back(*id);
+    }
+    return songs;
+}
+
 // am:similar LOAD ID ID...
 [[nodiscard]] Result similar(std::string_view rest) {
     const std::size_t load_end = rest.find(' ');
@@ -101,17 +116,34 @@ using Result = std::expected<PageEvent, std::string_view>;
     if (!load || load_end == std::string_view::npos) {
         return bad("am:similar needs the amLoad's number, then catalog ids");
     }
+    auto songs = song_ids(rest.substr(load_end + 1));
+    if (!songs) {
+        return bad("am:similar has something that isn't a catalog id, or too many");
+    }
+    if (songs->empty()) { // splitting nothing gives nothing, not an empty word
+        return bad("am:similar needs at least one catalog id");
+    }
     PageEvent event = event_of(PageEventKind::Similar);
     event.load = *load;
-    for (const auto word : std::views::split(rest.substr(load_end + 1), ' ')) {
-        const auto id = catalog_id(std::string_view(word));
-        if (!id || event.songs.size() == kMaxSimilarSongs) {
-            return bad("am:similar has something that isn't a catalog id, or too many");
-        }
-        event.songs.push_back(*id);
+    event.songs = std::move(*songs);
+    return event;
+}
+
+// am:station NUMBER [ID ID...]
+[[nodiscard]] Result station(std::string_view rest) {
+    const std::size_t number_end = rest.find(' ');
+    const auto number = load_number(rest.substr(0, number_end));
+    if (!number) {
+        return bad("am:station needs the amStation's number");
     }
-    if (event.songs.empty()) { // splitting nothing gives nothing, not an empty word
-        return bad("am:similar needs at least one catalog id");
+    PageEvent event = event_of(PageEventKind::Station);
+    event.load = *number;
+    if (number_end != std::string_view::npos) {
+        auto songs = song_ids(rest.substr(number_end + 1));
+        if (!songs || songs->empty()) {
+            return bad("am:station has something that isn't a catalog id, or too many");
+        }
+        event.songs = std::move(*songs);
     }
     return event;
 }
@@ -365,6 +397,9 @@ std::expected<PageEvent, std::string_view> parse_page_event(std::string_view lin
     }
     if (name == "similar") {
         return similar(rest);
+    }
+    if (name == "station") {
+        return station(rest);
     }
     return bad("unknown event");
 }

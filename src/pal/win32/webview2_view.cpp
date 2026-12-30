@@ -1259,7 +1259,15 @@ LRESULT Browser::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
             ::KillTimer(window_, kBrowserExitTimer);
             ::PostQuitMessage(0); // waited long enough for the browser
         } else if (wparam == kDrainTimer && !drain_schedule_.keep_running(drain_ring())) {
-            ::KillTimer(window_, kDrainTimer); // nothing for a while: pokes start it again
+            // Nothing for a while: a poke starts it again.
+            if (ring_) {
+                ring_->ask_for_poke();
+            }
+            if (drain_ring() == 0) {
+                ::KillTimer(window_, kDrainTimer);
+            } else {
+                drain_schedule_.poked();
+            }
         }
         return 0;
     case WM_CLOSE:

@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace am::daemon {
@@ -67,6 +68,10 @@ class BrowserHost {
     // Asks for songs like the one of `load`, for autoplay (#469). They come as a Similar event, or
     // not at all.
     void find_similar(std::uint64_t load);
+    // The page answers with a Station event of this number. Show the player page first.
+    void ask_station(std::string_view id, std::uint64_t number);
+    // That answer isn't wanted any more, so a page that loads again isn't asked for it either.
+    void drop_station(std::uint64_t number);
 
     // Empty when signed out, so songs play as previews. `token` is moved from; false if it isn't a
     // token.

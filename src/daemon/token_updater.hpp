@@ -515,9 +515,25 @@ class TokenUpdater {
 
         [[nodiscard]] std::optional<net::TokenVerdict>
         try_at_apple(const net::DeveloperToken& token) {
-            auto request = net::token_test_request(token.text, setup_.apple_origin);
-            request.timeout = kAppleTimeout;
-            const auto answer = ask(std::move(request));
+            const auto ask_apple = [&] {
+                auto request = net::token_test_request(token.text, setup_.apple_origin);
+                request.timeout = kAppleTimeout;
+                return ask(std::move(request));
+            };
+            auto answer = ask_apple();
+            // Some of Apple's servers answer 401 for a good token (#406), so a first 401 is asked
+            // again, unless the token has run out by Apple's clock.
+            if (answer && answer->verdict == net::TokenVerdict::Refused &&
+                token.expires_at >
+                    answer->server_time.value_or(
+                        std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()) +
+                        clock_error_)) {
+                {
+                    std::unique_lock lock(shared_->mutex);
+                    shared_->changed.wait_for(lock, kAskAgain, [&] { return shared_->stopping; });
+                }
+                answer = ask_apple(); // nothing once stopping
+            }
             if (!answer) {
                 return std::nullopt;
             }
@@ -622,6 +638,8 @@ class TokenUpdater {
         static constexpr std::size_t kMostBytes = std::size_t{16} * 1024;
         // A song waits meanwhile.
         static constexpr std::chrono::milliseconds kAppleTimeout{std::chrono::seconds{4}};
+        // How long after a 401 Apple is asked once more.
+        static constexpr std::chrono::milliseconds kAskAgain{std::chrono::seconds{1}};
         static constexpr std::chrono::milliseconds kLookAtClocks{std::chrono::minutes{1}};
 
         std::shared_ptr<Shared> shared_;

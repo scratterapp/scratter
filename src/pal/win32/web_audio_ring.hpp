@@ -10,12 +10,16 @@
 //   16     write index (writer, own cache line)
 //   17     dropped frames (writer, untrusted/log-only)
 //   32     read index (reader, own cache line)
-//   48     poke pending (set by writer, cleared by reader)
+//   48     poke pending (set by writer, cleared by reader before it rests)
 //
-// Indexes wrap at 2^32. Reader clears poke before loading write (seq_cst) so
+// While the view drains on DrainSchedule's timer the poke stays pending, so the
+// writer sends none: each postMessage() leaves an object behind in the worklet's
+// thread, which hardly ever collects them (#861).
+//
+// Indexes wrap at 2^32. Reader clears poke before a last drain (seq_cst) so
 // overlapping write/drain sees at least one side. Because the page's buffer is
 // a plain ArrayBuffer (JS doesn't guarantee cross-process Atomics ordering on
-// it), the writer also pokes past half-full and view drains on DrainSchedule.
+// it), the writer also pokes past half-full.
 // The renderer is untrusted: out-of-range write indexes reset the ring, and
 // samples are sanitized to [-1, 1]. Nothing here allocates, locks, or syscalls.
 
@@ -112,8 +116,11 @@ class RingReader {
         return reader;
     }
 
+    // The next write pokes. Before the drains stop, and followed by one more, so a write from
+    // just before isn't left waiting.
+    void ask_for_poke() const noexcept { word(kPokeWord).store(0, std::memory_order_seq_cst); }
+
     template <typename Deliver> std::size_t drain(Deliver deliver) noexcept AM_NONBLOCKING {
-        word(kPokeWord).store(0, std::memory_order_seq_cst);
         const std::uint32_t write = word(kWriteWord).load(std::memory_order_seq_cst);
         const std::uint32_t available = write - read_;
         if (available > kCapacityFrames) {

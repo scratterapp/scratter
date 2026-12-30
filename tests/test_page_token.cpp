@@ -98,6 +98,25 @@ TEST_CASE("Apple refusing the page's token takes it away", "[page-token]") {
     CHECK_FALSE(page.token.has_value());
 }
 
+TEST_CASE("a token that ends sooner replaces one Apple refused", "[page-token]") {
+    Page page;
+    const std::string sooner = token_until(kNow + days{5});
+    REQUIRE(page.page_token.give(token_until(kNow + days{6}), 5));
+    SECTION("but not one it takes") {
+        (void)page.saved(sooner);
+        const auto found = page.page_token.found(nothing_saved(7), kNow);
+        REQUIRE(found.has_value());
+        CHECK_FALSE(found->token.has_value());
+    }
+    SECTION("so the next song gets it") {
+        page.page_token.heard(refusal(5));
+        (void)page.saved(sooner);
+        const auto found = page.page_token.found(nothing_saved(7), kNow);
+        REQUIRE(found.has_value());
+        CHECK(found->token == sooner);
+    }
+}
+
 TEST_CASE("what isn't about the page's token leaves it there", "[page-token]") {
     Page page;
     REQUIRE(page.page_token.give(token_until(kNow + days{6}), 5));

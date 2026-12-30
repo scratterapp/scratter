@@ -250,6 +250,27 @@ TEST_CASE("am:track refuses a line that isn't exactly right", "[page]") {
                     .has_value());
 }
 
+TEST_CASE("am:station reads its number and the songs, if there are any (#484)", "[page]") {
+    const PageEvent event = parsed("am:station 3 1440833098 5");
+    CHECK(event.kind == PageEventKind::Station);
+    CHECK(event.load == 3);
+    CHECK(event.songs == std::vector<std::uint64_t>{1440833098, 5});
+    CHECK(parsed("am:station 3").songs.empty());
+
+    for (const char* line : {"am:station", "am:station ", "am:station x", "am:station 0",
+                             "am:station 3 ", "am:station 3 x", "am:station 3 5 "}) {
+        INFO(line);
+        CHECK_FALSE(parse_page_event(line).has_value());
+    }
+
+    std::string most = "am:station 3";
+    for (std::size_t i = 0; i < am::daemon::kMaxPageSongs; ++i) {
+        most += " 7";
+    }
+    CHECK(parsed(most).songs.size() == 50); // kStationSongs in player_page.hpp
+    CHECK_FALSE(parse_page_event(most + " 7").has_value());
+}
+
 TEST_CASE("am:similar reads the load and the songs (#469)", "[page]") {
     const PageEvent event = parsed("am:similar 12 1440833098 5");
     CHECK(event.kind == PageEventKind::Similar);
@@ -266,10 +287,10 @@ TEST_CASE("am:similar reads the load and the songs (#469)", "[page]") {
     }
 
     std::string most = "am:similar 1";
-    for (std::size_t i = 0; i < am::daemon::kMaxSimilarSongs; ++i) {
+    for (std::size_t i = 0; i < am::daemon::kMaxPageSongs; ++i) {
         most += " 7";
     }
-    CHECK(parsed(most).songs.size() == am::daemon::kMaxSimilarSongs);
+    CHECK(parsed(most).songs.size() == am::daemon::kMaxPageSongs);
     CHECK_FALSE(parse_page_event(most + " 7").has_value());
 }
 

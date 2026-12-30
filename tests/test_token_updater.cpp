@@ -27,6 +27,7 @@ namespace {
 using namespace std::chrono_literals;
 using am::daemon::TokenUpdater;
 using am::daemon::UpdateRetry;
+using am::test::Answer;
 using am::test::TestServer;
 using std::chrono::days;
 using std::chrono::sys_seconds;
@@ -302,6 +303,85 @@ TEST_CASE("a saved token only goes early if Apple refuses it", "[token-updater]"
         CHECK(site.check_once() == Outcome::UpToDate);
         CHECK(site.keyring->saves == 0);
     }
+}
+
+TEST_CASE("a saved token is only refused if Apple says so twice (#406)", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    const std::vector<std::pair<std::string, std::string>> date{{"Date", http_date(now())}};
+    const std::string saved = token_until(now() + days{6});
+    const std::string fresh = token_until(now() + days{7});
+    site.keyring->token = saved;
+    site.server.answer("/token", {.body = fresh, .headers = date});
+    site.server.answer_requests_with(saved, {.status = 401});
+    Checks checks(site.setup());
+    REQUIRE(site.server.wait_for_requests(1, 10s));
+    CHECK_FALSE(site.server.wait_for_requests(2, 500ms)); // not at once
+    auto outcome = Outcome::UpToDate;
+    bool works = true;
+    int requests = 2; // the saved one, twice
+    SECTION("then it takes it") {
+        site.server.answer_requests_with(saved, {.status = 200, .headers = date});
+    }
+    SECTION("then it refuses it again") {
+        outcome = Outcome::Saved;
+        requests = 4; // and the download, then about that one
+    }
+    SECTION("then it doesn't answer") {
+        site.server.answer_requests_with(saved, {.hang_up = true});
+        works = false;
+        requests = 4;
+    }
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    CHECK(first->outcome == outcome);
+    CHECK(first->token_works == works);
+    CHECK(site.keyring->saved() == (outcome == Outcome::Saved ? fresh : saved));
+    CHECK(site.server.requests() == requests);
+}
+
+TEST_CASE("a downloaded token is only refused if Apple says so twice (#406)", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    const std::string fresh = token_until(now() + days{7});
+    // With a date, or Apple gets a request without a token too, for its clock.
+    site.server.answer("/token", {.body = fresh, .headers = {{"Date", http_date(now())}}});
+    site.server.answer_requests_with(fresh, {.status = 401});
+    Checks checks(site.setup());
+    REQUIRE(site.server.wait_for_requests(2, 10s)); // the download, then about it
+    auto outcome = Outcome::Saved;
+    auto problem = PlaybackProblem::None;
+    SECTION("then it takes it") { site.server.answer_requests_with(fresh, {.status = 200}); }
+    SECTION("then it refuses it again") {
+        outcome = Outcome::Failed;
+        problem = PlaybackProblem::AccessRefused;
+    }
+    SECTION("then it doesn't answer") {
+        site.server.answer_requests_with(fresh, {.hang_up = true});
+        outcome = Outcome::Failed;
+        problem = PlaybackProblem::NoConnection;
+    }
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    CHECK(first->outcome == outcome);
+    CHECK(first->problem == problem);
+    CHECK(site.keyring->saves == (outcome == Outcome::Saved ? 1 : 0));
+    CHECK(site.server.requests() == 3);
+}
+
+TEST_CASE("a saved token that has run out isn't asked about again (#406)", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    site.server.answer("/token", {.status = 503});
+    Answer refusal{.status = 401};
+    SECTION("by the PC's clock") { site.keyring->token = token_until(now() - 1h); }
+    SECTION("by Apple's") {
+        site.keyring->token = token_until(now() + days{10});
+        refusal.headers = {{"Date", http_date(now() + days{20})}};
+    }
+    site.server.answer_requests_with(*site.keyring->token, refusal);
+    CHECK(site.check_once() == Outcome::Failed);
+    CHECK(site.server.requests() == 2); // the saved one once, and the download
 }
 
 TEST_CASE("the keyring stays closed while the saved token is fine", "[token-updater]") {
@@ -665,6 +745,7 @@ TEST_CASE("a token is downloaded only when the saved one won't do", "[token-upda
     SECTION("with 5 days left") { site.keyring->token = token_until(now() + days{5}); }
     SECTION("when Apple refuses it") {
         site.server.answer_requests_with(*site.keyring->token, {.status = 401});
+        asked_apple = 3; // twice about the refused one
     }
     SECTION("when Apple doesn't answer about it") {
         site.server.answer_requests_with(*site.keyring->token, {.hang_up = true});
@@ -811,6 +892,23 @@ TEST_CASE("quitting doesn't wait for a slow answer from Apple", "[token-updater]
     CHECK(std::chrono::steady_clock::now() - before < 5s);
     CHECK(thread_ends());
     CHECK(site.keyring->saves == 0);
+}
+
+TEST_CASE("quitting doesn't wait to ask Apple again (#406)", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    site.keyring->token = token_until(now() + days{6});
+    site.server.answer("/v1/test", {.status = 401});
+    std::chrono::steady_clock::time_point before;
+    {
+        const Checks checks(site.setup());
+        REQUIRE(site.server.wait_for_requests(1, 10s));
+        std::this_thread::sleep_for(200ms); // the answer arrives, and the wait begins
+        before = std::chrono::steady_clock::now();
+    }
+    CHECK(std::chrono::steady_clock::now() - before < 500ms);
+    CHECK(thread_ends());
+    CHECK(site.server.requests() == 1);
 }
 
 TEST_CASE("quitting doesn't wait for the keyring's password prompt", "[token-updater]") {
