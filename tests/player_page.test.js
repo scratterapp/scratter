@@ -1041,13 +1041,54 @@ test('after a refused developer token, a new one plays and is the one asked abou
     assert.equal(p.events().at(-1), 'am:error 2 other Something broke');
 });
 
-test('a load that fails with a good developer token, or no answer, keeps its own error', async () => {
+// What MusicKit reports when the licence's request gets no answer.
+const kNoLicenceAnswer = { errorCode: 'MEDIA_SESSION',
+                           message: 'MEDIA_KEY: TypeError: Failed to fetch' };
+
+test('a licence or a part of the song that didn\'t arrive is a network error (#810)', async () => {
+    const noPart = { errorCode: 'MEDIA_SESSION', message: 'loadSegmentError' };
+    const answers = [
+        [(ask) => ask.reject(new TypeError('Failed to fetch')), 'network'],
+        [(ask) => ask.resolve({ status: 200 }), 'network'], // back by the time the page asks
+        [refuseToken, 'token'], // a 401 without CORS headers fails to fetch too
+    ];
+    for (const error of [kNoLicenceAnswer, noPart]) {
+        for (const [answer, kind] of answers) {
+            const p = openPage();
+            const music = await configure(p);
+            p.page.amLoad('1', '1');
+            await load(music);
+            music.fire('mediaPlaybackError', error);
+            await settle();
+            answer(p.asks[0]);
+            await settle();
+            assert.equal(p.events().at(-1), `am:error 1 ${kind} MEDIA_SESSION: ${error.message}`);
+        }
+    }
+});
+
+test('any other failure is a network error only if Apple can\'t be reached (#810)', async () => {
+    const refused = { errorCode: 'MEDIA_LICENSE', description: 'refused' };
+    const errors = [[refused, 'license MEDIA_LICENSE: refused', 'network MEDIA_LICENSE: refused'],
+                    [new Error('Something broke'), 'other Something broke',
+                     'network Something broke']];
+    for (const [error, reached, unreached] of errors) {
+        for (const online of [true, false]) {
+            const p = openPage();
+            await failLoad(p, error);
+            if (online) p.asks[0].resolve({ status: 200 }); else p.asks[0].reject(new Error('no'));
+            await settle();
+            assert.equal(p.events().at(-1), `am:error 1 ${online ? reached : unreached}`);
+        }
+    }
+});
+
+test('a load that fails with a good developer token keeps its own error', async () => {
     const answers = [
         (ask) => ask.resolve({ status: 200 }),
         (ask) => ask.resolve({ status: 403 }),
         (ask) => ask.resolve({ status: 404 }), // the address is gone
         (ask) => ask.resolve({ status: 500 }),
-        (ask) => ask.reject(new Error('The operation timed out.')),
     ];
     for (const answer of answers) {
         const p = openPage();
@@ -1208,7 +1249,7 @@ test('a song that goes silent as MusicKit drops the sign-in is am:error sign-in 
     for (const [i, start] of drops.entries()) {
         for (const [answer, kind] of [
             [(ask) => ask.resolve({ status: 200 }), 'sign-in'],
-            [(ask) => ask.reject(new Error('The operation timed out.')), null],
+            [(ask) => ask.reject(new Error('The operation timed out.')), 'network'],
             [(ask) => ask.resolve({ status: 500 }), null],
         ]) {
             const p = openPage();
@@ -1278,6 +1319,97 @@ test('a song that silently doesn\'t start with a refused developer token is am:e
         await settle();
         assert.equal(p.events().at(-1),
                      'am:error 1 token NOT_STARTED: MusicKit did not start the song');
+    }
+});
+
+test('a MusicKit that can\'t be set up keeps its own error', async () => {
+    const p = openPage();
+    p.page.amConfigure('developer-token');
+    p.page.amLoad('1', '1');
+    await settle();
+    p.configures[0].reject(new Error('Something broke'));
+    await settle();
+    assert.deepEqual(p.asks, []);
+    assert.deepEqual(p.events(), ['am:error 1 other Something broke']);
+});
+
+test('a song that silently doesn\'t start while Apple can\'t be reached is am:error network (#810)',
+     async () => {
+    const p = openPage();
+    await loadSilently(p);
+    p.asks[0].reject(new TypeError('Failed to fetch'));
+    await settle();
+    assert.equal(p.events().at(-1),
+                 'am:error 1 network NOT_STARTED: MusicKit did not start the song');
+});
+
+test('a song that\'s silent for 15 seconds is am:error network (#810)', async () => {
+    const silences = [
+        [S.paused, async () => {}], // play() never gets anywhere
+        [S.playing, async (music, p) => { // the connection goes later on
+            music.state(S.playing);
+            p.runTimers(15000);
+            music.state(S.waiting);
+        }],
+    ];
+    for (const [state, quiet] of silences) {
+        const p = openPage();
+        const music = await configure(p);
+        music.playbackState = state;
+        music.starting = deferred();
+        p.page.amLoad('1', '1');
+        await load(music);
+        await quiet(music, p);
+        p.runTimers(15000);
+        await settle();
+        assert.equal(p.events().at(-1), 'am:error 1 network no sound for 15 seconds');
+    }
+});
+
+test('silence that\'s meant or over by then is no error (#810)', async () => {
+    const changes = [
+        (p, music) => music.state(S.playing),
+        (p, music) => { p.page.amPause(); music.state(S.paused); },
+        (p, music) => { p.page.amStop(); music.state(S.stopped); },
+        (p, music) => music.state(S.ended),
+        (p) => p.page.amLoad('2', '2'),
+        (p) => p.page.amConfigure('new-developer-token'),
+    ];
+    for (const change of changes) {
+        const p = openPage();
+        const music = await configure(p);
+        p.page.amLoad('1', '1');
+        await load(music);
+        music.state(S.waiting);
+        change(p, music);
+        p.runTimers(15000);
+        await settle();
+        assert.deepEqual(p.events().filter((line) => line.startsWith('am:error')), []);
+    }
+});
+
+test('a song loaded while stopped needs Apple\'s answer, not only the cache\'s (#810)', async () => {
+    const cases = [
+        [takeToken, 1, 'am:state stopped'],
+        [(p) => p.asks[0].reject(new TypeError('Failed to fetch')), 0,
+         'am:error 1 network no answer from Apple Music'],
+        [(p) => refuseToken(p.asks[0]), 0,
+         'am:error 1 token Apple refused the developer token'],
+        [(p) => p.asks[0].resolve({ status: 429 }), 0,
+         'am:error 1 too-many-requests Apple Music said too many requests'],
+    ];
+    for (const [answer, tracks, last] of cases) {
+        const p = openPage();
+        const music = await configure(p);
+        p.page.amLoad('1', '1');
+        p.page.amStop();
+        await load(music);
+        assert.equal(p.tracks().length, 0);
+        await answer(p);
+        await settle();
+        p.runTimers(2000);
+        assert.equal(p.tracks().length, tracks);
+        assert.equal(p.events().at(-1), last);
     }
 });
 
@@ -1357,6 +1489,32 @@ test('a 429 when the page asks about the developer token counts too (#825)', asy
     p.asks[0].resolve({ status: 429 });
     await settle();
     assert.equal(p.events().at(-1), 'am:error 1 too-many-requests Something broke');
+});
+
+test('a 429 error emits too-many-requests, not network (#810, #825)', async () => {
+    const noPart = { errorCode: 'MEDIA_SESSION', message: 'loadSegmentError' };
+    for (const error of [kNoLicenceAnswer, noPart]) {
+        const p = openPage();
+        const music = await configure(p);
+        p.page.amLoad('1', '1');
+        await load(music);
+        await answerMusicKit(p, 429);
+        music.fire('mediaPlaybackError', error);
+        await settle();
+        assert.deepEqual(p.asks, []);
+        assert.equal(p.events().at(-1),
+                     `am:error 1 too-many-requests MEDIA_SESSION: ${error.message}`);
+    }
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    music.fire('mediaPlaybackError', kNoLicenceAnswer);
+    await settle();
+    p.asks[0].resolve({ status: 429 });
+    await settle();
+    assert.equal(p.events().at(-1),
+                 `am:error 1 too-many-requests MEDIA_SESSION: ${kNoLicenceAnswer.message}`);
 });
 
 test('a song that silently doesn\'t start after a 429 says so (#825)', async () => {
@@ -1625,6 +1783,7 @@ test('amPause and amStop on a loaded song pause and stop MusicKit, not before', 
     assert.equal(music.paused, 0);
     assert.equal(music.stopped, 0);
     await load(music);
+    await takeToken(p);
     assert.equal(music.played, 0);
     assert.deepEqual(p.events(), ['am:ready', 'am:state stopped']);
     p.page.amPause();
@@ -2604,22 +2763,26 @@ test('the song Next went to is am:error token too, when the one after it is refu
     assert.deepEqual(errors(p), ['am:error 2 token STOPPED: MusicKit stopped the song']);
 });
 
-test('a song MusicKit stops with a good developer token, or no answer, is no error', async () => {
-    const answers = [
-        (ask) => ask.resolve({ status: 200 }),
-        (ask) => ask.reject(new Error('offline')),
-    ];
-    for (const answer of answers) {
-        const p = openPage();
-        const music = await playWithNext(p);
-        music.state(S.stopped);
-        await settle();
-        answer(p.asks[0]);
-        await settle();
-        music.state(S.playing);
-        assert.deepEqual(p.events().slice(-2), ['am:state stopped', 'am:state playing']);
-        assert.deepEqual(errors(p), []);
-    }
+test('a song MusicKit stops with a good developer token is no error', async () => {
+    const p = openPage();
+    const music = await playWithNext(p);
+    music.state(S.stopped);
+    await settle();
+    p.asks[0].resolve({ status: 200 });
+    await settle();
+    music.state(S.playing);
+    assert.deepEqual(p.events().slice(-2), ['am:state stopped', 'am:state playing']);
+    assert.deepEqual(errors(p), []);
+});
+
+test('a song MusicKit stops while Apple can\'t be reached is am:error network (#810)', async () => {
+    const p = openPage();
+    const music = await playWithNext(p);
+    music.state(S.stopped);
+    await settle();
+    p.asks[0].reject(new Error('offline'));
+    await settle();
+    assert.deepEqual(errors(p), ['am:error 1 network STOPPED: MusicKit stopped the song']);
 });
 
 test('a stop that is over, or that was asked for, by Apple\'s answer is no error', async () => {
@@ -3693,6 +3856,7 @@ const kStuck = 15000;
 test('a load waits for the stop before it to finish', async () => {
     const p = openPage();
     const music = await configure(p);
+    p.page.amPause();
     p.page.amLoad('1', '1');
     await load(music);
     music.stopping = deferred();
@@ -3705,6 +3869,7 @@ test('a load waits for the stop before it to finish', async () => {
     await settle();
     assert.equal(music.queues.length, 2);
     await load(music);
+    await takeToken(p);
     assert.equal(p.tracks().length, 0);
     p.runTimers(2000);
     assert.equal(p.tracks().at(-1).load, '2');
@@ -3885,7 +4050,9 @@ test('amStation asks a MusicKit of its own, in a hidden frame, and leaves the so
     const music = await configure(p);
     p.page.amLoad('1', '1');
     await load(music);
+    const timers = p.pending(15000); // the song's own
     p.page.amStation('ra.5', '3');
+    assert.equal(p.pending(15000), timers + 1);
     await settle();
     const frame = p.frames[0];
     assert.equal(frame.style.display, 'none');
@@ -3899,7 +4066,7 @@ test('amStation asks a MusicKit of its own, in a hidden frame, and leaves the so
     assert.deepEqual(station.asked, Array(3).fill({ station: 'ra.5', startPlaying: false }));
     assert.deepEqual(stations(p), ['am:station 3 21 22 23 24']);
     assert.equal(frame.inPage, false);
-    assert.equal(p.pending(15000), 0);
+    assert.equal(p.pending(15000), timers);
     assert.deepEqual(music.calls, ['setQueue']);
 });
 

@@ -8,7 +8,7 @@ inline constexpr std::string_view kPlayerUrl = "https://player.invalid/player.ht
 
 // AM_APP_NAME (the root CMakeLists.txt) is the name MusicKit shows Apple as the
 // app's; it's spliced in between the first two pieces. The script is split
-// nine times more, since Visual Studio 2022 takes at most 16 KB in one string
+// eight times more, since Visual Studio 2022 takes at most 16 KB in one string
 // literal (C2026, and CI's newer one doesn't mind); the pieces join with nothing
 // in between.
 inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
@@ -169,11 +169,11 @@ let appliedToken = '';    // the one of those MusicKit has been given; '' none
 let turn = Promise.resolve(); // done once the MusicKit calls so far that stop or change the song are
 let stuck = 0;            // how many of those are past kCallLimitSeconds
 let tokenApplied = Promise.resolve(); // the sign-in changes queued so far; a load waits for them
-
-const errorCode = (error) =>
-  String(error?.errorCode ?? error?.code ?? error?.name ?? '').toUpperCase();
 )html"
                                                 R"html(
+const errorCode = (error) =>
+  String(error?.errorCode ?? error?.code ?? error?.name ?? '').toUpperCase();
+
 // Sorts a MusicKit error into one of the contract's kinds by its code.
 function errorKind(error) {
   const code = errorCode(error);
@@ -206,8 +206,13 @@ function sayError(number, kind, error) {
 async function songError(mine, error, kind = songErrorKind(error)) {
   if (mine !== loads || errorSent === mine) return;
   errorSent = mine;
-  if ((kind === 'other' || kind === 'license') && !tooMany() && await askApple() === 401) {
-    kind = 'token';
+  if ((kind === 'other' || kind === 'license') && !tooMany()) {
+    const status = await askApple();
+    // A failed request keeps its text when the connection is back before Apple is asked (#810).
+    const text = `${error?.description} ${error?.message}`;
+    const failed = /Failed to fetch|loadSegmentError/.test(text);
+    if (status === 401) kind = 'token';
+    else if (!tooMany() && (status === null || failed)) kind = 'network';
   } else if (kind === 'refused') {
     kind = await refusedKind();
   }
@@ -221,8 +226,7 @@ async function songError(mine, error, kind = songErrorKind(error)) {
   }
   sayError(songLoad, kind, error);
 }
-)html"
-                                                R"html(
+
 // What Apple says about the developer token: the answer's status, 401 when it refuses
 // the token, or null without an answer. When it answers a load with 401,
 // MusicKit's error doesn't say so: it's a TypeError, REQUEST_ERROR for an empty
@@ -231,6 +235,7 @@ async function songError(mine, error, kind = songErrorKind(error)) {
 // answered from a cache, with 200 for any token. Not through music.api, which
 // keeps the token it had before a second amConfigure().
 async function askApple() {
+  if (!music) return 0; // no token to ask with
   if (tokenRanOut()) return 401;
   try {
     const answer = await fetch('https://api.music.apple.com/v1/test', {
@@ -396,6 +401,7 @@ const stuckAtEnd = () =>
 // Turns MusicKit's play state into the contract's am:state and am:ended.
 function onPlaybackState(state) {
   const S = MusicKit.PlaybackStates;
+  watchSilence();
   if (state === S.playing) {
     // MusicKit ignores a pause() while it's still starting the song, and plays on (#798).
     if (ready && wanted === 'pause') pause();
@@ -718,6 +724,22 @@ async function load() {
     songError(mine, e);
     return;
   }
+  // The daemon tries a lost connection with the page stopped, and am:track says it's back. But the
+  // song's details can come from the browser's cache (#810).
+  if (!started && wanted === 'stop' && mine !== stopLoad) {
+    const status = await askApple();
+    if (status === 401 || status === null) {
+      const refused = status === 401;
+      songError(mine, refused ? new Error('Apple refused the developer token')
+                              : new Error('no answer from Apple Music'),
+                refused ? 'token' : 'network');
+      return;
+    }
+    if (tooMany()) {
+      songError(mine, new Error('Apple Music said too many requests'), 'too-many-requests');
+      return;
+    }
+  }
   if (mine !== loads) return; // a newer load took over
   if (!started && !atEnd && seekTo !== startAt) { // an amSeek() came meanwhile
     load();
@@ -809,6 +831,7 @@ async function play() {
     if (!moving && paused) play();
   };
   if (wouldDrop('play', again)) return;
+  watchSilence();
   const start = music.play();
   starting = start;
   answered = false;
@@ -824,14 +847,14 @@ async function play() {
   checkSilent(mine, kNotStarted);
 }
 
-// Apple's cache can give a song's details whatever the token, and when Apple
-// then refuses to play it, MusicKit gives no error: play() and
-// changeToMediaAtIndex() succeed, and nothing plays (#767). They also answer
-// early when MusicKit is still busy with another call, and quick presses can
-// stop a good song for a moment. So silence is only an error if Apple refuses
-// the token, takes it and MusicKit has dropped the sign-in, or has just answered 429
-// and the song is still silent a second later: the 429 can be about the next song,
-// which MusicKit fetches ahead.
+// A cache can give a song's details whatever the token, and offline too. When
+// Apple then refuses to play it or can't be reached, MusicKit gives no error:
+// play() and changeToMediaAtIndex() succeed, and nothing plays (#767, #810).
+// They also answer early when MusicKit is still busy with another call, and
+// quick presses can stop a good song for a moment. So silence is only an error
+// if Apple refuses the token, can't be reached, takes the token and MusicKit has
+// dropped the sign-in, or has just answered 429 and the song is still silent a
+// second later: the 429 can be about the next song, which MusicKit fetches ahead.
 async function checkSilent(mine, error) {
   const S = MusicKit.PlaybackStates;
   const silent = () => mine === loads && wanted === 'play' &&
@@ -845,7 +868,28 @@ async function checkSilent(mine, error) {
   }
   const kind = await refusedKind();
   if (!silent()) return;
-  if (kind === 'token' || (kind === 'sign-in' && signInDropped())) songError(mine, error, kind);
+  if (kind === 'token' || kind === 'network' || (kind === 'sign-in' && signInDropped())) {
+    songError(mine, error, kind);
+  }
+}
+
+// MusicKit says nothing when a request hangs, or while it's silent after a failed one (#810). So a
+// song that should play but hasn't for this long counts as a lost connection.
+let silence = null;
+
+function watchSilence() {
+  clearTimeout(silence);
+  if (!music || wanted !== 'play' || endSent ||
+      music.playbackState === MusicKit.PlaybackStates.playing) {
+    return;
+  }
+  const mine = loads;
+  silence = setTimeout(() => {
+    if (mine === loads && wanted === 'play' && !endSent &&
+        music?.playbackState !== MusicKit.PlaybackStates.playing) {
+      songError(mine, new Error(`no sound for ${kCallLimitSeconds} seconds`), 'network');
+    }
+  }, kCallLimitSeconds * 1000);
 }
 )html"
                                                 R"html(

@@ -141,6 +141,7 @@ class Driver {
             .page_silent = nullptr,
             .problem_changed = nullptr,
             .now = [this] { return clock_; },
+            .wall_now = nullptr,
         };
     }
 
@@ -182,6 +183,9 @@ class Driver {
             return;
         case PageVerdict::Stop:
             playback_->stop_song();
+            return;
+        case PageVerdict::WaitForConnection:
+            playback_->wait_for_connection();
             return;
         case PageVerdict::AddSimilar: // nothing here turns autoplay on, or asks for a station
         case PageVerdict::TakeStation:
