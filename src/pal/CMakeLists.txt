@@ -77,9 +77,7 @@ if(WIN32)
     # <windows.h> is lean, doesn't define min/max macros, and resolves the -W/-A
     # API names to their wide forms. _WIN32_WINNT/WINVER pin the SDK to Windows
     # 10, which is what the IOCP and WASAPI code targets. Its own target so
-    # am_pal_cef (root CMakeLists.txt) can use it without linking am_pal; CEF's
-    # headers need NOMINMAX too, since they include <windows.h> and then call
-    # std::min.
+    # the object libraries below can use it without linking am_pal.
     add_library(am_win32_headers INTERFACE)
     target_compile_definitions(am_win32_headers INTERFACE
         WIN32_LEAN_AND_MEAN

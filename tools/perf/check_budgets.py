@@ -17,7 +17,7 @@ holds it against its baseline, by kind:
 
 The daemon is measured the way tools/perf/footprint.py measures it (its own
 /proc readers are imported from there), playing the test tone with no sound
-card and without CEF, so it's our code's memory, not Chromium's.
+card and no browser, so it's our code's memory, not Chromium's.
 
 Raising a budget means editing budgets.json, so the change shows in review.
 Run this from a release build (the linux-release preset); CI does, in the

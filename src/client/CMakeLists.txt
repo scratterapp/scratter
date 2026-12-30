@@ -201,7 +201,7 @@ target_compile_definitions(am-ui PRIVATE AM_DAEMON_FILE="$<TARGET_FILE_NAME:${AM
 # the daemon starts the am-ui that sits beside it when the desktop asks to see
 # the player and no window is open (issue #41), as it does once installed.
 set_target_properties(am-ui PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
-if(WIN32 AND NOT AM_WITH_CEF)
+if(WIN32)
     # The daemon plays through WebView2 (#200), so its messages name that.
     target_compile_definitions(am-ui PRIVATE AM_PLAYS_THROUGH_WEBVIEW2)
 elseif(AM_WITH_QTWEBENGINE)

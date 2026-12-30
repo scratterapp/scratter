@@ -44,7 +44,7 @@ in_build_container() {
 
     step "Check what's in it"
     bsdtar -tf "$package" | grep -v '/$' | tee /tmp/files
-    # A list of what may be there, so that CEF, Widevine, a token or a test can't slip in.
+    # A list of what may be there, so that a browser, Widevine, a token or a test can't slip in.
     if grep -vxE \
         -e '\.(BUILDINFO|MTREE|PKGINFO)' \
         -e 'usr/bin/(am-ui|amctl|scratterd)' \

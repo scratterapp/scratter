@@ -1,27 +1,22 @@
 #!/usr/bin/env python3
 """Soak test: let the daemon play for hours and check its memory stays flat.
 
-    tools/soak/soak.py                      4 hours of the test film
+    tools/soak/soak.py                      4 hours of the test tone
     tools/soak/soak.py --hours 0.5          a shorter run
     tools/soak/soak.py -- --tone --no-audio anything after -- goes to the daemon
     tools/soak/soak.py --songs 1440829461 1440829467 --volume 0
                                             Apple Music songs by catalog ID, over and over
 
-It starts the daemon (by default build/linux-cef/scratterd --test-film), and
+It starts the daemon (by default build/linux-release/scratterd --tone), and
 once a minute writes one line to memory.csv:
 
-  - how much memory the daemon and each kind of CEF helper process uses, and
-    the total. CEF runs the page, the audio decoding and Widevine in separate
-    processes (docs/CEF.md), all started by the daemon, so a
-    leak can be in any of them.
+  - how much memory the daemon and each kind of QtWebEngine helper process
+    uses, and the total. QtWebEngine runs the page, the audio decoding and
+    Widevine in separate processes (docs/PLAYER.md), all started by the daemon,
+    so a leak can be in any of them.
   - how many seconds of audio the daemon played since the last line, read
     with `amctl status --json`. While playing that should be about a minute
     each time; much less means the sound stopped or kept cutting out.
-  - how many times the test page reloaded the film since the last line.
-    Google's test license server sometimes refuses a license and the film
-    stops; the page then reloads it (src/daemon/cef_host/test_film_page.hpp).
-    A gap in the sound in the same minute is the server's doing, not ours,
-    so the summary counts those apart and doesn't fail the run for them.
 
 At the end it stops the daemon the way Ctrl-C would, reads the "N late audio
 buffers, M frames dropped" line the daemon prints when it quits, and writes
@@ -31,11 +26,12 @@ the daemon's own output in daemon.log.
 
 Linux and Windows. Needs Python 3 and nothing else (on Windows, `py` runs it). On
 Windows it also counts open handles, the default build folder is
-build/windows-msvc-release, and that build plays songs but no film, so pass --songs.
+build/windows-msvc-release.
 
---songs needs a developer token and an Apple ID in the keyring, as in the app. The run starts
-once the first song plays, and each song has to be longer than --interval, or a line can't tell
-a stall from the next song. --volume 0 keeps the sound card in use without a sound.
+--songs needs a build that plays songs (on Linux, -DAM_WITH_QTWEBENGINE=ON), and a developer
+token and an Apple ID in the keyring, as in the app. The run starts once the first song plays, and
+each song has to be longer than --interval, or a line can't tell a stall from the next song.
+--volume 0 keeps the sound card in use without a sound.
 
 The summary ends in PASSED, FAILED, or NOT JUDGED when the run was too short
 to say anything about memory (under 45 minutes) but nothing went wrong.
@@ -70,14 +66,14 @@ START_SECONDS = 60
 # "Sound stopped": less than this share of the time was played.
 MIN_PLAYED_SHARE = 0.9
 
-# "daemon" is also CEF's browser process; the rest are CEF's helpers, by --type=.
+# "daemon" is also Chromium's browser process; the rest are its helpers, by --type=.
 KINDS = ["daemon", "renderer", "gpu", "utility", "zygote", "other"]
 
 
 def parse_arguments():
     parser = argparse.ArgumentParser(
         description="Play for hours and log the daemon's memory use.",
-        epilog="Arguments after -- go to the daemon instead of --test-film.",
+        epilog="Arguments after -- go to the daemon instead of --tone.",
     )
     parser.add_argument("--hours", type=float, default=4.0, help="how long to play (default 4)")
     parser.add_argument(
@@ -86,9 +82,9 @@ def parse_arguments():
     parser.add_argument(
         "--build",
         type=Path,
-        default=REPO / "build" / ("windows-msvc-release" if WINDOWS else "linux-cef"),
+        default=REPO / "build" / ("windows-msvc-release" if WINDOWS else "linux-release"),
         help="build folder holding scratterd and amctl "
-        "(default build/linux-cef, or build/windows-msvc-release on Windows)",
+        "(default build/linux-release, or build/windows-msvc-release on Windows)",
     )
     parser.add_argument(
         "--name",
@@ -132,7 +128,7 @@ def parse_arguments():
     if args.hours <= 0 or args.interval <= 0:
         parser.error("--hours and --interval must be more than 0")
     if daemon_args is None:
-        daemon_args = [] if args.songs else ["--test-film"]
+        daemon_args = [] if args.songs else ["--tone"]
     args.daemon_args = daemon_args
     return args
 
@@ -517,18 +513,7 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
             lines.append(f"open handles: {text}")
 
     with_sound = [r for r in rows if r["sample_rate_hz"] not in ("", 0)]
-    # A reload near a minute's end can leave its gap in the next line.
-    excused = set()
-    for i, r in enumerate(rows):
-        if r["reloads"]:
-            excused.update({i, i + 1})
-    stalls = [r for i, r in enumerate(rows) if r["stalled"] and i not in excused]
-    reloads = sum(r["reloads"] for r in rows)
-    if reloads:
-        lines.append(
-            f"note: the test license server cut the film off {reloads} times and the page "
-            "reloaded it; gaps in those minutes and the next don't count"
-        )
+    stalls = [r for r in rows if r["stalled"]]
     if not rows:
         lines.append("playback: not checked (no lines in memory.csv)")
     elif not with_sound:
@@ -583,9 +568,6 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
     return "\n".join(lines) + "\n", passed
 
 
-# What the test page prints when the license server cut the film off.
-RELOAD_LINE = "page: reloading the film"
-
 STOPPED_LINE = re.compile(r"stopped cleanly, (\d+) late audio buffers, (\d+) frames dropped")
 
 
@@ -623,7 +605,6 @@ def main() -> int:
     columns += ["total_mb", "total_anon_mb", "total_shmem_mb", "total_swap_mb", "processes"]
     columns += ["handles"]
     columns += ["state", "position_s", "played_s", "ring_fill", "sample_rate_hz", "stalled"]
-    columns += ["reloads"]
 
     rows = []
     # Ctrl-C ends the run early but still stops the daemon and writes the summary.
@@ -660,7 +641,6 @@ def main() -> int:
         end = start + args.hours * 3600
         last = None
         last_duration_s = 0.0
-        log_read = 0
         next_line = start + args.interval
         while not interrupted and daemon.poll() is None:
             now = time.monotonic()
@@ -677,7 +657,7 @@ def main() -> int:
             row["position_s"] = round(status.get("position_micros", 0) / 1e6, 1)
             row["ring_fill"] = status.get("ring_buffer_fill", "")
             row["sample_rate_hz"] = status.get("sample_rate_hz", "")
-            # A lower position means a stop, not a stall. The film repeats and songs follow each
+            # A lower position means a stop, not a stall. A repeated song starts again and songs follow each
             # other, so add back the length of the one before.
             played = row["position_s"] - last["position_s"] if last else None
             if played is not None and played < 0 and row["state"] == "playing":
@@ -696,11 +676,6 @@ def main() -> int:
                 and played is not None
                 and 0 <= played < MIN_PLAYED_SHARE * span
             )
-            with open(log_path, errors="replace") as daemon_log:
-                daemon_log.seek(log_read)
-                new_output = daemon_log.read()
-                log_read = daemon_log.tell()
-            row["reloads"] = new_output.count(RELOAD_LINE)
             writer.writerow(row)
             csv_file.flush()
             rows.append(row)

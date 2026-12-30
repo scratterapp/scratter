@@ -62,7 +62,7 @@ class Window {
 
   private:
     // The dialog comes first, so it begins the frame after the click, like Save's (#725).
-    void draw() {
+    void draw() const {
         ImGui::NewFrame();
         if (ImGui::BeginPopupModal("dialog", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::TextUnformatted("A question");

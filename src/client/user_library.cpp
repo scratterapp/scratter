@@ -519,6 +519,11 @@ struct UserLibrary::Impl {
             }
             if (adding(do_add) && ask_which_exist(*do_add)) {
                 // sent once Apple has said which songs it has
+            } else if (adding(do_add) && !do_add->save && do_add->songs.empty()) {
+                finish_add(SongAddStatus::NotAdded, "Apple Music no longer has any of the songs");
+                lock.unlock();
+                wake();
+                lock.lock();
             } else if (adding(do_add)) {
                 std::vector<std::string> ids; // what `tracks` points into
                 std::vector<net::TrackRef> tracks;
@@ -926,8 +931,11 @@ struct UserLibrary::Impl {
     // Must be called under `mutex`, with `http` there. True when it asked, about the next of a
     // new playlist's songs.
     bool ask_which_exist(const WantedAdd& add) {
-        if (add.save || !add.playlist_id.empty() || add.songs.size() < 2 ||
-            add.checked >= add.songs.size() || state.storefront.empty() || !has_tokens(tokens)) {
+        // Apple's answer to the add says it as well for one song, but not once others were left
+        // out.
+        const bool one_song = add.songs.size() < 2 && add.checked == 0 && state.add.left_out == 0;
+        if (add.save || !add.playlist_id.empty() || one_song || add.checked >= add.songs.size() ||
+            state.storefront.empty() || !has_tokens(tokens)) {
             return false;
         }
         const auto next = std::span{add.songs}.subspan(add.checked);
@@ -946,15 +954,21 @@ struct UserLibrary::Impl {
                 return false;
             }
         }
-        std::vector<std::uint64_t> found;
-        if (!check_http_status(response)) {
+        std::optional<std::vector<std::uint64_t>> found; // empty: no answer to go by
+        if (response.error == net::HttpError::None && response.status == 404) {
+            found.emplace(); // Apple's answer when it has none of them
+        } else if (!check_http_status(response)) {
             auto parser = net::CatalogParser::create_for(response.body.size());
             auto arena = common::LinearArena::create(
                 arena_bytes_for(response.body.size(), kMaxHomeArenaBytes));
             if (parser && arena) {
-                if (const auto songs = parser->parse_songs(response.body, *arena)) {
+                const auto songs = parser->parse_songs(response.body, *arena);
+                if (songs || songs.error() == net::ParseError::NoResource) {
+                    found.emplace(); // stays empty for an empty list
+                }
+                if (songs) {
                     for (const net::Song& song : *songs) {
-                        found.push_back(song.catalog_id);
+                        found->push_back(song.catalog_id);
                     }
                 }
             }
@@ -969,13 +983,13 @@ struct UserLibrary::Impl {
             add_checked.reset();
             const std::size_t end =
                 std::min(add.songs.size(), add.checked + net::kMaxSongIdsPerRequest);
-            if (found.empty()) {
-                add.checked = add.songs.size(); // no use: Apple decides, as for one song
+            if (!found) {
+                add.checked = add.songs.size(); // Apple decides, as for one song
             } else {
                 const auto first = add.songs.begin() + static_cast<std::ptrdiff_t>(add.checked);
                 const auto last = add.songs.begin() + static_cast<std::ptrdiff_t>(end);
                 const auto gone = std::stable_partition(first, last, [&](std::uint64_t song) {
-                    return std::ranges::contains(found, song);
+                    return std::ranges::contains(*found, song);
                 });
                 state.add.left_out += static_cast<std::size_t>(last - gone);
                 add.checked = static_cast<std::size_t>(gone - add.songs.begin());
