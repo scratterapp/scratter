@@ -99,7 +99,6 @@ struct Network {
     std::error_code broken; // what accept() fails with, if set
     bool stopped = false;
     bool listening = true;
-    bool ipv6 = false;
 
     template <typename Ready> bool wait(Ready ready) {
         std::unique_lock lock(mutex);
@@ -185,9 +184,9 @@ class FakeConnection {
 
 class FakeListener {
   public:
-    explicit FakeListener(Network& network) : network_(&network) {}
+    explicit FakeListener(Network& network, bool ipv6 = false) : network_(&network), ipv6_(ipv6) {}
     FakeListener(FakeListener&& other) noexcept
-        : network_(std::exchange(other.network_, nullptr)) {}
+        : network_(std::exchange(other.network_, nullptr)), ipv6_(other.ipv6_) {}
     FakeListener& operator=(FakeListener&&) = delete;
     FakeListener(const FakeListener&) = delete;
     FakeListener& operator=(const FakeListener&) = delete;
@@ -202,7 +201,7 @@ class FakeListener {
     }
 
     [[nodiscard]] static std::uint16_t port() { return kPort; }
-    [[nodiscard]] bool has_ipv6() const { return network_->ipv6; }
+    [[nodiscard]] bool has_ipv6() const { return ipv6_; }
 
     std::expected<FakeConnection, std::error_code> accept(Deadline deadline) {
         std::unique_lock lock(network_->mutex);
@@ -233,6 +232,7 @@ class FakeListener {
 
   private:
     Network* network_;
+    bool ipv6_;
 };
 
 std::expected<bool, std::error_code> peer_is_ours(std::uint16_t server_port,
@@ -252,9 +252,8 @@ struct SignIn {
     am::daemon::SignInPageHost<FakeListener> host;
 
     explicit SignIn(SignInPageTimes times = {}, bool ipv6 = false)
-        : network{.ipv6 = ipv6},
-          host(
-              FakeListener(network), peer_is_ours, std::string(kDeveloperToken),
+        : host(
+              FakeListener(network, ipv6), peer_is_ours, std::string(kDeveloperToken),
               [this](PageEvent event) {
                   {
                       const std::lock_guard lock(network.mutex);
