@@ -84,7 +84,7 @@ void show_track_on(std::optional<Media>& media, std::optional<Tray>& tray,
 
 template <class Tray, class Playback>
 void keep_tray(std::optional<Tray>& tray, std::expected<Tray, std::error_code> opened,
-               const Playback& playback, common::PlaybackState state) {
+               const Playback& playback) {
     if (!opened) {
         if (says_why_no_tray(opened.error())) {
             std::fprintf(stderr, "no tray icon: %s\n", opened.error().message().c_str());
@@ -95,7 +95,7 @@ void keep_tray(std::optional<Tray>& tray, std::expected<Tray, std::error_code> o
     if (playback.source() != common::TrackSource::None) {
         tray->set_track(playback.media_track());
     }
-    tray->set_playback_state(state);
+    tray->set_playback_state(playback.state());
 }
 
 } // namespace am::daemon
