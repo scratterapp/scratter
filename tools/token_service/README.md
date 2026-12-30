@@ -2,8 +2,8 @@
 
 A [Cloudflare Worker](https://developers.cloudflare.com/workers/) that gives each install its own
 Apple Music developer token (#406). `GET /token` signs a new one, good for 7 days, and answers
-with the token alone. A build with `AM_TOKEN_URL` set to that address downloads it at start and
-twice a day (see [SETUP.md](../../docs/SETUP.md#the-apple-music-developer-token)).
+with the token alone. A build with `AM_TOKEN_URL` set to that address downloads one when the one
+it has won't do (see [SETUP.md](../../docs/SETUP.md#the-apple-music-developer-token)).
 
 The tokens come from our MusicKit key, so anyone who can reach the address can get one. The
 limit below slows that down and doesn't stop it.
@@ -47,7 +47,7 @@ One IPv4 address, or one IPv6 /64 network, gets 10 tokens a minute. Over that th
 and the app tries again after a minute, then 2, 4 and so on up to an hour, keeping the token it
 has.
 
-An install asks when it starts and twice a day, and again when it has no token Apple takes. Many
+An install asks about once in 2 days, and again when it has no token Apple takes. Many
 people can share one address (a mobile carrier, a school), so the limit leaves room for 10 of
 them starting in the same minute. It still lets one address collect 14,400 tokens a day.
 

@@ -44,10 +44,12 @@ crashes. Scratter deletes those when it quits, or the next time it starts. Don't
   opens. WebView2 may still send Microsoft its own crash reports and diagnostics; Windows'
   privacy settings and Microsoft's policy cover those.
 - **Our developer token service**, in a build that downloads its own token. Scratter asks it for
-  one when it starts, twice a day, and again if it still needs one. Each request gets a new token.
-  The service sees your IP address, as any site does, and counts requests by it to limit them.
-  Scratter sends it nothing else about you. It keeps no log, though whoever runs it can watch
-  requests arrive. It runs on Cloudflare, which handles each request under
+  one only when the saved one won't do: there's none, it has 5 days or less left, or Apple
+  doesn't confirm it. It checks that when it starts, twice a day, and when a song needs a token,
+  and tries again if it can't get one. Each request gets a new token. The service sees your IP
+  address, as any site does, and counts requests by it to limit them. Scratter sends it nothing
+  else about you. It keeps no log, though whoever runs it can watch requests arrive. It runs on
+  Cloudflare, which handles each request under
   [its privacy policy](https://www.cloudflare.com/privacypolicy/).
 
 While something plays, your system's media controls show the song. Other programs on your
