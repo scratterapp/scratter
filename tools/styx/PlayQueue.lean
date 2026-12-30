@@ -9,7 +9,7 @@ meta import Styx.RangeCmd
 
 /-!
 What the play queue does, taken from "The play queue", "Editing the queue" and "Shuffle" in
-docs/SPECIFICATION.md 3.2.1, the player page's section of docs/CEF.md, and the tests where those
+docs/SPECIFICATION.md 3.2.1, the player page's section of docs/PLAYER.md, and the tests where those
 two leave something open. Where none of them says, it's what the daemon does today, with the issue
 that asks whether it should.
 

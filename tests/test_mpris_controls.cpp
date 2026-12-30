@@ -262,7 +262,7 @@ TEST_CASE("MPRIS clients see what the daemon sets", "[mpris]") {
 
     h.controls->set_track({.title = "Tears of Steel",
                            .artist = "Blender Foundation",
-                           .album = "Widevine test film",
+                           .album = "first album",
                            .artwork_url = "https://example.com/poster.png",
                            .length = 3min});
     h.controls->set_playback_state(PlaybackState::Playing);
@@ -287,7 +287,7 @@ TEST_CASE("MPRIS clients see what the daemon sets", "[mpris]") {
     CHECK(status == "Playing");
     CHECK(title == "Tears of Steel");
     CHECK(artist == "Blender Foundation");
-    CHECK(album == "Widevine test film");
+    CHECK(album == "first album");
     CHECK(art_url == "https://example.com/poster.png");
     CHECK(volume == 0.4);
     CHECK(position == 12'000'000);

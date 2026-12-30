@@ -56,15 +56,6 @@ TEST_CASE("SIGINT and SIGTERM reach the callback on the reactor thread", "[shutd
     CHECK_FALSE(blocked(SIGTERM));
 }
 
-TEST_CASE("reclaim has nothing to do on Linux", "[shutdown]") {
-    auto reactor = Reactor::create();
-    REQUIRE(reactor);
-    auto shutdown = ShutdownSignal::watch(*reactor, [] {});
-    REQUIRE(shutdown);
-    CHECK(shutdown->reclaim());
-    CHECK(blocked(SIGTERM));
-}
-
 TEST_CASE("a moved ShutdownSignal keeps watching, and the moved-from one does nothing",
           "[shutdown]") {
     auto reactor = Reactor::create();

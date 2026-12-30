@@ -382,13 +382,10 @@ TEST_CASE("SeekBody refuses a position that doesn't fit a signed 64-bit count", 
 }
 
 TEST_CASE("LoadTrackBody round-trips every source", "[ipc][messages]") {
-    for (const TrackSource source :
-         {TrackSource::Tone, TrackSource::ClearFilm, TrackSource::WidevineFilm}) {
-        const LoadTrackBody sent{.catalog_id = 0, .source = source, .reserved = {}};
-        const auto received = round_trip(Opcode::LoadTrackReq, sent);
-        REQUIRE(received.has_value());
-        CHECK(same_bytes(*received, sent));
-    }
+    const LoadTrackBody tone{.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}};
+    const auto received_tone = round_trip(Opcode::LoadTrackReq, tone);
+    REQUIRE(received_tone.has_value());
+    CHECK(same_bytes(*received_tone, tone));
     const LoadTrackBody song{
         .catalog_id = 1440833098, .source = TrackSource::Catalog, .reserved = {}};
     const auto received = round_trip(Opcode::LoadTrackReq, song);
@@ -396,9 +393,6 @@ TEST_CASE("LoadTrackBody round-trips every source", "[ipc][messages]") {
     CHECK(same_bytes(*received, song));
     CHECK(received->catalog_id == 1440833098);
 
-    const auto bytes = std::bit_cast<std::array<std::byte, 16>>(
-        LoadTrackBody{.catalog_id = 0, .source = TrackSource::WidevineFilm, .reserved = {}});
-    CHECK(bytes[8] == std::byte{0x02});
     const auto song_bytes = std::bit_cast<std::array<std::byte, 16>>(song);
     CHECK(song_bytes[0] == std::byte{0x4A}); // 1440833098 = 0x55E1'5E4A, little-endian
     CHECK(song_bytes[3] == std::byte{0x55});
@@ -410,8 +404,8 @@ TEST_CASE("LoadTrackBody refuses an unknown source, or a catalog id on the wrong
     std::array<std::byte, sizeof(LoadTrackBody)> payload{};
     for (int source = 0; source <= 0xFF; ++source) {
         payload[8] = static_cast<std::byte>(source);
-        const bool test_source = source <= static_cast<int>(TrackSource::WidevineFilm);
-        CHECK(decode_body<LoadTrackBody>(payload).has_value() == test_source);
+        // Only the tone is right without a catalog id, and 1 and 2 are no source.
+        CHECK(decode_body<LoadTrackBody>(payload).has_value() == (source == 0));
     }
 
     payload[8] = std::byte{0}; // Tone
@@ -434,16 +428,18 @@ static_assert(!is_valid_catalog_id(TrackSource::Catalog, 0));
 static_assert(is_valid_catalog_id(TrackSource::Tone, 0));
 static_assert(is_valid_catalog_id(TrackSource::None, 0));
 static_assert(!is_valid_catalog_id(TrackSource::None, 1));
-static_assert(!is_valid_catalog_id(TrackSource::ClearFilm, 7));
+static_assert(!is_valid_catalog_id(TrackSource::Tone, 7));
+static_assert(!is_valid_catalog_id(static_cast<TrackSource>(1), 0));
+static_assert(!is_valid_catalog_id(static_cast<TrackSource>(2), 0));
 static_assert(!is_valid_catalog_id(static_cast<TrackSource>(5), 0));
 static_assert(!is_valid(LoadTrackBody{
     .catalog_id = 0, .source = TrackSource::None, .reserved = {}}));
 
 TEST_CASE("TrackChangedBody round-trips and lands at the spec offsets", "[ipc][messages]") {
     const TrackChangedBody sent{
-        .catalog_id = 0,
+        .catalog_id = 1440833098,
         .duration_micros = 0x0102030405060708,
-        .source = TrackSource::ClearFilm,
+        .source = TrackSource::Catalog,
         .reserved = {},
         .queue_index = 7,
         .title = make_text_field<kTrackTitleBytes>("Tears of Steel"),
@@ -462,7 +458,7 @@ TEST_CASE("TrackChangedBody round-trips and lands at the spec offsets", "[ipc][m
     const auto bytes = std::bit_cast<std::array<std::byte, 1304>>(sent);
     CHECK(bytes[8] == std::byte{0x08}); // duration, little-endian
     CHECK(bytes[15] == std::byte{0x01});
-    CHECK(bytes[16] == std::byte{0x01}); // ClearFilm
+    CHECK(bytes[16] == std::byte{0x03}); // Catalog
     CHECK(bytes[20] == std::byte{0x07}); // queue_index, little-endian
     CHECK(bytes[21] == std::byte{0x00});
     CHECK(bytes[24] == std::byte{'T'});  // title

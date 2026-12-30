@@ -130,7 +130,7 @@ work together, the same way `mpd` (a music daemon) and `ncmpcpp` (a window for i
 - **`scratterd`, the daemon.** A background program with no window. Inside it runs a
   hidden browser whose only job is to unlock the protected audio: the system's
   QtWebEngine on Linux and its Edge WebView2 runtime on Windows
-  (see [Hidden browser](#hidden-browser-srcdaemoncef_host-srcdaemonbrowser_host)). The
+  (see [Hidden browser](#hidden-browser-srcdaemonbrowser_host)). The
   daemon takes the unlocked sound and plays it through the system's own audio
   (PipeWire on Linux, WASAPI on Windows). It also owns the play queue, the media keys
   and the desktop's media controls (MPRIS on Linux, SMTC on Windows: the system
@@ -156,7 +156,7 @@ flowchart LR
 
     subgraph daemon["scratterd (the daemon, no window)"]
         ctrl["Command handler"]
-        cef["Hidden browser (QtWebEngine on Linux,<br/>WebView2 on Windows)<br/>Widevine unlocks the audio"]
+        browser["Hidden browser (QtWebEngine on Linux,<br/>WebView2 on Windows)<br/>Widevine unlocks the audio"]
         ring["Ring buffer<br/>(lock-free queue of sound)"]
         sink["Sound output<br/>PipeWire / WASAPI"]
         tele["Telemetry page<br/>(shared memory)"]
@@ -167,8 +167,8 @@ flowchart LR
     win -- "commands over a local socket<br/>(play, pause, seek, queue, sign-in)" --> ctrl
     cli -- "same commands" --> ctrl
     keys --> ctrl
-    ctrl --> cef
-    cef -- "decoded audio" --> ring
+    ctrl --> browser
+    browser -- "decoded audio" --> ring
     ring --> sink --> speakers
     sink -. "position, buffer health" .-> tele
     tele -. "read many times a second,<br/>no messages needed" .-> win
@@ -194,7 +194,7 @@ both systems.
 
 The full design is in [docs/SPECIFICATION.md](docs/SPECIFICATION.md) section 3.
 
-### Hidden browser (`src/daemon/cef_host/`, `src/daemon/browser_host/`)
+### Hidden browser (`src/daemon/browser_host/`)
 
 The system's own browser engine plays the protected stream for us, with the GPU off:
 QtWebEngine on Linux, which decodes AAC with the system's FFmpeg, and Microsoft's
@@ -205,12 +205,8 @@ plays Apple's 30-second previews; signed in, it plays full songs. The page taps 
 decoded audio through Web Audio and hands it to our ring buffer, so nothing plays
 out loud from the browser itself.
 
-CEF (`AM_WITH_CEF`), the Chromium Embedded Framework, is the second option, for
-development. Only it plays Google's Widevine test films. Its
-`CefAudioHandler::OnAudioStreamPacket` hands us the decoded audio directly, and we
-rebuild it so it can decode AAC ([docs/CEF.md](docs/CEF.md)). On Windows, Apple's
-license server refuses full songs to it, because our build isn't signed for
-Widevine's Verified Media Path ([#200](https://github.com/scratterapp/scratter/issues/200)).
+On Linux it's a build option, `AM_WITH_QTWEBENGINE`; without it the daemon only plays its
+test tone. [docs/PLAYER.md](docs/PLAYER.md) says how the daemon and the page talk.
 
 ### Ring buffer (`src/common/spsc_ring_buffer.hpp`)
 
@@ -277,8 +273,7 @@ previews into full songs). The token goes in the
 Secret Service keyring (libsecret) on Linux and DPAPI on Windows, and never goes over
 the control channel. After a restart, full songs play with nothing to open.
 
-This works on Linux and Windows. In a daemon built with CEF, CEF's own server serves the
-page; without CEF, a small server of ours does.
+This works on Linux and Windows.
 
 ### Catalog and library (`src/net/`, `src/client/`)
 
@@ -288,19 +283,18 @@ tracks take under 1.5 ms. CI fuzzes that parser too.
 
 ## Performance
 
-Measured on robbie's PC (CachyOS, 6 cores) with the optimized CEF build playing the
-Widevine test film. QtWebEngine uses more memory and CPU: its numbers, how to measure,
-and every change that moved a number are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Measured on robbie's PC (CachyOS, 6 cores), playing Apple Music through QtWebEngine. The
+Windows numbers, how to measure, and every change that moved a number are in
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-| Measure | First measured (2026-10-19) | Now | Goal |
+| Measure | First measured | Now | Goal |
 | --- | --- | --- | --- |
-| Memory really used, all processes, playing | 693 MB | 422 MB | under 500 MB |
-| CPU while playing, all processes | 9.8% of one core | 2.7% | under 5% |
-| CPU while paused | not measured | 0.6% | under 0.5% |
-| Video memory used by the daemon | 0 MB | 0 MB | stays 0 MB |
-| Window command round trip (median) | 7.5 µs | 7.5 µs | under 25 µs |
-| Open the window to showing the daemon's state (median of 50) | | 99 ms | under 100 ms |
-| Sound glitches while the window opened and closed 50 times | | 0 | 0 |
+| Memory really used, all processes, playing | 704 to 716 MB | not measured again | under 500 MB |
+| CPU while playing, all processes | 12.0% of one core | 4.1 to 4.3% | under 5% |
+| CPU while paused | 0.04% | not measured again | under 0.5% |
+| Window command round trip (median) | 7.5 µs | 7.6 µs | under 25 µs |
+| Open the window to showing the daemon's state (median of 50) | 99 ms | 94 ms | under 100 ms |
+| Sound glitches while the window opened and closed 50 times | 0 | 0 | 0 |
 
 Almost all of the memory is Chromium, which Widevine needs. The daemon playing
 the plain test tone, without a browser, uses about 4 MB. On Windows the window
@@ -312,7 +306,6 @@ hasn't been looked into yet.
 | Part | Linux | Windows |
 | --- | --- | --- |
 | Daemon plays sound through the ring buffer | Yes (PipeWire) | Yes (WASAPI, shared and exclusive) |
-| Hidden browser plays Google's Widevine test film | With CEF only (`AM_WITH_CEF`) | With CEF only (`AM_WITH_CEF`) |
 | Commands over the local socket, `amctl` remote | Yes | Yes |
 | Shared-memory telemetry | Yes | Yes |
 | Media keys and desktop media widget | Yes (MPRIS) | Yes (SMTC) |
@@ -337,13 +330,12 @@ Each phase ends in a test gate:
 | --- | --- | --- |
 | 1 | Lock-free ring buffer, shared memory, the control channel | Done on both |
 | 2 | Real-time audio output and the clock-drift loop | Done on both |
-| 3 | Hidden browser, Widevine, sign-in, real music | Gate passed on Linux with CEF: sign in once, restart, a full song plays with no window. On Windows, WebView2 plays full songs into our audio path and you can sign in; its gate ([#200](https://github.com/scratterapp/scratter/issues/200)) is still to run |
+| 3 | Hidden browser, Widevine, sign-in, real music | Gate passed on Linux: sign in once, restart, a full song plays with no window. On Windows, WebView2 plays full songs into our audio path and you can sign in; its gate ([#200](https://github.com/scratterapp/scratter/issues/200)) is still to run |
 | 4 | Network and catalog engine, media controls | Done on both, with Apple Music track info in MPRIS and SMTC |
 | 5 | The detachable window | Window, library, search, spectrum and the 50-relaunch gate done |
 
 The biggest open item on Windows is the gate in [#200](https://github.com/scratterapp/scratter/issues/200).
-After that comes re-running the 4-hour soak and the 50-relaunch gate with Apple Music instead of the
-test films. The live list of what's done and what's next is the pinned
+After that comes re-running the 4-hour soak and the 50-relaunch gate with Apple Music. The live list of what's done and what's next is the pinned
 **[roadmap issue #6](https://github.com/scratterapp/scratter/issues/6)**.
 
 ## Glossary
@@ -353,7 +345,6 @@ test films. The live list of what's done and what's next is the pinned
 | Daemon | A program that runs in the background with no window. Ours is `scratterd`. |
 | QtWebEngine | Qt's version of the Chrome engine, from your distribution. On Linux the daemon runs it hidden. |
 | WebView2 | Microsoft's Edge engine, as a runtime already on the system. On Windows the daemon runs it hidden. |
-| CEF | Chromium Embedded Framework: the Chrome engine as a library. The daemon can use it instead, for development. |
 | MusicKit JS | Apple's JavaScript library for playing Apple Music. It runs in our player page, inside the hidden browser. |
 | Music-User-Token | What Apple gives back after you sign in with your Apple ID. It's what turns previews into full songs. |
 | Widevine | Google's DRM system. Apple Music uses it on Linux and Windows. The browser engine talks to it; we never touch the keys. |
@@ -368,7 +359,7 @@ test films. The live list of what's done and what's next is the pinned
 ```
 src/common/       shared building blocks: ring buffer, IPC messages, telemetry page
 src/pal/          platform layer: interfaces/, linux/, win32/
-src/daemon/       scratterd: audio engine, hidden browser (cef_host/, browser_host/), commands
+src/daemon/       scratterd: audio engine, hidden browser (browser_host/), commands
 src/client/       am-ui: the window (library, search, now playing) and its link to the daemon
 src/net/          Apple Music web API client: libcurl, the catalog parser, developer token
 tools/            amctl, a script that drives the window, the 50-relaunch test, soak and performance tools
@@ -398,7 +389,7 @@ for everyone, not just Claude.
 | Know why this exists next to Cider and the official app | [docs/RATIONALE.md](docs/RATIONALE.md) |
 | Install the build tools | [docs/SETUP.md](docs/SETUP.md) |
 | Pick up an issue and work it | [docs/COLLABORATION.md](docs/COLLABORATION.md), then the [roadmap](https://github.com/scratterapp/scratter/issues/6) |
-| Build our CEF or work on the hidden browser | [docs/CEF.md](docs/CEF.md) |
+| Work on the hidden browser and the player page | [docs/PLAYER.md](docs/PLAYER.md) |
 | Measure or improve performance | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
 | Work on the Windows side | [docs/windows/START_HERE.md](docs/windows/START_HERE.md) |
 | Report a security problem | [SECURITY.md](SECURITY.md) |
@@ -412,9 +403,8 @@ for everyone, not just Claude.
   already installed on your machine (on Arch, the `chromium-widevine` AUR package).
 - **No borrowed identity.** No pretending to be another app, and no reusing the token
   Apple's web player uses.
-- **No binaries until the legal side is settled.** Our CEF build has an AAC decoder, and
-  AAC is patented, so we don't plan to release that build. Linux plays through the
-  system's QtWebEngine instead, and Windows through the system's WebView2.
+- **No binaries until the legal side is settled.** AAC is patented, so we ship no decoder: Linux
+  plays through the system's QtWebEngine, and Windows through the system's WebView2.
   [docs/release-checklist.md](docs/release-checklist.md) lists everything that has to be
   true first.
 

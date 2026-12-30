@@ -19,9 +19,9 @@ Desktop Apple Music users on Linux (particularly rolling-release distributions l
 |**Window Close Behavior**|Minimizes full browser to tray (keeps DOM & GPU process alive)|Keeps heavy background processes resident|**True `mpd`-style detach:** `am-ui` exits completely; re-attaches in **less than 100 ms** (Windows; on Linux closing it quits, until there's a tray icon)|
 |**VRAM Consumed While Gaming**|250 MB – 600 MB (DOM textures & Skia caches)|150 MB – 400 MB|**0 MB** (UI closed) / **~12 MB** (UI minimized with swapchain suspended)|
 |**In-Game GPU & VRR Impact**|**High:** Background compositor ticks cause GPU context switches & break G-Sync/FreeSync|**Moderate-High:** Secondary DWM swapchain overhead|**Zero:** Daemon runs with `--disable-gpu`; UI suspends draw calls on unfocus or detaches completely|
-|**Audio Path**|Chromium generic internal mixer|Windows shared mixer (`audiodg.exe`)|**In-memory PCM tap (`CefAudioHandler`)** $\rightarrow$ lock-free SPSC buffer $\rightarrow$ direct `PipeWire` / `WASAPI`|
+|**Audio Path**|Chromium generic internal mixer|Windows shared mixer (`audiodg.exe`)|**In-memory PCM tap (Web Audio)** $\rightarrow$ lock-free SPSC buffer $\rightarrow$ direct `PipeWire` / `WASAPI`|
 
-The scratterd column is the design target. Measured so far (2026-10-19): 0 MB of video memory as promised, but about 660 MB of RAM and a few percent of a CPU core, nearly all of it the Chromium that Widevine needs. [`BENCHMARKS.md`](BENCHMARKS.md) tracks the real numbers.
+The scratterd column is the design target. Measured so far (2026-12-28): about 710 MB of RAM and 4% of a CPU core while playing on Linux, nearly all of it the Chromium that Widevine needs. [`BENCHMARKS.md`](BENCHMARKS.md) tracks the real numbers.
 
 ### What We Are Directly Improving
 

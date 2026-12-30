@@ -10,7 +10,6 @@ compile_commands.json
 *.user
 
 third_party/cef/*
-cef_binary_*
 [Ww]idevine[Cc]dm/
 *widevinecdm*
 

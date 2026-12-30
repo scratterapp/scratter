@@ -1,6 +1,6 @@
 #pragma once
 
-// Loopback TCP server for the sign-in page in a daemon without CEF (#289). It doesn't check who a
+// Loopback TCP server for the sign-in page (#289). It doesn't check who a
 // client is: use loopback_peer_is_this_user() before reading a byte.
 // stop() may be called from any thread and ends every wait; everything else belongs to one thread.
 

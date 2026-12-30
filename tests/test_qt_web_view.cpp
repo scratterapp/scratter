@@ -1278,9 +1278,8 @@ TEST_CASE("WebView hands over a media element's audio while it plays, and nothin
     CHECK(heard.stays_quiet());
 }
 
-// Chromium's own would have controls that go around the daemon (#396). The same
-// for CEF is in test_daemon.cpp. It needs a process of its own, as under ctest: the first
-// view's switches count for all of them.
+// Chromium's own would have controls that go around the daemon (#396). It needs a
+// process of its own, as under ctest: the first view's switches count for all of them.
 TEST_CASE("a playing page adds no media player to the bus, with the daemon's switches") {
     const am::test::PrivateBus private_bus("qt-one-player");
     if (!private_bus.running()) {

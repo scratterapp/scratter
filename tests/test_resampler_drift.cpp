@@ -40,7 +40,7 @@ struct DriftResult {
     double final_ppm = 0.0;
 };
 
-// Packets are 10 ms (480 frames at 48 kHz), like CEF's. The first `settle_seconds` aren't held to
+// Packets are 10 ms (480 frames at 48 kHz). The first `settle_seconds` aren't held to
 // the 3% limit, since the fill starts up to half a packet plus half a callback off target.
 template <std::size_t Capacity = 16384>
 DriftResult simulate(double skew_ppm, std::size_t quantum, double minutes,

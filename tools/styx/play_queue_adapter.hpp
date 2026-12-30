@@ -9,7 +9,7 @@
 #include "common/ipc_messages.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/audio_engine/sine_generator.hpp"
-#include "daemon/cef_host/page_events.hpp"
+#include "daemon/browser_host/page_events.hpp"
 #include "daemon/playback.hpp"
 
 #include <algorithm>
@@ -177,9 +177,7 @@ class PlaybackAdapter {
 
         daemon::PlaybackHooks hooks() {
             daemon::PlaybackHooks hooks;
-            hooks.prepare_page = [this](common::TrackSource) {
-                return browser_works_ ? Status::Ok : Status::Failed;
-            };
+            hooks.prepare_page = [this] { return browser_works_ ? Status::Ok : Status::Failed; };
             hooks.request_song = [this](std::uint64_t id, std::uint64_t, bool) {
                 page_song_ = id;
                 page_next_ = playback_.next_song_id();
