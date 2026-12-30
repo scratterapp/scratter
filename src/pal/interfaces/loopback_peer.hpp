@@ -3,8 +3,6 @@
 // Whether the client's socket at `peer_port`, connected to `server_port`, belongs to this user
 // (#165). Both ends are 127.0.0.1 for IPv4 and ::1 for IPv6 (#162). Other users can read the
 // sign-in page's address from the browser's command line. Treat an error as a refusal.
-//
-//   std::errc::address_family_not_supported   IPv6 isn't written yet on this platform (#162)
 
 #include <cstdint>
 #include <expected>
