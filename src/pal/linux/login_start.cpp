@@ -71,6 +71,15 @@ std::string exec_word(std::string_view word) {
     return text;
 }
 
+// A desktop switches an entry off by adding one of these, and leaves the file there.
+bool turned_off(GKeyFile* entry) noexcept {
+    constexpr const char* kGnome = "X-GNOME-Autostart-enabled";
+    return g_key_file_get_boolean(entry, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_HIDDEN,
+                                  nullptr) ||
+           (g_key_file_has_key(entry, G_KEY_FILE_DESKTOP_GROUP, kGnome, nullptr) &&
+            !g_key_file_get_boolean(entry, G_KEY_FILE_DESKTOP_GROUP, kGnome, nullptr));
+}
+
 } // namespace
 
 std::expected<bool, std::error_code> login_start_enabled() {
@@ -81,7 +90,7 @@ std::expected<bool, std::error_code> login_start_enabled() {
     const KeyFile entry(g_key_file_new());
     GError* error = nullptr;
     if (g_key_file_load_from_file(entry.get(), path->c_str(), G_KEY_FILE_NONE, &error)) {
-        return true;
+        return !turned_off(entry.get());
     }
     const bool missing = g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT);
     g_error_free(error);

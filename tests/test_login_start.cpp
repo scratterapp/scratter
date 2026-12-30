@@ -14,6 +14,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 
 namespace {
@@ -64,6 +65,25 @@ TEST_CASE("the login entry is added, seen and removed", "[login_start]") {
     REQUIRE(am::pal::disable_login_start());
     CHECK_FALSE(enabled());
     CHECK_FALSE(fs::exists(home.entry()));
+}
+
+TEST_CASE("an entry the desktop turned off is off until it's enabled again", "[login_start]") {
+    const OwnHome home;
+    REQUIRE(am::pal::enable_login_start(home.program()));
+    const std::string written = read(home.entry());
+    const auto add_line = [&](std::string_view line) {
+        std::ofstream(home.entry(), std::ios::app) << line << '\n';
+    };
+    for (const std::string_view off : {"Hidden=true", "X-GNOME-Autostart-enabled=false"}) {
+        INFO(off);
+        add_line(off);
+        CHECK_FALSE(enabled());
+        REQUIRE(am::pal::enable_login_start(home.program()));
+        CHECK(enabled());
+        CHECK(read(home.entry()) == written);
+    }
+    add_line("X-GNOME-Autostart-enabled=true");
+    CHECK(enabled());
 }
 
 TEST_CASE("the entry holds the program and each argument, quoted", "[login_start]") {
