@@ -99,6 +99,7 @@ struct Network {
     std::error_code broken; // what accept() fails with, if set
     bool stopped = false;
     bool listening = true;
+    bool ipv6 = false;
 
     template <typename Ready> bool wait(Ready ready) {
         std::unique_lock lock(mutex);
@@ -201,6 +202,7 @@ class FakeListener {
     }
 
     [[nodiscard]] static std::uint16_t port() { return kPort; }
+    [[nodiscard]] bool has_ipv6() const { return network_->ipv6; }
 
     std::expected<FakeConnection, std::error_code> accept(Deadline deadline) {
         std::unique_lock lock(network_->mutex);
@@ -249,8 +251,9 @@ struct SignIn {
     std::vector<PageEvent> events; // under network.mutex
     am::daemon::SignInPageHost<FakeListener> host;
 
-    explicit SignIn(SignInPageTimes times = {})
-        : host(
+    explicit SignIn(SignInPageTimes times = {}, bool ipv6 = false)
+        : network{.ipv6 = ipv6},
+          host(
               FakeListener(network), peer_is_ours, std::string(kDeveloperToken),
               [this](PageEvent event) {
                   {
@@ -375,6 +378,19 @@ TEST_CASE("a sign-in from address to token, served by the page host", "[sign_in_
     CHECK_FALSE(gone.contains(kDeveloperToken));
     sign_in.host.new_address();
     CHECK(sign_in.events_waiting() == 0);
+}
+
+TEST_CASE("the page moves to the app's name when the port is ours on ::1 (#162)",
+          "[sign_in_page_host]") {
+    SignIn sign_in({}, true);
+    const std::string move = sign_in.get(sign_in.new_path());
+    CHECK(move.starts_with("HTTP/1.1 200 OK\r\n"));
+    constexpr std::string_view kPath = "path = \"";
+    const auto at = move.find(kPath);
+    REQUIRE(at != std::string::npos);
+    const std::string second = move.substr(at + kPath.size(), 23);
+    CHECK(sign_in.get(second).contains("\r\nSet-Cookie: sign_in_50000="));
+    CHECK_FALSE(sign_in.host.ended());
 }
 
 TEST_CASE("the port closes a moment after the sign-in ends", "[sign_in_page_host]") {
