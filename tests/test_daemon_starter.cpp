@@ -231,6 +231,12 @@ TEST_CASE("a daemon that isn't next to this program can't be started (#283)", "[
                     .has_value());
 }
 
+TEST_CASE("a window's program that isn't there can't be started at login (#444)",
+          "[daemon_starter]") {
+    // Refused before anything is written, so the PC's real login entries stay as they are.
+    CHECK_FALSE(am::client::set_login_start(true, "am-no-such-window", "test-entry").has_value());
+}
+
 TEST_CASE("the window tells its daemon only what isn't usual (#283)", "[daemon_starter]") {
     using Args = std::vector<std::string>;
     const std::string name{am::pal::kDaemonEndpoint};

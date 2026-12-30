@@ -384,7 +384,8 @@ inline const char* auth_explanation(common::AuthState state, common::AuthProblem
     case common::AuthState::SignedOut:
         return "No Apple ID is signed in, so songs play as 30-second previews.";
     case common::AuthState::SigningIn:
-        return "The sign-in page is open in your browser.";
+        return "The sign-in page should be open in your browser. If it isn't, Settings can copy "
+               "its address.";
     case common::AuthState::SignedIn:
         return "An Apple ID is signed in, so songs play in full.";
     case common::AuthState::Unavailable:

@@ -44,6 +44,7 @@ set(AM_TESTS
     test_library
     test_queue_fetch
     test_queue_text
+    test_cover_colors
     test_http_client
     test_track_metadata
     test_catalog_parser
@@ -89,7 +90,6 @@ set(AM_TESTS
     test_hot_path_allocations
     test_tray_icon
     test_daemon_starter
-    test_login_start
     test_daemon_link_slow
     test_tray_actions
 )
@@ -114,7 +114,7 @@ if(LINUX)
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
          test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
          test_loopback_listener_linux test_settings_files test_crash_dumps_linux test_alsa_recovery
-         test_qt_web_view_proxy)
+         test_qt_web_view_proxy test_login_start)
 endif()
 
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
@@ -131,12 +131,14 @@ endif()
 # daemon (#407). test_loopback_peer_win32 reads Windows's TCP tables and makes
 # real loopback connections, and test_loopback_listener_win32 makes them to the
 # sign-in page's server (#289). test_settings_files_win32 makes the real settings
-# folder (#385), and leaves it as it is.
+# folder (#385), and leaves it as it is. test_login_start_win32 writes the login entry (#444) into a
+# registry key of its own.
 if(WIN32)
     list(APPEND AM_TESTS test_iocp_reactor test_named_pipe_ipc test_wasapi_sink test_console_shutdown
          test_quiet_crashes test_webview2_view test_web_view_host test_app_user_model_id
          test_notify_icon test_daemon_launch_win32 test_loopback_peer_win32
-         test_loopback_listener_win32 test_settings_files_win32 test_crash_dumps_win32)
+         test_loopback_listener_win32 test_settings_files_win32 test_crash_dumps_win32
+         test_login_start_win32)
 endif()
 
 # The Linux web view on the system's QtWebEngine (#426), driven for real, and
@@ -624,13 +626,14 @@ endif()
 # The library view drawn by Dear ImGui with no window (see the file), so it
 # needs ImGui but not SDL's video. Built from the view's own sources: am-ui is
 # a program, not a library.
-add_executable(test_library_view test_library_view.cpp
+add_executable(test_library_view test_library_view.cpp test_library_sleeve.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/autoplay_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/albums_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/artist_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_tile.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/home_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/library_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/library_sleeve.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/now_playing.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/spectrum.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/volume_input.cpp
@@ -647,7 +650,7 @@ add_executable(test_library_view test_library_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/song_rows.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_library_view PRIVATE am_client_core am_client_search am_client_library
-                                                am_client_covers am_imgui SDL3_image::SDL3_image
+                                                am_client_covers am_client_theme am_imgui SDL3_image::SDL3_image
                                                 Catch2::Catch2WithMain)
 target_compile_definitions(test_library_view PRIVATE
     AM_CATALOG_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/data/catalog")
@@ -660,6 +663,7 @@ catch_discover_tests(test_library_view)
 # Covers decoded into textures on SDL's software renderer, so no window is
 # needed. Built from the view's own sources, like the library view.
 add_executable(test_cover_art test_cover_art.cpp
+    ${PROJECT_SOURCE_DIR}/src/client/views/backdrop.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/cover_art.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
 target_link_libraries(test_cover_art PRIVATE am_client_covers am_imgui SDL3_image::SDL3_image
@@ -692,7 +696,8 @@ add_executable(test_now_playing_view test_now_playing_view.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/shuffle_button.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/seek_bar.cpp
     ${PROJECT_SOURCE_DIR}/src/client/views/drawing.cpp)
-target_link_libraries(test_now_playing_view PRIVATE am_client_core am_client_covers am_imgui
+target_link_libraries(test_now_playing_view PRIVATE am_client_core am_client_covers
+                                                    am_client_theme am_imgui
                                                     SDL3_image::SDL3_image Catch2::Catch2WithMain)
 if(WIN32)
     target_link_libraries(test_now_playing_view PRIVATE ws2_32)
@@ -753,6 +758,11 @@ catch_discover_tests(test_waiting_view)
 add_test(NAME am_ui_opens_and_closes COMMAND am-ui --frames 5 --name am-test-window)
 add_test(NAME am_ui_takes_another_vault
          COMMAND am-ui --frames 5 --name am-test-window-vault --vault am-test-no-entry)
+# The slash makes a log file name that's refused, so no daemon is left running (#444).
+add_test(NAME am_ui_daemon_only_says_what_went_wrong
+         COMMAND am-ui --daemon-only --name am-test/refused)
+set_tests_properties(am_ui_daemon_only_says_what_went_wrong PROPERTIES
+                     PASS_REGULAR_EXPRESSION "couldn't start the daemon: ")
 set_tests_properties(am_ui_opens_and_closes am_ui_takes_another_vault PROPERTIES
                      ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_RENDER_DRIVER=software;SDL_FRAMEBUFFER_ACCELERATION=0;XDG_STATE_HOME=${CMAKE_CURRENT_BINARY_DIR}/state")
 
@@ -809,12 +819,23 @@ if(Python3_FOUND)
     add_test(NAME build_speed_tests
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/test_build_speed.py")
     set_tests_properties(build_speed_tests PROPERTIES ENVIRONMENT "AM_CMAKE=${CMAKE_COMMAND}")
-    # What footprint.py and soak.py make of memory that's swapped out. Both read /proc.
+    # How the soak test measures a process tree and judges its numbers.
+    add_test(NAME soak_tests
+             COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/soak/test_soak.py")
+    # Linux runs the same smoke test above, with a socket folder of its own.
+    if(WIN32)
+        add_test(NAME soak_smoke
+                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/soak/soak.py"
+                         --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>" --hours 0.002
+                         --interval 1 --name soak_smoke
+                         --out "${CMAKE_CURRENT_BINARY_DIR}/soak_smoke/results"
+                         -- --no-audio --tone)
+        set_tests_properties(soak_smoke PROPERTIES TIMEOUT 120)
+    endif()
+    # What footprint.py makes of memory that's swapped out. It reads /proc.
     if(LINUX)
         add_test(NAME footprint_tests
                  COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/perf/test_footprint.py")
-        add_test(NAME soak_tests
-                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/soak/test_soak.py")
         # Which files clang-tidy checks on a pull request, in a Linux job.
         add_test(NAME tidy_affected_tests
                  COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/tidy/test_affected.py")

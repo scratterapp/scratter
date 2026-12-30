@@ -77,6 +77,8 @@ struct PlaybackHooks {
         return PlaybackProblem::AccessRefused;
     case PageError::Network:
         return PlaybackProblem::NoConnection;
+    case PageError::SignIn:
+        return PlaybackProblem::SignInRefused;
     case PageError::TooManyRequests: // the one that says to try again in a few minutes
         return PlaybackProblem::ServiceFailed;
     case PageError::NotFound:
@@ -89,6 +91,8 @@ struct PlaybackHooks {
 }
 
 inline constexpr std::chrono::seconds kEndOfSongGrace{3};
+// How close to its length a song that stands still counts as at its end.
+inline constexpr std::chrono::milliseconds kEndOfSongMargin{500};
 
 // How long a page may say nothing before it's taken as hung (#425). Longer than a cold start: 15 s
 // for MusicKit JS, then configure().
@@ -242,6 +246,7 @@ class Playback {
     void reload_page_if_silent();
     void find_similar_if_last();
     void set_problem(PlaybackProblem problem);
+    void sign_in_changed();
     [[nodiscard]] std::chrono::steady_clock::time_point now() const;
     void request_song(bool again);
     [[nodiscard]] bool note_press();
@@ -286,6 +291,7 @@ class Playback {
     // The load retry_song() asked for, until the page has been asked; 0 for none.
     std::uint64_t retried_load_ = 0;
     std::optional<std::chrono::steady_clock::time_point> at_end_since_;
+    std::uint64_t at_end_position_ = 0; // in frames, when at_end_since_ was set
     std::optional<std::chrono::steady_clock::time_point> silent_since_;
     std::optional<Switch> switching_;
     std::optional<Seek> seeking_;

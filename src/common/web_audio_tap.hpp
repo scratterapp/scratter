@@ -114,7 +114,7 @@ function connect(what) {
   try {
     if (what instanceof HTMLMediaElement) {
       context.createMediaElementSource(what).connect(node);
-      if (!what.paused) playing.add(what);
+      if (!what.paused && !what.ended && what.readyState >= 3) playing.add(what);
     } else {
       what.connect(node);
       ++nodes;
@@ -138,6 +138,8 @@ function tap(what) {
     const stopped = () => { playing.delete(what); update(); };
     what.addEventListener('pause', stopped);
     what.addEventListener('ended', stopped);
+    // A song that waits for its next part gives only silence, and its position mustn't go on (#810).
+    what.addEventListener('waiting', stopped);
     what.addEventListener('emptied', stopped);
   }
   if (graph) {

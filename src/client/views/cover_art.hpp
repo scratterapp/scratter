@@ -4,6 +4,7 @@
 // Decoded on the window thread because WIC on Windows requires COM set up by
 // SDL_Init(SDL_INIT_VIDEO), and textures belong to this thread.
 
+#include "client/cover_colors.hpp"
 #include "client/cover_fetcher.hpp"
 #include "client/cover_image.hpp"
 
@@ -43,8 +44,13 @@ inline constexpr int kMaxTextureSide = static_cast<int>(kCoverSizes.back());
 // Crops to a centered square and caps at kMaxTextureSide; returns nullptr on SDL failure.
 [[nodiscard]] SurfacePtr fit_cover(SurfacePtr picture);
 
-[[nodiscard]] std::expected<TexturePtr, CoverRefusal> upload_cover(SDL_Renderer& renderer,
-                                                                   const CoverBytes& cover);
+struct UploadedCover {
+    TexturePtr texture;
+    CoverColors colors{};
+};
+
+[[nodiscard]] std::expected<UploadedCover, CoverRefusal> upload_cover(SDL_Renderer& renderer,
+                                                                      const CoverBytes& cover);
 
 class CoverArt {
   public:
@@ -66,6 +72,9 @@ class CoverArt {
     // Returns 0 until ready; queues fetch if new. Call only during a frame.
     [[nodiscard]] ImTextureID texture(std::string_view url);
 
+    // The colors for the window behind it, as texture(): none until the cover is ready.
+    [[nodiscard]] std::optional<CoverColors> colors(std::string_view url);
+
     // Call after views draw and before render; never evicts textures used this frame.
     void update(SDL_Renderer& renderer);
 
@@ -85,6 +94,7 @@ class CoverArt {
         std::uint64_t last_used = 0; // the frame it was last asked for in
         CoverBytes fetched;          // while Fetched
         TexturePtr texture;          // while Ready
+        CoverColors colors{};        // while Ready
         std::size_t bytes = 0;       // the texture's
         unsigned no_answers = 0;     // fetches in a row that got none
         // While Failed for want of an answer: when to ask again.
@@ -117,6 +127,7 @@ class CoverArt {
 
 // Draws the cached cover for url_template (falling back to the gradient stand-in).
 void draw_cover(ImDrawList& draw, ImVec2 corner, float side, std::size_t which, CoverArt* covers,
-                std::string_view url_template, std::uint32_t original_width = 0);
+                std::string_view url_template, std::uint32_t original_width = 0,
+                std::optional<float> rounding = std::nullopt);
 
 } // namespace am::client

@@ -189,6 +189,18 @@ struct QueueRowText {
     return std::nullopt;
 }
 
+// The song after the one that plays, or null at the end, or while the list isn't the queue the
+// daemon has.
+[[nodiscard]] inline const common::QueueItem* next_in_queue(const DaemonState& state) {
+    if (!state.queue_list || !state.has_queue ||
+        state.queue_list->revision != state.queue_revision) {
+        return nullptr;
+    }
+    const auto& items = state.queue_list->items;
+    const std::optional<std::size_t> current = current_queue_row(*state.queue_list, state);
+    return current && *current + 1 < items.size() ? &items[*current + 1] : nullptr;
+}
+
 // How long all of `list` plays, or nothing while the length of any song in it
 // isn't known (#639).
 [[nodiscard]] inline std::optional<std::uint64_t> queue_length(const common::QueueList& list,

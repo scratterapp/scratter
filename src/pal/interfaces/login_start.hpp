@@ -21,8 +21,8 @@ namespace am::pal {
 
 // Adds the login entry, or replaces it, so `program` runs with `args` at login. On Windows it has
 // to be a window program: Windows gives a console program a console window. So there the entry
-// starts `am-ui` with an option, not written yet, that starts the daemon hidden with its log and
-// quits without opening a window. Linux can start `scratterd` directly. Also turns the entry back
+// starts `am-ui --daemon-only`, which starts the daemon hidden with its log and quits without
+// opening a window. Linux can start `scratterd` directly. Also turns the entry back
 // on if the user turned it off outside the app, so call it only when the user asks for it.
 //
 // `program` is a full path, on Windows with the .exe. `program` gets each argument exactly as

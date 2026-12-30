@@ -13,6 +13,7 @@
 #include <format>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -53,12 +54,22 @@ template <typename Number> std::optional<Number> number(std::string_view text, i
     return value;
 }
 
-bool is_endpoint(std::string_view field, std::string_view address, std::uint16_t port) {
+struct Endpoint {
+    std::string_view address;
+    std::uint16_t port;
+    bool operator==(const Endpoint&) const = default;
+};
+
+std::optional<Endpoint> endpoint(std::string_view field) {
     const std::size_t colon = field.find(':');
-    if (colon == std::string_view::npos || field.substr(0, colon) != address) {
-        return false;
+    if (colon == std::string_view::npos) {
+        return std::nullopt;
     }
-    return number<std::uint16_t>(field.substr(colon + 1), 16) == port;
+    const auto port = number<std::uint16_t>(field.substr(colon + 1), 16);
+    if (!port) {
+        return std::nullopt;
+    }
+    return Endpoint{.address = field.substr(0, colon), .port = *port};
 }
 
 struct CloseFile {
@@ -93,27 +104,49 @@ std::string loopback_v4_mapped() {
     return word(0, 0, 0, 0) + word(0, 0, 0, 0) + word(0, 0, 0xff, 0xff) + word(127, 0, 0, 1);
 }
 
-std::optional<std::uint32_t> connection_owner(std::string_view table, std::string_view address,
-                                              std::uint16_t local_port, std::uint16_t remote_port) {
+std::string loopback_v6() {
+    return word(0, 0, 0, 0) + word(0, 0, 0, 0) + word(0, 0, 0, 0) + word(0, 0, 0, 1);
+}
+
+std::expected<std::uint32_t, std::error_code> connection_owner(std::string_view table,
+                                                               std::string_view address,
+                                                               std::uint16_t local_port,
+                                                               std::uint16_t remote_port) {
     constexpr std::string_view kEstablished = "01";
     constexpr std::size_t kLocal = 1;
     constexpr std::size_t kRemote = 2;
     constexpr std::size_t kState = 3;
     constexpr std::size_t kUid = 7;
 
+    const auto unsure = std::unexpected(std::make_error_code(std::errc::bad_message));
+    std::optional<std::uint32_t> owner;
     std::size_t at = table.find('\n');
-    while (at != std::string_view::npos && at < table.size()) {
+    while (at != std::string_view::npos && at + 1 < table.size()) {
         const std::size_t end = std::min(table.find('\n', at + 1), table.size());
         const auto line = fields(table.substr(at + 1, end - at - 1));
         at = end;
-        if (line.size() <= kUid || line[kState] != kEstablished ||
-            !is_endpoint(line[kLocal], address, local_port) ||
-            !is_endpoint(line[kRemote], address, remote_port)) {
+        if (line.size() <= kUid) {
+            return unsure;
+        }
+        const auto local = endpoint(line[kLocal]);
+        const auto remote = endpoint(line[kRemote]);
+        const auto uid = number<std::uint32_t>(line[kUid], 10);
+        if (!local || !remote || !uid) {
+            return unsure;
+        }
+        if (line[kState] != kEstablished || *local != Endpoint{address, local_port} ||
+            *remote != Endpoint{address, remote_port}) {
             continue;
         }
-        return number<std::uint32_t>(line[kUid], 10);
+        if (owner && *owner != *uid) {
+            return unsure;
+        }
+        owner = uid;
     }
-    return std::nullopt;
+    if (!owner) {
+        return std::unexpected(std::make_error_code(std::errc::no_such_process));
+    }
+    return *owner;
 }
 
 } // namespace linux_tcp
@@ -121,9 +154,6 @@ std::optional<std::uint32_t> connection_owner(std::string_view table, std::strin
 std::expected<bool, std::error_code> loopback_peer_is_this_user(std::uint16_t server_port,
                                                                 std::uint16_t peer_port,
                                                                 LoopbackFamily family) {
-    if (family != LoopbackFamily::IPv4) { // not written yet (#162)
-        return std::unexpected(std::make_error_code(std::errc::address_family_not_supported));
-    }
     struct Table {
         const char* path;
         std::string address;
@@ -131,8 +161,11 @@ std::expected<bool, std::error_code> loopback_peer_is_this_user(std::uint16_t se
     const std::array tables{
         Table{.path = "/proc/net/tcp", .address = linux_tcp::loopback_v4()},
         Table{.path = "/proc/net/tcp6", .address = linux_tcp::loopback_v4_mapped()},
+        Table{.path = "/proc/net/tcp6", .address = linux_tcp::loopback_v6()},
     };
-    for (const auto& [path, address] : tables) {
+    const std::span all(tables);
+    for (const auto& [path, address] :
+         family == LoopbackFamily::IPv6 ? all.last(1) : all.first(2)) {
         auto text = linux_tcp::read_all(path);
         if (!text) {
             if (text.error() == std::errc::no_such_file_or_directory) {
@@ -140,9 +173,12 @@ std::expected<bool, std::error_code> loopback_peer_is_this_user(std::uint16_t se
             }
             return std::unexpected(text.error());
         }
-        if (const auto owner =
-                linux_tcp::connection_owner(*text, address, peer_port, server_port)) {
+        const auto owner = linux_tcp::connection_owner(*text, address, peer_port, server_port);
+        if (owner) {
             return *owner == ::geteuid();
+        }
+        if (owner.error() != std::errc::no_such_process) {
+            return std::unexpected(owner.error());
         }
     }
     return false;

@@ -47,6 +47,19 @@ void auth_chip(const DaemonState& state, DaemonLink& link) {
     ImGui::SetItemTooltip("%s", tip.c_str());
 }
 
+void sign_in_help(SignInPage& page, const DaemonState& state, DaemonLink& link) {
+    ImGui::PushStyleColor(ImGuiCol_Text, palette::kTextDim);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted("Finish signing in to Apple Music in your browser. If the page didn't "
+                           "open, copy its address and open it yourself. It works once.");
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+    ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.3f});
+    if (chip(page.copied() ? "Copied###copy address" : "Copy address###copy address", false)) {
+        page.copy(state, link);
+    }
+}
+
 void confirm_sign_out(const DaemonState& state, DaemonLink& link, bool new_connection) {
     using namespace palette;
     shade_behind(kConfirmSignOut);
@@ -56,7 +69,7 @@ void confirm_sign_out(const DaemonState& state, DaemonLink& link, bool new_conne
               ImGuiWindowFlags_NoMove, ImGuiWindowFlags_NoSavedSettings);
     // A step darker than the popup's usual kRaised, so the Cancel chip
     // (kRaised) shows on it.
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, kSurface);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, opaque(kSurface));
     ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, ImVec4{}); // the shade above instead
     const bool open = ImGui::BeginPopupModal(kConfirmSignOut, nullptr, kQuestionFlags);
     ImGui::PopStyleColor(2);
