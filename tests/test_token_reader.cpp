@@ -108,6 +108,10 @@ TEST_CASE("asking again during a read reuses it, for the newest request", "[toke
     auto result = reader.take();
     REQUIRE(result.has_value());
     CHECK(result->request == 2);
+    // A second read could still be starting.
+    while (TokenReader::reads_under_way()) {
+        std::this_thread::sleep_for(1ms);
+    }
     CHECK(reads == 1);
 }
 
