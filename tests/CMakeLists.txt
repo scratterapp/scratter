@@ -79,6 +79,7 @@ set(AM_TESTS
     test_sign_in_sync
     test_imgui_flags
     test_theme
+    test_popup_watch
     test_web_view
     test_loopback_peer
     test_settings
@@ -202,7 +203,7 @@ if(AM_WITH_QTWEBENGINE)
     add_test(NAME qt_web_view_ignores_environment
              COMMAND test_qt_web_view "the environment can't change the browser's switches,the browser gets the switches it was asked for")
     set_tests_properties(qt_web_view_ignores_environment PROPERTIES
-        ENVIRONMENT "QTWEBENGINE_CHROMIUM_FLAGS=--mute-audio;QTWEBENGINE_DISABLE_SANDBOX=1;QTWEBENGINE_REMOTE_DEBUGGING=0"
+        ENVIRONMENT "QTWEBENGINE_CHROMIUM_FLAGS=--mute-audio;QTWEBENGINE_DISABLE_SANDBOX=1;QTWEBENGINE_REMOTE_DEBUGGING=0;QT_QPA_PLATFORMTHEME=gtk3"
         SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
 endif()
 
@@ -238,6 +239,7 @@ target_link_libraries(test_imgui_flags PRIVATE am_imgui)
 
 # Embedded fonts, WCHAR32 and emoji fallback (src/client/theme.cpp), headless.
 target_link_libraries(test_theme PRIVATE am_client_theme)
+target_link_libraries(test_popup_watch PRIVATE am_client_theme)
 target_link_libraries(test_window_settings PRIVATE am_client_theme)
 target_link_libraries(test_window_place PRIVATE am_client_theme SDL3::SDL3-static)
 # SDL alone: LiveRedraw is an SDL event watcher.
@@ -860,6 +862,10 @@ endforeach()
 add_executable(seek_driver seek_driver.cpp)
 target_link_libraries(seek_driver PRIVATE am_playback)
 am_enable_warnings(seek_driver)
+# The app's check of a downloaded token, for the token service's tests (tools/token_service/).
+add_executable(take_token take_token.cpp)
+target_link_libraries(take_token PRIVATE am_net)
+am_enable_warnings(take_token)
 if(AM_NODE_EXECUTABLE AND NOT EXISTS "${AM_NODE_EXECUTABLE}")
     unset(AM_NODE_EXECUTABLE CACHE)
 endif()
@@ -877,12 +883,12 @@ if(AM_NODE_EXECUTABLE)
     string(REGEX REPLACE "^v" "" am_node_version "${am_node_version}")
 endif()
 if(NOT AM_NODE_EXECUTABLE)
-    message(STATUS "Node.js not found: the page script tests (player_page_js, seek_pauses_js, sign_in_page_js, web_audio_bridge_js) "
-                   "are left out")
+    message(STATUS "Node.js not found: the page script tests (player_page_js, seek_pauses_js, sign_in_page_js, web_audio_bridge_js, "
+                   "token_service_js) are left out")
 elseif(NOT am_node_version MATCHES "^[0-9]+\\." OR am_node_version VERSION_LESS 18)
     message(STATUS "Node.js at ${am_node_path} is version '${am_node_version}', older than 18 "
-                   "or unreadable: the page script tests (player_page_js, seek_pauses_js, sign_in_page_js, web_audio_bridge_js) are "
-                   "left out")
+                   "or unreadable: the page script tests (player_page_js, seek_pauses_js, sign_in_page_js, web_audio_bridge_js, "
+                   "token_service_js) are left out")
 else()
     add_test(NAME player_page_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/player_page.test.js"
@@ -896,6 +902,9 @@ else()
     add_test(NAME sign_in_page_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/sign_in_page.test.js"
                      "$<TARGET_FILE:dump_sign_in_page>")
+    add_test(NAME token_service_js
+             COMMAND "${am_node_path}" "${PROJECT_SOURCE_DIR}/tools/token_service/worker.test.mjs"
+                     "$<TARGET_FILE:take_token>")
 endif()
 
 # On Windows a debug build's failed REQUIRE (Catch2 runs without exceptions, so

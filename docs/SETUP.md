@@ -98,9 +98,10 @@ That puts `scratterd`, `am-ui` and `amctl` in `~/.local/bin`, `scratter.desktop`
 (`packaging/linux/`). Delete those to uninstall.
 
 On Arch, `packaging/linux/PKGBUILD` makes a package instead, with playback through the
-system's QtWebEngine. It builds the release tag it names (`pkgver`), so it works once that
-tag is on GitHub. Whole songs also need Widevine, from `chromium-widevine` in the AUR; without
-it only previews play. Run it from a copy, since makepkg writes its files next to it:
+system's QtWebEngine. It builds the release tag that `pkgver` stands for (`0.1.0` is `v0.1.0`,
+`0.1.0beta1` is `v0.1.0-beta.1`), so it works once that tag is on GitHub. Whole songs also need
+Widevine, from `chromium-widevine` in the AUR; without it only previews play. Run it from a copy,
+since makepkg writes its files next to it:
 
 ```sh
 mkdir -p build/arch && cp packaging/linux/PKGBUILD build/arch/ && cd build/arch
@@ -162,8 +163,12 @@ too. When it does, sign a new one and import it again; `amapi token remove`
 deletes it. The token lives under the `developer-token` name of our
 `CredentialVault` (Seahorse shows it as "scratter developer-token").
 
-A build can also download its token by itself (#406), given the address of a
-public file that holds one and the Apple team ID the token has to name:
+A build can also download its token by itself (#406), given an address that
+answers with one and the Apple team ID the token has to name.
+[`tools/token_service/`](../tools/token_service/README.md) is the service for
+that address: it signs a new token for each request. The app downloads one only when
+the saved one won't do: there's none, it has 5 days or less left, or Apple
+doesn't confirm it.
 
 ```sh
 cmake --preset linux-debug -DAM_TOKEN_URL=https://example.org/token -DAM_TOKEN_TEAM=ABCDE12345

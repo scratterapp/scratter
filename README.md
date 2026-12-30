@@ -48,6 +48,13 @@ quits there too.
   <sub>The now-playing view in the Sleeve theme, which takes its colors from the album cover.</sub>
 </p>
 
+<p align="center">
+  <img src="docs/assets/home.png" alt="Home: a large playlist with Play and Show songs buttons, a row of recently played covers below it, and the floating player at the bottom" width="49%">
+  <img src="docs/assets/playlist.png" alt="A playlist's songs on the left and the play queue on the right, with the playing song marked in both, and the floating player at the bottom" width="49%">
+  <br>
+  <sub>Home, and a playlist with the queue open. The covers and names in these two are made up.</sub>
+</p>
+
 ## Try it
 
 You'll need CMake 3.25+, Ninja and Clang on Linux, or MSVC on Windows.
@@ -314,7 +321,7 @@ hasn't been looked into yet.
 | Your playlists in the window, played as a queue | Yes | Yes |
 | Previous and next from the media keys and desktop widget | Yes (MPRIS) | Yes (SMTC) |
 | Album artwork | In the window and the desktop widget | Same |
-| Gapless albums | Not started | Not started |
+| Gapless albums | Yes, but not yet tried with real songs on QtWebEngine | Yes |
 
 Progress through the roadmap phases in [the spec's section 6](docs/SPECIFICATION.md).
 Each phase ends in a test gate:
@@ -323,12 +330,13 @@ Each phase ends in a test gate:
 | --- | --- | --- |
 | 1 | Lock-free ring buffer, shared memory, the control channel | Done on both |
 | 2 | Real-time audio output and the clock-drift loop | Done on both |
-| 3 | Hidden browser, Widevine, sign-in, real music | Gate passed on Linux: sign in once, restart, a full song plays with no window. On Windows, WebView2 plays full songs into our audio path and you can sign in; its gate ([#200](https://github.com/scratterapp/scratter/issues/200)) is still to run |
+| 3 | Hidden browser, Widevine, sign-in, real music | Gate passed on Linux: sign in once, restart, a full song plays with no window. On Windows, WebView2 plays full songs into our audio path and you can sign in. Its 4-hour soak with a real song failed because memory grew ([#861](https://github.com/scratterapp/scratter/issues/861)) |
 | 4 | Network and catalog engine, media controls | Done on both, with Apple Music track info in MPRIS and SMTC |
 | 5 | The detachable window | Window, library, search, spectrum and the 50-relaunch gate done |
 
-The biggest open item on Windows is the gate in [#200](https://github.com/scratterapp/scratter/issues/200).
-After that comes re-running the 4-hour soak and the 50-relaunch gate with Apple Music. The live list of what's done and what's next is the pinned
+Still open on Windows: memory grows while a song plays for hours
+([#861](https://github.com/scratterapp/scratter/issues/861)).
+The live list of what's done and what's next is the pinned
 **[roadmap issue #6](https://github.com/scratterapp/scratter/issues/6)**.
 
 ## Glossary

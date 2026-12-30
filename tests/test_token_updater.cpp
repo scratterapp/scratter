@@ -20,12 +20,14 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 
 using namespace std::chrono_literals;
 using am::daemon::TokenUpdater;
 using am::daemon::UpdateRetry;
+using am::test::Answer;
 using am::test::TestServer;
 using std::chrono::days;
 using std::chrono::sys_seconds;
@@ -251,7 +253,7 @@ TEST_CASE("a bad download never reaches the keyring", "[token-updater]") {
         site.server.answer("/v1/test", {.status = 503});
     }
     CHECK(site.check_once() == Outcome::Failed);
-    CHECK(site.keyring->loads == 0);
+    CHECK(site.keyring->loads == 1); // for the saved token, before the download
     CHECK(site.keyring->saves == 0);
 }
 
@@ -301,6 +303,85 @@ TEST_CASE("a saved token only goes early if Apple refuses it", "[token-updater]"
         CHECK(site.check_once() == Outcome::UpToDate);
         CHECK(site.keyring->saves == 0);
     }
+}
+
+TEST_CASE("a saved token is only refused if Apple says so twice (#406)", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    const std::vector<std::pair<std::string, std::string>> date{{"Date", http_date(now())}};
+    const std::string saved = token_until(now() + days{6});
+    const std::string fresh = token_until(now() + days{7});
+    site.keyring->token = saved;
+    site.server.answer("/token", {.body = fresh, .headers = date});
+    site.server.answer_requests_with(saved, {.status = 401});
+    Checks checks(site.setup());
+    REQUIRE(site.server.wait_for_requests(1, 10s));
+    CHECK_FALSE(site.server.wait_for_requests(2, 500ms)); // not at once
+    auto outcome = Outcome::UpToDate;
+    bool works = true;
+    int requests = 2; // the saved one, twice
+    SECTION("then it takes it") {
+        site.server.answer_requests_with(saved, {.status = 200, .headers = date});
+    }
+    SECTION("then it refuses it again") {
+        outcome = Outcome::Saved;
+        requests = 4; // and the download, then about that one
+    }
+    SECTION("then it doesn't answer") {
+        site.server.answer_requests_with(saved, {.hang_up = true});
+        works = false;
+        requests = 4;
+    }
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    CHECK(first->outcome == outcome);
+    CHECK(first->token_works == works);
+    CHECK(site.keyring->saved() == (outcome == Outcome::Saved ? fresh : saved));
+    CHECK(site.server.requests() == requests);
+}
+
+TEST_CASE("a downloaded token is only refused if Apple says so twice (#406)", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    const std::string fresh = token_until(now() + days{7});
+    // With a date, or Apple gets a request without a token too, for its clock.
+    site.server.answer("/token", {.body = fresh, .headers = {{"Date", http_date(now())}}});
+    site.server.answer_requests_with(fresh, {.status = 401});
+    Checks checks(site.setup());
+    REQUIRE(site.server.wait_for_requests(2, 10s)); // the download, then about it
+    auto outcome = Outcome::Saved;
+    auto problem = PlaybackProblem::None;
+    SECTION("then it takes it") { site.server.answer_requests_with(fresh, {.status = 200}); }
+    SECTION("then it refuses it again") {
+        outcome = Outcome::Failed;
+        problem = PlaybackProblem::AccessRefused;
+    }
+    SECTION("then it doesn't answer") {
+        site.server.answer_requests_with(fresh, {.hang_up = true});
+        outcome = Outcome::Failed;
+        problem = PlaybackProblem::NoConnection;
+    }
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    CHECK(first->outcome == outcome);
+    CHECK(first->problem == problem);
+    CHECK(site.keyring->saves == (outcome == Outcome::Saved ? 1 : 0));
+    CHECK(site.server.requests() == 3);
+}
+
+TEST_CASE("a saved token that has run out isn't asked about again (#406)", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    site.server.answer("/token", {.status = 503});
+    Answer refusal{.status = 401};
+    SECTION("by the PC's clock") { site.keyring->token = token_until(now() - 1h); }
+    SECTION("by Apple's") {
+        site.keyring->token = token_until(now() + days{10});
+        refusal.headers = {{"Date", http_date(now() + days{20})}};
+    }
+    site.server.answer_requests_with(*site.keyring->token, refusal);
+    CHECK(site.check_once() == Outcome::Failed);
+    CHECK(site.server.requests() == 2); // the saved one once, and the download
 }
 
 TEST_CASE("the keyring stays closed while the saved token is fine", "[token-updater]") {
@@ -433,6 +514,7 @@ TEST_CASE("a keyring that refuses isn't asked again soon", "[token-updater]") {
     const std::lock_guard lock(site.keyring->mutex);
     CHECK(site.keyring->loads == 1);
     CHECK(site.keyring->saves == 0);
+    CHECK(site.server.requests() == 0); // nor is a token downloaded that couldn't be kept
 }
 
 TEST_CASE("a token the keyring won't save isn't handed on", "[token-updater]") {
@@ -546,6 +628,13 @@ TEST_CASE("asking for a check looks at the keyring's token again", "[token-updat
         CHECK_FALSE(second->token_works);
         CHECK(site.keyring->saved() == imported);
     }
+    SECTION("nor if Apple can't be reached about it") {
+        site.server.answer_requests_with(imported, {.hang_up = true});
+        (void)checks.check_now();
+        const auto second = checks.next();
+        REQUIRE(second.has_value());
+        CHECK(second->problem == PlaybackProblem::NoConnection);
+    }
     SECTION("one Apple refuses is replaced") {
         site.server.answer_requests_with(imported, {.status = 401});
         (void)checks.check_now();
@@ -630,6 +719,140 @@ TEST_CASE("an answer without the time keeps the clock's last known error", "[tok
     CHECK(second->clock_error >= 2h - 5s);
 }
 
+TEST_CASE("a token is downloaded only when the saved one won't do", "[token-updater]") {
+    Site site;
+    TestServer tokens; // apart from Apple, to count the two
+    REQUIRE(site.server.ok());
+    REQUIRE(tokens.ok());
+    const std::vector<std::pair<std::string, std::string>> date{{"Date", http_date(now())}};
+    tokens.answer("/token", {.body = token_until(now() + days{7}), .headers = date});
+    site.server.answer("/v1/test", {.status = 200, .headers = date});
+    site.keyring->token = token_until(now() + days{6});
+    auto outcome = Outcome::Saved;
+    int downloads = 1;
+    int asked_apple = 2; // about the saved one and the downloaded one
+    SECTION("not with more than 5 days left") {
+        outcome = Outcome::UpToDate;
+        downloads = 0;
+        asked_apple = 1;
+    }
+    SECTION("an imported one neither") {
+        site.keyring->token = token_until(now() + days{90});
+        outcome = Outcome::UpToDate;
+        downloads = 0;
+        asked_apple = 1;
+    }
+    SECTION("with 5 days left") { site.keyring->token = token_until(now() + days{5}); }
+    SECTION("when Apple refuses it") {
+        site.server.answer_requests_with(*site.keyring->token, {.status = 401});
+        asked_apple = 3; // twice about the refused one
+    }
+    SECTION("when Apple doesn't answer about it") {
+        site.server.answer_requests_with(*site.keyring->token, {.hang_up = true});
+        outcome = Outcome::UpToDate;
+    }
+    SECTION("when Apple doesn't say") {
+        site.server.answer_requests_with(*site.keyring->token, {.status = 503, .headers = date});
+        outcome = Outcome::UpToDate;
+    }
+    SECTION("when Apple gives no date") {
+        site.server.answer_requests_with(*site.keyring->token, {.status = 200});
+        outcome = Outcome::UpToDate;
+    }
+    SECTION("when none is saved") {
+        site.keyring->token.reset();
+        asked_apple = 1;
+    }
+    auto setup = site.setup();
+    setup.url = tokens.url("/token");
+    Checks checks(std::move(setup));
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    CHECK(first->outcome == outcome);
+    CHECK(tokens.requests() == downloads);
+    CHECK(site.server.requests() == asked_apple);
+    const std::lock_guard lock(site.keyring->mutex);
+    CHECK(site.keyring->loads == 1);
+}
+
+TEST_CASE("Apple's clock says how long the saved token has left", "[token-updater]") {
+    Site site;
+    TestServer tokens;
+    REQUIRE(site.server.ok());
+    REQUIRE(tokens.ok());
+    std::chrono::seconds pc_behind = days{20};
+    days left{6};
+    auto problem = PlaybackProblem::None;
+    int downloads = 0;
+    SECTION("the PC is behind") {}
+    SECTION("the PC is behind, and it's running out") {
+        left = days{3};
+        downloads = 1;
+    }
+    SECTION("the PC is ahead, and takes it for an expired one") {
+        pc_behind = -days{20};
+        problem = PlaybackProblem::ClockWrong;
+    }
+    const sys_seconds real_time = now() + pc_behind;
+    const std::vector<std::pair<std::string, std::string>> date{{"Date", http_date(real_time)}};
+    site.keyring->token = token_until(real_time + left);
+    tokens.answer("/token", {.body = token_until(real_time + days{7}), .headers = date});
+    site.server.answer("/v1/test", {.status = 200, .headers = date});
+    auto setup = site.setup();
+    setup.url = tokens.url("/token");
+    Checks checks(std::move(setup));
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    CHECK(first->problem == problem);
+    CHECK(first->clock_error >= pc_behind - 5s);
+    CHECK(first->clock_error <= pc_behind + 5s);
+    CHECK(tokens.requests() == downloads);
+}
+
+TEST_CASE("a song that waits gets a good saved token without a download", "[token-updater]") {
+    Site site;
+    TestServer tokens;
+    REQUIRE(site.server.ok());
+    REQUIRE(tokens.ok());
+    const std::vector<std::pair<std::string, std::string>> date{{"Date", http_date(now())}};
+    const std::string saved = token_until(now() + days{6});
+    const std::string fresh = token_until(now() + days{7});
+    site.keyring->token = saved;
+    tokens.answer("/token", {.body = fresh, .headers = date});
+    site.server.answer("/v1/test", {.status = 200, .headers = date});
+    auto setup = site.setup();
+    setup.url = tokens.url("/token");
+    setup.asked = true;
+    Checks checks(std::move(setup));
+    const auto first = checks.next();
+    REQUIRE(first.has_value());
+    REQUIRE(first->token.has_value());
+    CHECK(first->token->text == saved);
+    CHECK(tokens.requests() == 0);
+
+    site.server.answer_requests_with(saved, {.status = 401});
+    (void)checks.check_now();
+    const auto second = checks.next();
+    REQUIRE(second.has_value());
+    REQUIRE(second->token.has_value());
+    CHECK(second->token->text == fresh);
+    CHECK(tokens.requests() == 1);
+}
+
+TEST_CASE("downloads that fail don't open the keyring again", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    site.server.answer("/token", {.status = 503});
+    auto setup = site.setup();
+    setup.first_retry = 1ms;
+    Checks checks(std::move(setup));
+    for (int i = 0; i < 3; ++i) {
+        CHECK(checks.next(Outcome::Failed).has_value());
+    }
+    const std::lock_guard lock(site.keyring->mutex);
+    CHECK(site.keyring->loads == 1);
+}
+
 TEST_CASE("retries slow down to one an hour", "[token-updater]") {
     UpdateRetry retry;
     CHECK(retry.failed() == 1min);
@@ -669,6 +892,23 @@ TEST_CASE("quitting doesn't wait for a slow answer from Apple", "[token-updater]
     CHECK(std::chrono::steady_clock::now() - before < 5s);
     CHECK(thread_ends());
     CHECK(site.keyring->saves == 0);
+}
+
+TEST_CASE("quitting doesn't wait to ask Apple again (#406)", "[token-updater]") {
+    Site site;
+    REQUIRE(site.server.ok());
+    site.keyring->token = token_until(now() + days{6});
+    site.server.answer("/v1/test", {.status = 401});
+    std::chrono::steady_clock::time_point before;
+    {
+        const Checks checks(site.setup());
+        REQUIRE(site.server.wait_for_requests(1, 10s));
+        std::this_thread::sleep_for(200ms); // the answer arrives, and the wait begins
+        before = std::chrono::steady_clock::now();
+    }
+    CHECK(std::chrono::steady_clock::now() - before < 500ms);
+    CHECK(thread_ends());
+    CHECK(site.server.requests() == 1);
 }
 
 TEST_CASE("quitting doesn't wait for the keyring's password prompt", "[token-updater]") {

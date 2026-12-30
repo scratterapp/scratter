@@ -18,6 +18,9 @@ third_party/cef/*
 *.p8
 *.pem
 .env*
+# Wrangler's local secrets and account data (tools/token_service/).
+.dev.vars*
+.wrangler/
 
 *.d
 *.slo

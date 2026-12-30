@@ -71,7 +71,7 @@ class TokenUpdater {
         std::chrono::milliseconds first_retry = UpdateRetry::kFirst;
     };
 
-    // Saving opens the keyring, so not for each of the two tokens signed every day.
+    // Each download is a new token, so none while the saved one has longer than this left.
     static constexpr std::chrono::days kReplaceWithin{5};
     // With so little left there should have been a newer one long ago, so look again soon.
     static constexpr std::chrono::days kRunningOut{2};
@@ -252,6 +252,7 @@ class TokenUpdater {
                 problem_ = PlaybackProblem::None;
                 if (asked_) {
                     remember(std::nullopt);
+                    look_first_ = true;
                 }
                 const auto outcome = check();
                 if (!outcome) {
@@ -296,26 +297,27 @@ class TokenUpdater {
       private:
         // Nothing once the updater is stopping.
         [[nodiscard]] std::optional<Outcome> check() {
-            const auto outcome = check_download();
-            if (outcome != Outcome::Failed || !asked_ || looked_) {
-                return outcome;
+            if (look_first_) {
+                if (const auto found = look_in_vault(); !found) {
+                    return found.error();
+                }
             }
-            // A song waits, and someone may have imported a token meanwhile.
-            const auto found = look_in_vault();
-            if (!found) {
-                return found.error();
-            }
-            if (*found) {
-                const auto verdict = try_at_apple(*saved_);
-                if (!verdict) {
+            if (saved_) {
+                saved_verdict_ = try_at_apple(*saved_);
+                if (!saved_verdict_) {
                     return std::nullopt;
                 }
-                apple_took_saved_ = *verdict == net::TokenVerdict::Accepted;
-                if (apple_took_saved_) {
-                    problem_ = PlaybackProblem::None;
+                apple_took_saved_ = *saved_verdict_ == net::TokenVerdict::Accepted;
+                // By Apple's clock, as the PC's can be wrong.
+                if (apple_took_saved_ && apple_time_) {
+                    clock_error_ = *apple_time_ - std::chrono::floor<std::chrono::seconds>(
+                                                      std::chrono::system_clock::now());
+                    if (saved_->expires_at - *apple_time_ > kReplaceWithin) {
+                        return finish(Next::Keep);
+                    }
                 }
             }
-            return outcome;
+            return check_download();
         }
 
         [[nodiscard]] std::optional<Outcome> check_download() {
@@ -381,14 +383,16 @@ class TokenUpdater {
                 }
             }
             // Someone may have imported one since the last look.
-            const auto other = look_in_vault();
-            if (!other) {
-                return other.error();
-            }
-            if (*other) {
-                const auto next = compare(*update, now);
-                if (next != Next::Save) {
-                    return finish(next);
+            if (!looked_) {
+                const auto other = look_in_vault();
+                if (!other) {
+                    return other.error();
+                }
+                if (*other) {
+                    const auto next = compare(*update, now);
+                    if (next != Next::Save) {
+                        return finish(next);
+                    }
                 }
             }
             return save(*update);
@@ -398,7 +402,8 @@ class TokenUpdater {
 
         [[nodiscard]] Next compare(const net::DeveloperToken& update,
                                    std::chrono::sys_seconds now) {
-            const auto verdict = try_at_apple(*saved_);
+            // One answer in a check is enough, and a song may be waiting.
+            const auto verdict = saved_verdict_ ? saved_verdict_ : try_at_apple(*saved_);
             if (!verdict) {
                 return Next::Stop;
             }
@@ -441,6 +446,8 @@ class TokenUpdater {
             if (!saved) {
                 return std::unexpected(std::nullopt);
             }
+            // A dismissed password prompt is the one answer that isn't a look.
+            look_first_ = !*saved && prompt_dismissed(saved->error());
             if (!*saved) {
                 remember(std::nullopt);
                 // Written over otherwise: after some password resets Windows can't ever read it.
@@ -482,11 +489,13 @@ class TokenUpdater {
                 net::wipe_secret(saved_->text);
             }
             saved_ = std::move(saved);
+            saved_verdict_.reset();
         }
 
         [[nodiscard]] Outcome failed(std::string_view why, PlaybackProblem problem) {
             log_once(why);
-            problem_ = problem;
+            // A song waits, and the saved one will do.
+            problem_ = asked_ && apple_took_saved_ ? PlaybackProblem::None : problem;
             return Outcome::Failed;
         }
 
@@ -506,14 +515,34 @@ class TokenUpdater {
 
         [[nodiscard]] std::optional<net::TokenVerdict>
         try_at_apple(const net::DeveloperToken& token) {
-            auto request = net::token_test_request(token.text, setup_.apple_origin);
-            request.timeout = kAppleTimeout;
-            const auto answer = ask(std::move(request));
+            const auto ask_apple = [&] {
+                auto request = net::token_test_request(token.text, setup_.apple_origin);
+                request.timeout = kAppleTimeout;
+                return ask(std::move(request));
+            };
+            auto answer = ask_apple();
+            // Some of Apple's servers answer 401 for a good token (#406), so a first 401 is asked
+            // again, unless the token has run out by Apple's clock.
+            if (answer && answer->verdict == net::TokenVerdict::Refused &&
+                token.expires_at >
+                    answer->server_time.value_or(
+                        std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()) +
+                        clock_error_)) {
+                {
+                    std::unique_lock lock(shared_->mutex);
+                    shared_->changed.wait_for(lock, kAskAgain, [&] { return shared_->stopping; });
+                }
+                answer = ask_apple(); // nothing once stopping
+            }
             if (!answer) {
                 return std::nullopt;
             }
-            apple_silent_ = answer->error == net::HttpError::None ? PlaybackProblem::ServiceFailed
-                                                                  : problem_of(answer->error);
+            if (answer->verdict == net::TokenVerdict::Unknown) {
+                apple_silent_ = answer->error == net::HttpError::None
+                                    ? PlaybackProblem::ServiceFailed
+                                    : problem_of(answer->error);
+            }
+            apple_time_ = answer->server_time;
             return answer->verdict;
         }
 
@@ -609,16 +638,22 @@ class TokenUpdater {
         static constexpr std::size_t kMostBytes = std::size_t{16} * 1024;
         // A song waits meanwhile.
         static constexpr std::chrono::milliseconds kAppleTimeout{std::chrono::seconds{4}};
+        // How long after a 401 Apple is asked once more.
+        static constexpr std::chrono::milliseconds kAskAgain{std::chrono::seconds{1}};
         static constexpr std::chrono::milliseconds kLookAtClocks{std::chrono::minutes{1}};
 
         std::shared_ptr<Shared> shared_;
         Setup setup_;
         std::optional<net::DeveloperToken> saved_; // as last seen in the keyring
-        bool asked_ = false;                       // check_now() asked for this check
-        bool looked_ = false;                      // in the keyring, in this check
-        bool apple_took_saved_ = false;            // in this check
-        bool keyring_opened_ = false;              // in this check
-        // What to say if Apple's last answer didn't settle it.
+        // What Apple said of saved_, once it's been asked.
+        std::optional<net::TokenVerdict> saved_verdict_;
+        std::optional<std::chrono::sys_seconds> apple_time_; // when it last answered about a token
+        bool look_first_ = true;        // in the keyring, before anything is downloaded
+        bool asked_ = false;            // check_now() asked for this check
+        bool looked_ = false;           // in the keyring, in this check
+        bool apple_took_saved_ = false; // in this check
+        bool keyring_opened_ = false;   // in this check
+        // What to say for Apple's last answer that didn't settle it.
         PlaybackProblem apple_silent_ = PlaybackProblem::NoConnection;
         std::chrono::seconds clock_error_{0};
         std::string reason_; // as last logged
