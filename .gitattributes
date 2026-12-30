@@ -14,3 +14,6 @@ CMakeLists.txt text eol=lf
 .githooks/* text eol=lf
 *.ttf binary
 *.ico binary
+# The README's screenshot shows an album cover that isn't ours, so the source archives GitHub adds to
+# each release leave it out.
+docs/assets/now-playing.png export-ignore

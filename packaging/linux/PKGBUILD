@@ -1,6 +1,7 @@
 # Maintainer: robbie <284489448+cocoa55@users.noreply.github.com>
 
 pkgname=scratter
+# A beta is 0.1.0beta1 here and v0.1.0-beta.1 as a tag: Arch allows no hyphen in pkgver.
 pkgver=0.1.0
 pkgrel=1
 pkgdesc="Unofficial Apple Music player, not affiliated with Apple"
@@ -20,7 +21,7 @@ optdepends=(
   'org.freedesktop.secrets: stay signed in between runs'
   'rtkit: steadier audio, through real-time priority'
 )
-source=("git+$url.git#tag=v$pkgver")
+source=("git+$url.git#tag=v${pkgver/beta/-beta.}")
 # A file inside the tag can't hold the tag's own checksum. The published copy has
 # it (docs/release-checklist.md).
 sha256sums=('SKIP')

@@ -8,9 +8,11 @@ the first three items are open questions, not chores. None of this is legal advi
 
 ## Making the draft
 
-Set the version in the root `CMakeLists.txt` and in `packaging/linux/PKGBUILD` and merge
-that. Run the "Arch package" workflow by hand on `main` and wait for it to pass. Then tag
-that commit with a signed tag and push the tag:
+Set the version in the root `CMakeLists.txt` and `pkgver` in `packaging/linux/PKGBUILD`, and
+merge that. For a beta, CMake keeps the plain version and only `pkgver` names the beta:
+`0.1.0beta1` goes with the tag `v0.1.0-beta.1`, since Arch allows no hyphen there. The
+PKGBUILD works out its tag from `pkgver`. Run the "Arch package" workflow by hand on `main`
+and wait for it to pass. Then tag that commit with a signed tag and push the tag:
 
 ```sh
 git tag -s v0.1.0 -m "Scratter 0.1.0"
@@ -60,7 +62,7 @@ These have to be settled before the first public binary.
   sources being built. `packaging/linux/CMakeLists.txt` does the same for Linux, with what
   that build links in, and `packaging/linux/PKGBUILD` installs it. Catch2 is only
   for tests and shouldn't end up in a shipped binary.
-- [ ] **Qt's license terms are met** (Linux with QtWebEngine). We use Qt under the LGPL,
+- [x] **Qt's license terms are met** (Linux with QtWebEngine). We use Qt under the LGPL,
   version 3. It asks for these:
   - The notices say that Scratter uses Qt and that the LGPL covers it, and include the
     texts of the LGPL 3 and the GPL 3.
@@ -70,7 +72,11 @@ These have to be settled before the first public binary.
     a change. The MIT license doesn't.
   - Every Qt module we link is offered under the LGPL. Some are GPL only.
   - The package depends on the distribution's Qt and doesn't carry it. A release that
-    carries Qt also has to offer Qt's source and list Chromium's own licenses.
+    carries Qt also has to offer Qt's source and list Chromium's own licenses. (Checked
+    2026-12-29 on a Release package made with `makepkg` on CachyOS: the notices name Qt and
+    carry the LGPL 3 and GPL 3 texts, `readelf -d` shows Qt only as shared libraries, the
+    headers of the nine Qt modules on the link line offer LGPL 3, and the package depends on
+    `qt6-base` and `qt6-webengine` and holds no Qt file.)
 - [x] **Fonts can be redistributed.** Any font bundled with `am-ui` has a license
   that allows shipping it (the OFL, used by most Google Fonts, does; many system
   and commercial fonts don't). Dear ImGui's built-in font is fine. Today that's
@@ -81,13 +87,16 @@ These have to be settled before the first public binary.
   `docs/assets/` and the `.desktop` icon are our own work, except the wordmark's
   letters, outlined from Figtree (SIL OFL 1.1; see `docs/assets/README.md`). No
   Apple logo, no Apple Music icon, no album art bundled in the release. The README's
-  screenshot, `docs/assets/now-playing.png`, shows a real album cover. The installer doesn't
-  carry it, but the source archive GitHub adds to every release does.
+  first screenshot, `docs/assets/now-playing.png`, shows a real album cover. The installer doesn't
+  carry it, and `.gitattributes` keeps it out of the source archive GitHub adds to every release.
 
 ## What we say about it
 
-- [ ] **The release notes carry this:** the text about old copies of the sign-in, in
-  [`old-sign-in-copies.md`](old-sign-in-copies.md). For the first release.
+- [x] **The release notes carry this:** the text about old copies of the sign-in, in
+  [`old-sign-in-copies.md`](old-sign-in-copies.md). For the betas and 0.1.0. `release.yml`
+  adds it to the draft from that file, so take that out of `release.yml` after 0.1.0. (Checked
+  2026-12-29: the notes steps of the draft job, run by hand, end with that text. No draft has
+  been made with it yet.)
 - [ ] **No claim that Apple makes or endorses it.** The README, release notes,
   AUR description and app's About text say Scratter is unofficial and not
   affiliated with Apple (as `LEGAL.md` already does). Use "Apple Music" only to
@@ -125,9 +134,12 @@ These have to be settled before the first public binary.
 
 The October 2026 security audit found these.
 
-- [ ] **The browser gets security updates.** WebView2 updates itself, and on Linux the
-  distribution updates QtWebEngine. Say in the release notes that Linux users get
-  browser fixes only as fast as their distribution ships them.
+- [x] **The browser gets security updates.** WebView2 updates itself, and on Linux the
+  distribution updates QtWebEngine. The notes that `release.yml` writes say that Linux
+  users get browser fixes only as fast as their distribution ships them. (Checked 2026-12-29:
+  the Arch package depends on the distribution's `qt6-webengine` and holds no browser, the
+  Windows installer fetches Microsoft's Evergreen WebView2, the daemon names no fixed WebView2
+  folder, and `release.yml` writes the Linux sentence.)
 - [x] **The GPU decision is made.** We keep what each browser does. Robbie and Kero both
   agreed on 2026-12-25.
   - **Windows:** WebView2 runs its GPU and audio code in processes of its own, never in ours.
@@ -152,18 +164,23 @@ The October 2026 security audit found these.
   (`_FORTIFY_SOURCE`, `_GLIBCXX_ASSERTIONS`, stack protector, full RELRO, PIE;
   on Windows `/guard:cf` and `/CETCOMPAT`), and `checksec --file=scratterd`
   confirms it on the shipped binary.
-- [ ] **Crash dumps are decided.** A crash dump holds the token. Either mark
+- [x] **Crash dumps are decided.** A crash dump holds the token. Either mark
   release builds non-dumpable or say in the privacy note where dumps go.
   (Decided: release builds write none, unless started with `--crash-dumps`. WebView2 still
   writes its own on Windows. The daemon deletes them when it quits or next starts, and
-  `PRIVACY.md` says so.)
+  `PRIVACY.md` says so.) (Checked 2026-12-29: in the programs of a Release package, `scratterd`,
+  `am-ui` and QtWebEngine's processes all run with a core file limit of 1 byte, and
+  `test_crash_dumps_linux` passes. On Windows the CI tests cover the error mode and the deleting
+  of WebView2's dumps.)
 - [ ] **Downloads can be checked.** Each release lists SHA-256 checksums of its
   files, and the release tag is signed. Before publishing the Arch package, run
   `updpkgsums` (from `pacman-contrib`) on the copy of `packaging/linux/PKGBUILD` that gets
   published, so it holds the tag's checksum instead of `SKIP` and a moved tag stops the build.
-- [ ] **GitHub's safety switches are on.** Secret scanning with push
+- [x] **GitHub's safety switches are on.** Secret scanning with push
   protection, Dependabot alerts, private vulnerability reporting (which
-  `SECURITY.md` points to), and passing CI required before a merge to `main`.
+  `SECURITY.md` points to), and passing CI required before a merge to `main`. (Checked
+  2026-12-29 with `gh api`: the first three are on, and the ruleset on `main` requires status
+  checks, with no one able to bypass it.)
 
 ## Last checks
 
@@ -172,4 +189,6 @@ The October 2026 security audit found these.
   The history was clean on 2026-12-25: gitleaks over every branch and pull request found only
   the tests' made-up tokens, and no version of any file is a Windows or Linux program or
   library.
-- [ ] `LICENSE` (MIT) and `LEGAL.md` are in the release.
+- [x] `LICENSE` (MIT) and `LEGAL.md` are in the release. (Checked 2026-12-29: the Arch package
+  installs both, the same as in the repo. `installer.iss` copies both, and `release.yml` stops
+  if the installed app lacks either.)

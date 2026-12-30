@@ -3,9 +3,12 @@
 
     tools/ci_report/ci_report.py                                  the last 7 days, and the 7 before
     tools/ci_report/ci_report.py --since 2026-12-19 --until 2026-12-26T00:27
+    tools/ci_report/ci_report.py --since 2026-12-19 --merged      fewer requests
 
 It reads GitHub's run history with `gh api`, so gh has to be signed in, and prints
-Markdown. The two columns of times mean:
+Markdown. That's a request for every run, and a workflow's own token gets 1000 an hour. With
+--merged, of the pull request runs only those of a merged pull request's last commit count
+(weekly-report.yml), so what failed on an earlier commit isn't in the flake rate. The two columns of times mean:
 
   push to done     from the push until the last job ended, waiting for runners included
   without waiting  "Detect platform changes" plus the longest job after it: what the
@@ -151,7 +154,9 @@ def fetch_jobs(repo: str, run: dict) -> list[dict]:
     return jobs
 
 
-def fetch_runs(repo: str, since: datetime.datetime, until: datetime.datetime) -> list[tuple[dict, list[dict]]]:
+def fetch_runs(repo: str, since: datetime.datetime, until: datetime.datetime,
+               commits: set[str] | None = None) -> list[tuple[dict, list[dict]]]:
+    """The finished runs and their jobs; with `commits`, only pull request runs of those."""
     span = f"{since:%Y-%m-%dT%H:%M:%SZ}..{until:%Y-%m-%dT%H:%M:%SZ}"
     runs = []
     for page in range(1, MAX_PAGES + 1):
@@ -161,6 +166,8 @@ def fetch_runs(repo: str, since: datetime.datetime, until: datetime.datetime) ->
             break
     if len(runs) < found["total_count"]:
         print(f"note: only the newest {len(runs)} of {found['total_count']} runs are counted", file=sys.stderr)
+    if commits is not None:
+        runs = [r for r in runs if r["event"] != "pull_request" or r["head_sha"] in commits]
     if going := sum(r["status"] != "completed" for r in runs):
         print(f"{going} runs are still going and aren't counted.\n")
     runs = [r for r in runs if r["status"] == "completed"]
@@ -190,6 +197,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--repo", default="scratterapp/scratter")
     parser.add_argument("--since", type=parse_time, help="UTC, like 2026-12-19 or 2026-12-19T06:31; gives one period, not two")
+    parser.add_argument("--merged", action="store_true", help="count only the last commit of each merged pull request, and main")
     parser.add_argument("--until", type=parse_time, default=datetime.datetime.now(datetime.timezone.utc))
     args = parser.parse_args()
     if args.since:
@@ -199,7 +207,11 @@ def main() -> int:
         periods = [(args.until - week, args.until), (args.until - 2 * week, args.until - week)]
     for since, until in periods:
         print(f"## CI from {since:%Y-%m-%d %H:%M} to {until:%Y-%m-%d %H:%M} UTC\n")
-        print(summarize(fetch_runs(args.repo, since, until), fetch_merged_pulls(args.repo, since, until)) + "\n", flush=True)
+        pulls = fetch_merged_pulls(args.repo, since, until)
+        commits = {pull["head"]["sha"] for pull in pulls} if args.merged else None
+        if args.merged:
+            print("Only the last commit of each merged pull request counts, and `main`.\n")
+        print(summarize(fetch_runs(args.repo, since, until, commits), pulls) + "\n", flush=True)
     return 0
 
 

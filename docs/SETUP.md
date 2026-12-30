@@ -98,9 +98,10 @@ That puts `scratterd`, `am-ui` and `amctl` in `~/.local/bin`, `scratter.desktop`
 (`packaging/linux/`). Delete those to uninstall.
 
 On Arch, `packaging/linux/PKGBUILD` makes a package instead, with playback through the
-system's QtWebEngine. It builds the release tag it names (`pkgver`), so it works once that
-tag is on GitHub. Whole songs also need Widevine, from `chromium-widevine` in the AUR; without
-it only previews play. Run it from a copy, since makepkg writes its files next to it:
+system's QtWebEngine. It builds the release tag that `pkgver` stands for (`0.1.0` is `v0.1.0`,
+`0.1.0beta1` is `v0.1.0-beta.1`), so it works once that tag is on GitHub. Whole songs also need
+Widevine, from `chromium-widevine` in the AUR; without it only previews play. Run it from a copy,
+since makepkg writes its files next to it:
 
 ```sh
 mkdir -p build/arch && cp packaging/linux/PKGBUILD build/arch/ && cd build/arch

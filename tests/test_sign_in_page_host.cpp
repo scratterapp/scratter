@@ -184,9 +184,9 @@ class FakeConnection {
 
 class FakeListener {
   public:
-    explicit FakeListener(Network& network) : network_(&network) {}
+    explicit FakeListener(Network& network, bool ipv6 = false) : network_(&network), ipv6_(ipv6) {}
     FakeListener(FakeListener&& other) noexcept
-        : network_(std::exchange(other.network_, nullptr)) {}
+        : network_(std::exchange(other.network_, nullptr)), ipv6_(other.ipv6_) {}
     FakeListener& operator=(FakeListener&&) = delete;
     FakeListener(const FakeListener&) = delete;
     FakeListener& operator=(const FakeListener&) = delete;
@@ -201,6 +201,7 @@ class FakeListener {
     }
 
     [[nodiscard]] static std::uint16_t port() { return kPort; }
+    [[nodiscard]] bool has_ipv6() const { return ipv6_; }
 
     std::expected<FakeConnection, std::error_code> accept(Deadline deadline) {
         std::unique_lock lock(network_->mutex);
@@ -231,6 +232,7 @@ class FakeListener {
 
   private:
     Network* network_;
+    bool ipv6_;
 };
 
 std::expected<bool, std::error_code> peer_is_ours(std::uint16_t server_port,
@@ -249,9 +251,9 @@ struct SignIn {
     std::vector<PageEvent> events; // under network.mutex
     am::daemon::SignInPageHost<FakeListener> host;
 
-    explicit SignIn(SignInPageTimes times = {})
+    explicit SignIn(SignInPageTimes times = {}, bool ipv6 = false)
         : host(
-              FakeListener(network), peer_is_ours, std::string(kDeveloperToken),
+              FakeListener(network, ipv6), peer_is_ours, std::string(kDeveloperToken),
               [this](PageEvent event) {
                   {
                       const std::lock_guard lock(network.mutex);
@@ -375,6 +377,19 @@ TEST_CASE("a sign-in from address to token, served by the page host", "[sign_in_
     CHECK_FALSE(gone.contains(kDeveloperToken));
     sign_in.host.new_address();
     CHECK(sign_in.events_waiting() == 0);
+}
+
+TEST_CASE("the page moves to the app's name when the port is ours on ::1 (#162)",
+          "[sign_in_page_host]") {
+    SignIn sign_in({}, true);
+    const std::string move = sign_in.get(sign_in.new_path());
+    CHECK(move.starts_with("HTTP/1.1 200 OK\r\n"));
+    constexpr std::string_view kPath = "path = \"";
+    const auto at = move.find(kPath);
+    REQUIRE(at != std::string::npos);
+    const std::string second = move.substr(at + kPath.size(), 23);
+    CHECK(sign_in.get(second).contains("\r\nSet-Cookie: sign_in_50000="));
+    CHECK_FALSE(sign_in.host.ended());
 }
 
 TEST_CASE("the port closes a moment after the sign-in ends", "[sign_in_page_host]") {

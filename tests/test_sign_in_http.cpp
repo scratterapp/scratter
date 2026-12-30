@@ -250,7 +250,7 @@ TEST_CASE("a whole sign-in goes through as bytes", "[sign_in_http]") {
     secret.fill(1);
     SignInSecret session{};
     session.fill(2);
-    const std::string address = server.new_address(secret, session);
+    const std::string address = server.new_address(secret, nonce, session);
     const std::string path = address.substr(std::string_view("http://127.0.0.1:8080").size());
 
     const std::string first = answer("GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n");
