@@ -14,9 +14,10 @@ the people who make it, apart from your IP address when it asks our service for 
 - **Your last 10 searches**, in a plain file in Scratter's settings folder, so the Search page
   can list them. You can remove them there, and signing out in Scratter's window clears them.
 - **Your settings**, such as the volume and the theme, in the same folder.
-- **Logs**, for finding out what went wrong. They can include the Apple Music numbers of songs
-  you played. They're never sent anywhere, and no sign-in is written to them on purpose. Read
-  one before you post it in a bug report.
+- **Logs**, for finding out what went wrong. They can show what you played: the titles, artists
+  and albums of songs and their Apple Music numbers. They also show whether you're signed in,
+  and can hold file paths with your user name in them. They're never sent anywhere, and no
+  sign-in is written to them on purpose. Read one before you post it in a bug report.
 
 On Linux, the settings folder is `~/.local/state/scratter`, and the log is there too when the
 window starts the player.
