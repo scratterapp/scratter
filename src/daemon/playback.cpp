@@ -681,19 +681,23 @@ void Playback::reload_page_if_silent() {
     }
 }
 
-// A song stuck at its end without am:ended would sit Playing forever (#179).
+// A song stuck at its end without am:ended would sit Playing forever (#179). One that waits there
+// for sound stops a little short of its length (#810).
 void Playback::end_song_if_stuck() {
     const std::uint64_t length = audio_.length_frames();
+    const std::uint64_t position = audio_.position_frames();
     const bool at_end = source_ == TrackSource::Catalog && !switching_ && !seeking_ &&
-                        !song_needs_reload_ && song_known() && length != 0 &&
+                        !song_needs_reload_ && song_known() && length != 0 && position != 0 &&
                         audio_.state() == PlaybackState::Playing &&
-                        audio_.position_frames() >= length;
+                        position + frames_in(kEndOfSongMargin, audio_.sample_rate_hz()) >= length;
     if (!at_end) {
         at_end_since_.reset();
         return;
     }
-    if (!at_end_since_) {
+    // While the position moves, the song still plays.
+    if (!at_end_since_ || position != at_end_position_) {
         at_end_since_ = now();
+        at_end_position_ = position;
         return;
     }
     if (now() - *at_end_since_ >= kEndOfSongGrace) {

@@ -2064,6 +2064,92 @@ test('amNext without a song leaves nothing for MusicKit to move on to', async ()
     assert.equal(music.calls.at(-1), 'playLater');
 });
 
+// A 200-second song with song 2 queued and its first part joined on, `left` seconds before its end.
+// `start` is where the song begins on the element.
+async function nearEnd(left, start = 0) {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    await loadWithNext(p, music, '1', '1', '2');
+    if (start) {
+        music._playbackController = {
+            _mediaItemPlayback: { _currentPlayer: { _buffer: { currentTimestampOffset: start } } },
+        };
+    }
+    const element = { readyState: 4, duration: Infinity, buffered: loadedRanges([0, start + 210]) };
+    p.elements.push(element);
+    const at = (seconds) => {
+        element.currentTime = start + 200 - seconds;
+        music.currentPlaybackTime = Math.floor(200 - seconds);
+        music.fire('playbackTimeDidChange', {});
+    };
+    music.state(S.playing);
+    at(left);
+    music.calls.length = 0;
+    return { p, music, at };
+}
+
+test('MusicKit waiting at the end of a song ends it (#815)', async () => {
+    for (const start of [0, 300]) {
+        const { p, music, at } = await nearEnd(1, start);
+        const ended = () => p.events().filter((line) => line.startsWith('am:ended'));
+        music.state(S.waiting); // a slow connection
+        assert.deepEqual(ended(), []);
+        music.state(S.playing);
+        at(-0.05);
+        music.state(S.waiting);
+        assert.deepEqual(ended(), ['am:ended 1']);
+    }
+});
+
+test('the queued song\'s amLoad starts it while MusicKit still waits at the end (#815)', async () => {
+    for (const start of [0, 300]) {
+        const { p, music, at } = await nearEnd(1, start);
+        const played = music.played;
+        at(-0.05);
+        music.state(S.waiting);
+        p.page.amLoad('2', '2'); // all the daemon sends after am:ended: it stays at Playing
+        await settle();
+        assert.deepEqual([music.position, music.playbackState], [0, S.waiting]); // still stuck
+        assert.deepEqual(music.calls, ['change 1']);
+
+        music.position = 1;
+        music.fire('nowPlayingItemDidChange', {});
+        music.changes[0].resolve();
+        await settle();
+        music.currentPlaybackTime = 0;
+        music.state(S.playing);
+        heard(music);
+        await settle();
+        assert.deepEqual(music.calls, ['change 1']);
+        assert.equal(music.played, played); // changing to it plays it
+        assert.equal(music.paused + music.stopped, 0);
+        assert.deepEqual(p.tracks().map((t) => [t.load, t.id]), [['1', '1'], ['2', '2']]);
+        assert.deepEqual(p.events().slice(-3), ['am:state buffering', 'am:ended 1', 'am:state playing']);
+        assert.equal(endings(p).length, 1);
+    }
+});
+
+test('MusicKit waiting at the end for the next song to load does not end it (#815)', async () => {
+    for (const start of [0, 300]) {
+        const { p, music, at } = await nearEnd(1, start);
+        p.elements[0].buffered = loadedRanges([0, start + 200.05]);
+        at(-0.05);
+        music.state(S.waiting);
+        assert.deepEqual(p.events().filter((line) => line.startsWith('am:ended')), []);
+    }
+});
+
+test('MusicKit waiting at the end while paused or stopped does not end it (#815)', async () => {
+    for (const cmd of ['amPause', 'amStop']) {
+        const { p, music, at } = await nearEnd(1);
+        at(-0.05);
+        p.page[cmd]();
+        music.state(S.waiting);
+        assert.deepEqual(p.events().filter((line) => line.startsWith('am:ended')), []);
+    }
+});
+
 test('amNext while the song loads is queued after it', async () => {
     const p = openPage();
     const music = await configure(p);

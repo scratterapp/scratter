@@ -4,6 +4,8 @@
     tools/relaunch/relaunch.py                  50 times, against the clear film
     tools/relaunch/relaunch.py --times 10       fewer
     tools/relaunch/relaunch.py -- --test-film   anything after -- goes to the daemon
+    tools/relaunch/relaunch.py --song 617154366 --volume 0
+                                                an Apple Music song by its catalog ID
 
 This is the spec's phase 5 gate (section 6, issue #43): closing am-ui and
 starting it again must never make the daemon's sound skip, because the window
@@ -61,8 +63,9 @@ Linux and Windows. Needs a desktop session for the window; on Linux,
 SDL_VIDEO_DRIVER=offscreen works without one. On Windows a clean close needs a
 real window to send WM_CLOSE to, so offscreen windows can't be closed cleanly
 there. On Windows the default build folder is build/windows-msvc-release, which
-has no CEF: point --build at a CEF build (build/windows-cef) for the films, or
-pass -- --tone to play the tone. Python 3 and nothing else (on Windows, `py` runs it).
+has no CEF: pass --song (it needs a developer token and an Apple ID in the
+keyring, as in the app) or -- --tone, or point --build at a CEF build
+(build/windows-cef) for the films. Python 3 and nothing else (on Windows, `py` runs it).
 The daemon must not already be running under the same name; use --name to run
 next to one you use.
 
@@ -149,6 +152,8 @@ def parse_arguments():
         default=15.0,
         help="seconds to wait for each window to show the daemon's state (default 15)",
     )
+    parser.add_argument("--song", metavar="ID", help="play this Apple Music song, over and over")
+    parser.add_argument("--volume", type=int, help="set the volume first, 0 to 100")
     parser.add_argument(
         "--no-time-limits",
         action="store_true",
@@ -162,13 +167,15 @@ def parse_arguments():
     )
     # Split at -- by hand, or argparse reads the daemon's flags.
     argv = sys.argv[1:]
-    daemon_args = ["--clear-film"]
+    daemon_args = None
     if "--" in argv:
         split = argv.index("--")
         argv, daemon_args = argv[:split], argv[split + 1 :]
     args = parser.parse_args(argv)
     if args.times < 1:
         parser.error("--times must be at least 1")
+    if daemon_args is None:
+        daemon_args = [] if args.song else ["--clear-film"]
     args.daemon_args = daemon_args
     return args
 
@@ -213,6 +220,33 @@ def settled_glitches(log_path: Path) -> tuple[int, int]:
         if newer == numbers:
             return numbers
         numbers = newer
+
+
+def prepare(daemon, amctl: Path, args) -> str:
+    """Sets the volume, and starts the song, if there is one. Tries until the daemon answers.
+
+    Returns a problem, or "".
+    """
+    commands = [["volume", str(args.volume)]] if args.volume is not None else []
+    if args.song:
+        commands += [["repeat", "one"], ["load", "song", args.song]]
+    deadline = now() + args.start_timeout
+    for command in commands:
+        while True:
+            try:
+                done = subprocess.run(
+                    with_name(amctl, args.name, *command),
+                    capture_output=True, text=True, encoding="utf-8", timeout=10,
+                )
+                said, worked = done.stdout + done.stderr, done.returncode == 0
+            except subprocess.TimeoutExpired:
+                said, worked = "no answer", False
+            if worked:
+                break
+            if now() >= deadline or daemon.poll() is not None:
+                return f"amctl {' '.join(command)} didn't work: {said.strip()}"
+            time.sleep(0.5)
+    return ""
 
 
 def wait_until_playing(daemon, amctl: Path, args) -> dict | None:
@@ -511,8 +545,11 @@ def main() -> int:
         played = None
         spare = None
         try:
-            status = wait_until_playing(daemon, amctl, args)
-            if status is None:
+            problem = prepare(daemon, amctl, args)
+            status = None if problem else wait_until_playing(daemon, amctl, args)
+            if problem:
+                print(problem)
+            elif status is None:
                 print(f"the daemon didn't start playing. The end of {log_path}:")
                 log.flush()
                 print("".join(log_path.read_text(errors="replace").splitlines(True)[-10:]))

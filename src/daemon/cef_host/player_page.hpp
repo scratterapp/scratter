@@ -8,7 +8,7 @@ inline constexpr std::string_view kPlayerUrl = "https://player.invalid/player.ht
 
 // AM_APP_NAME (the root CMakeLists.txt) is the name MusicKit shows Apple as the
 // app's; it's spliced in between the first two pieces. The script is split
-// six times more, since Visual Studio 2022 takes at most 16 KB in one string
+// seven times more, since Visual Studio 2022 takes at most 16 KB in one string
 // literal (C2026, and CI's newer one doesn't mind); the pieces join with nothing
 // in between.
 inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
@@ -219,7 +219,8 @@ async function songError(mine, error, kind = songErrorKind(error)) {
   }
   sayError(songLoad, kind, error);
 }
-
+)html"
+                                                R"html(
 // What Apple says about the developer token: the answer's status, 401 when it refuses
 // the token, or null without an answer. When it answers a load with 401,
 // MusicKit's error doesn't say so: it's a TypeError, REQUEST_ERROR for an empty
@@ -377,6 +378,15 @@ function onItemChanged() {
   sendTrack();
 }
 
+// Whether the audio element is within 200 ms of the song's end with the next song already joined on.
+function stuckAtEnd() {
+  if (!ready || wanted !== 'play' || songEnd <= 0 || !songElement()) return false;
+  const end = songStart() + songEnd / 1000;
+  const loaded = element.buffered;
+  return end - element.currentTime < 0.2 &&
+    loaded?.length > 0 && loaded.end(loaded.length - 1) >= end + 1;
+}
+
 // Turns MusicKit's play state into the contract's am:state and am:ended.
 function onPlaybackState(state) {
   const S = MusicKit.PlaybackStates;
@@ -395,6 +405,9 @@ function onPlaybackState(state) {
   } else if (state === S.loading || state === S.waiting || state === S.stalled ||
              state === S.seeking) {
     sayState('buffering');
+    // MusicKit can miss the next song's licence, and would wait for it here for good (#815).
+    // While the next song still loads, it goes on by itself, and an end would lose that part.
+    if (state === S.waiting && stuckAtEnd()) sayEnded();
   }
 }
 )html"

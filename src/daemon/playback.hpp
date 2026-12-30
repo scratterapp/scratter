@@ -100,6 +100,8 @@ struct PlaybackHooks {
 }
 
 inline constexpr std::chrono::seconds kEndOfSongGrace{3};
+// How close to its length a song that stands still counts as at its end.
+inline constexpr std::chrono::milliseconds kEndOfSongMargin{500};
 
 // A station is asked for more songs when fewer than this many are left to play.
 inline constexpr std::size_t kStationAhead = 3;
@@ -328,6 +330,7 @@ class Playback {
     // The load retry_song() asked for, until the page has been asked; 0 for none.
     std::uint64_t retried_load_ = 0;
     std::optional<std::chrono::steady_clock::time_point> at_end_since_;
+    std::uint64_t at_end_position_ = 0; // in frames, when at_end_since_ was set
     std::optional<std::chrono::steady_clock::time_point> silent_since_;
     std::optional<Switch> switching_;
     std::optional<Seek> seeking_;

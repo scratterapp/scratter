@@ -391,6 +391,10 @@ ever holds the songs the daemon named, in order:
 - `amNext()` takes the song queued before out of MusicKit's queue
   (`queue.remove`) and adds the new one. Left there, MusicKit would start it
   for a moment when this one ends.
+- MusicKit can miss the licence of a song queued in the last 15 seconds, and
+  waits for it at the end of this one. If the next song's first part has
+  loaded, the page then says `am:ended`, and that song's `amLoad` starts it
+  (#815). If it has not, MusicKit continues when the part arrives.
 - A `playLater` that fails is only logged; the song's own `amLoad` reports
   the error.
 - `changeToMediaAtIndex` plays the song at once, so a song that should stay
@@ -545,9 +549,10 @@ and a cut never splits a character.
     `duration_ms` says, so a seek can't go past what the page can play
     (`song_length()` in `src/daemon/song_info.hpp`). A song doesn't loop the
     way the films do: its position stays at the end until `am:ended`. If that
-    never comes (MusicKit can swallow the end state, #179), a song that has
-    sat at its end, Playing, for `kEndOfSongGrace` (3 seconds) is treated as
-    ended: `Playback::tick()` does what `am:ended` does. A pause, seek or
+    never comes (MusicKit can swallow the end state, #179), a song whose
+    position has stood still in its last `kEndOfSongMargin` (half a second),
+    Playing, for `kEndOfSongGrace` (3 seconds) is treated as ended:
+    `Playback::tick()` does what `am:ended` does. A pause, seek or
     switch starts the wait over, and a late `am:ended` for that load is
     ignored.
   - `am:ended` moves the daemon's play queue on (#129, `play_queue.hpp`): the
