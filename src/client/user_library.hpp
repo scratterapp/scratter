@@ -101,7 +101,9 @@ enum class SongAddStatus : std::uint8_t {
 struct SongAdd {
     std::uint64_t id = 0; // what it returned
     SongAddStatus status = SongAddStatus::None;
-    std::string message; // for NotAdded: a few words
+    std::string message; // for NotAdded, and Unknown when a new playlist was asked for: a few words
+    std::size_t left_out =
+        0; // songs a new playlist goes without, as Apple Music no longer has them
 };
 
 // Immutable snapshot of the user's Home page: groups of mixes, playlists and
@@ -259,6 +261,9 @@ class UserLibrary {
     // once, one of either at a time); once it's made, or may have been, the
     // playlists are fetched again, and the ones shown stay until the new ones
     // are here. Returns 0 also for a name net::valid_playlist_name() refuses.
+    // Apple leaves out songs it no longer has and doesn't say so (#725). So for several songs, once
+    // load_storefront() has an answer, this asks which ones Apple has first, sends only those, and
+    // counts the others in SongAdd::left_out. If there's no answer to that, it sends them all.
     [[nodiscard]] std::uint64_t create_playlist(std::string_view name,
                                                 std::span<const std::uint64_t> songs);
 

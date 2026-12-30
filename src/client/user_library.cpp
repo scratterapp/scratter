@@ -106,6 +106,15 @@ std::string not_added_reason(const net::HttpResponse& response, std::string_view
     }
 }
 
+// What came instead of an answer that says whether it happened.
+std::string unclear_reason(const net::HttpResponse& response) {
+    return response.error != net::HttpError::None ? std::string{net::to_string(response.error)}
+                                                  : "HTTP " + std::to_string(response.status);
+}
+
+// Apple takes longer over a playlist with many songs than over one song.
+constexpr std::chrono::seconds kManySongsTimeout{60};
+
 // What save() was asked for.
 struct WantedSave {
     net::SaveTo to = net::SaveTo::Library;
@@ -120,6 +129,7 @@ struct WantedAdd {
     std::string playlist_id; // empty: a new playlist
     std::string new_name{};  // the new one's name
     std::vector<std::uint64_t> songs{};
+    std::size_t checked = 0;          // how many of `songs`, from the first, Apple was asked about
     std::optional<WantedSave> save{}; // then none of the above but `id`
 };
 
@@ -208,6 +218,9 @@ struct UserLibrary::Impl {
     bool add_many = false;              // a new playlist with more than one song
     std::optional<WantedSave> add_save; // it's a save(), not one of those
     net::RequestId add_request = 0;
+    // Before that, the question which of a new playlist's songs Apple has, and the add it's for.
+    net::RequestId check_request = 0;
+    std::optional<WantedAdd> add_checked;
 
     bool want_home = false;
 
@@ -301,6 +314,8 @@ struct UserLibrary::Impl {
         state.add.status = status;
         state.add.message = std::move(message);
         add_request = 0;
+        cancel_request(check_request);
+        add_checked.reset();
         add_playlist_id.clear();
         add_save.reset();
         add_many = false;
@@ -502,7 +517,9 @@ struct UserLibrary::Impl {
                     tokens.developer_token, tokens.user_token, options.page_limit, options.origin));
                 pending_fetches.emplace(playlists_request, std::move(fetch));
             }
-            if (adding(do_add)) {
+            if (adding(do_add) && ask_which_exist(*do_add)) {
+                // sent once Apple has said which songs it has
+            } else if (adding(do_add)) {
                 std::vector<std::string> ids; // what `tracks` points into
                 std::vector<net::TrackRef> tracks;
                 ids.reserve(do_add->songs.size());
@@ -526,6 +543,9 @@ struct UserLibrary::Impl {
                               : net::add_playlist_tracks_request(
                                     tokens.developer_token, tokens.user_token, do_add->playlist_id,
                                     tracks, options.origin);
+                }
+                if (req && tracks.size() > 1) {
+                    req->timeout = kManySongsTimeout;
                 }
                 if (req) {
                     add_request = http->post(std::move(*req));
@@ -903,6 +923,70 @@ struct UserLibrary::Impl {
         return true;
     }
 
+    // Must be called under `mutex`, with `http` there. True when it asked, about the next of a
+    // new playlist's songs.
+    bool ask_which_exist(const WantedAdd& add) {
+        if (add.save || !add.playlist_id.empty() || add.songs.size() < 2 ||
+            add.checked >= add.songs.size() || state.storefront.empty() || !has_tokens(tokens)) {
+            return false;
+        }
+        const auto next = std::span{add.songs}.subspan(add.checked);
+        check_request = http->get(net::catalog_songs_request(
+            tokens.developer_token, state.storefront,
+            next.first(std::min(next.size(), net::kMaxSongIdsPerRequest)), options.origin));
+        add_checked = add;
+        return true;
+    }
+
+    // On the HTTP thread. True when `response` says which of a new playlist's songs Apple has.
+    bool on_check_response(const net::HttpResponse& response) {
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || check_request == 0 || response.id != check_request) {
+                return false;
+            }
+        }
+        std::vector<std::uint64_t> found;
+        if (!check_http_status(response)) {
+            auto parser = net::CatalogParser::create_for(response.body.size());
+            auto arena = common::LinearArena::create(
+                arena_bytes_for(response.body.size(), kMaxHomeArenaBytes));
+            if (parser && arena) {
+                if (const auto songs = parser->parse_songs(response.body, *arena)) {
+                    for (const net::Song& song : *songs) {
+                        found.push_back(song.catalog_id);
+                    }
+                }
+            }
+        }
+        {
+            const std::scoped_lock lock(mutex);
+            if (stopping || response.id != check_request || !add_checked) {
+                return true; // signed out while it was being read
+            }
+            check_request = 0;
+            WantedAdd add = std::move(*add_checked);
+            add_checked.reset();
+            const std::size_t end =
+                std::min(add.songs.size(), add.checked + net::kMaxSongIdsPerRequest);
+            if (found.empty()) {
+                add.checked = add.songs.size(); // no use: Apple decides, as for one song
+            } else {
+                const auto first = add.songs.begin() + static_cast<std::ptrdiff_t>(add.checked);
+                const auto last = add.songs.begin() + static_cast<std::ptrdiff_t>(end);
+                const auto gone = std::stable_partition(first, last, [&](std::uint64_t song) {
+                    return std::ranges::contains(found, song);
+                });
+                state.add.left_out += static_cast<std::size_t>(last - gone);
+                add.checked = static_cast<std::size_t>(gone - add.songs.begin());
+                add.songs.erase(gone, last);
+            }
+            want_add = std::move(add);
+        }
+        work_changed.notify_one();
+        return true;
+    }
+
     // On the HTTP thread. True when `response` answers the add under way.
     bool on_add_response(const net::HttpResponse& response) {
         {
@@ -929,7 +1013,8 @@ struct UserLibrary::Impl {
                 finish_add(SongAddStatus::NotAdded, not_added_reason(response, not_found));
                 break;
             case net::AddTracksResult::Unknown:
-                finish_add(SongAddStatus::Unknown);
+                finish_add(SongAddStatus::Unknown,
+                           new_playlist ? unclear_reason(response) : std::string{});
                 break;
             }
             if (result != net::AddTracksResult::NotAdded) {
@@ -974,9 +1059,9 @@ struct UserLibrary::Impl {
 
     // On the HTTP thread.
     void on_response(const net::HttpResponse& response) {
-        if (on_add_response(response) || on_storefront_response(response) ||
-            on_home_response(response) || on_recent_response(response) ||
-            on_albums_response(response)) {
+        if (on_add_response(response) || on_check_response(response) ||
+            on_storefront_response(response) || on_home_response(response) ||
+            on_recent_response(response) || on_albums_response(response)) {
             return;
         }
         PendingFetch fetch;

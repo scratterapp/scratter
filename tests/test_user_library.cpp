@@ -20,10 +20,13 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <numeric>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -945,8 +948,8 @@ TEST_CASE("create_playlist() reports a refusal or an unclear answer and never se
         {{.status = 403}, SongAddStatus::NotAdded, "Apple didn't allow it (403)"},
         {{.status = 404}, SongAddStatus::NotAdded, "Apple can't find the song (404)"},
         {{.status = 429}, SongAddStatus::NotAdded, "too many requests (429), wait a moment"},
-        {{.status = 500}, SongAddStatus::Unknown, ""},
-        {{.hang_up = true}, SongAddStatus::Unknown, ""},
+        {{.status = 500}, SongAddStatus::Unknown, "HTTP 500"},
+        {{.hang_up = true}, SongAddStatus::Unknown, "network error"},
     };
     int sent = 0;
     for (const Case& c : cases) {
@@ -960,6 +963,94 @@ TEST_CASE("create_playlist() reports a refusal or an unclear answer and never se
         std::this_thread::sleep_for(50ms); // a retry would come at once
         // The list was never asked for, so there's none to fetch again.
         CHECK(server.requests() == sent);
+    }
+}
+
+TEST_CASE("songs Apple no longer has are left out of a new playlist, and counted (#725)",
+          "[library][add]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/v1/me/storefront",
+                  Answer{.body = R"({"data":[{"id":"ca","type":"storefronts"}]})"});
+    server.answer(create_path(), Answer{.status = 403}); // so the last request is that one
+    Keyring keyring;
+    Wakes wakes;
+    UserLibrary lib{options_for(server), keyring.source(), wakes.callback()};
+    lib.load_storefront();
+    REQUIRE(wakes.wait_for(lib, [](const LibraryState& s) { return !s.storefront.empty(); }));
+
+    const auto song = [](std::uint64_t id) {
+        return R"({"id":")" + std::to_string(id) +
+               R"(","type":"songs","attributes":{"name":"A","artistName":"B","albumName":"C",)"
+               R"("durationInMillis":120000}})";
+    };
+    const auto check_path = [](std::span<const std::uint64_t> ids) {
+        return am::net::catalog_songs_request("dev", "ca", ids, "").url;
+    };
+    const auto make = [&](std::span<const std::uint64_t> songs) {
+        REQUIRE(lib.create_playlist("Road", songs) != 0);
+        REQUIRE(wakes.wait_for(lib, add_done));
+    };
+    constexpr std::array<std::uint64_t, 5> kSongs{30, 10, 40, 30, 20};
+    constexpr std::string_view kAll =
+        R"("data":[{"id":"30","type":"songs"},{"id":"10","type":"songs"},)"
+        R"({"id":"40","type":"songs"},{"id":"30","type":"songs"},{"id":"20","type":"songs"}]}}})";
+
+    SECTION("the rest keep their order, and one that's in twice stays twice") {
+        server.answer(check_path(kSongs),
+                      Answer{.body = R"({"data":[)" + song(20) + "," + song(30) + "]}"});
+        make(kSongs);
+        CHECK(server.requests() == 3); // the store, the question, the playlist
+        CHECK(server.last_request().ends_with(
+            R"("data":[{"id":"30","type":"songs"},{"id":"30","type":"songs"},)"
+            R"({"id":"20","type":"songs"}]}}})"));
+        CHECK(lib.state().add.left_out == 2);
+        make(kOneSong); // isn't asked about, and starts counting anew
+        CHECK(server.requests() == 4);
+        CHECK(lib.state().add.left_out == 0);
+    }
+    SECTION("no answer to that: all are sent") {
+        server.answer(check_path(kSongs), Answer{.status = 500});
+        make(kSongs);
+        CHECK(server.last_request().ends_with(kAll));
+        CHECK(lib.state().add.left_out == 0);
+    }
+    SECTION("none of them, it says: all are sent, and Apple decides") {
+        server.answer(check_path(kSongs), Answer{.body = R"({"data":[]})"});
+        make(kSongs);
+        CHECK(server.last_request().ends_with(kAll));
+        CHECK(lib.state().add.left_out == 0);
+    }
+    SECTION("more than one question can hold") {
+        std::vector<std::uint64_t> many(am::net::kMaxSongIdsPerRequest + 2);
+        std::iota(many.begin(), many.end(), std::uint64_t{100});
+        const auto first = std::span<const std::uint64_t>{many}.first(many.size() - 2);
+        std::string body = R"({"data":[)";
+        for (const std::uint64_t id : first.subspan(1)) { // all but the first
+            body += song(id);
+            body += ',';
+        }
+        body.back() = ']';
+        server.answer(check_path(first), Answer{.body = body + "}"});
+        server.answer(check_path(std::span<const std::uint64_t>{many}.last(2)),
+                      Answer{.body = R"({"data":[)" + song(many.back()) + "]}"});
+        make(many);
+        CHECK(server.requests() == 4);
+        CHECK(lib.state().add.left_out == 2);
+        const std::string sent = server.last_request();
+        CHECK(sent.contains(R"("data":[{"id":"101",)"));
+        CHECK(sent.ends_with(R"({"id":")" + std::to_string(many.back() - 2) +
+                             R"(","type":"songs"},{"id":")" + std::to_string(many.back()) +
+                             R"(","type":"songs"}]}}})"));
+    }
+    SECTION("signing out before the answer: nothing was made") {
+        server.answer(check_path(kSongs), Answer{.delay = 1s});
+        REQUIRE(lib.create_playlist("Road", kSongs) != 0);
+        REQUIRE(server.wait_for_requests(2, 5s));
+        lib.clear();
+        CHECK(lib.state().add.status == SongAddStatus::NotAdded);
+        std::this_thread::sleep_for(50ms);
+        CHECK(server.requests() == 2);
     }
 }
 
