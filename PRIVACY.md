@@ -1,7 +1,8 @@
 # Privacy
 
-Scratter has no accounts, ads, analytics or telemetry of its own, and nothing about you is
-sent to the people who make it.
+Scratter has no accounts, ads, analytics or telemetry of its own. Nothing about you is sent to
+the people who make it, apart from your IP address when it asks our service for a developer token
+(see [Who it talks to](#who-it-talks-to)).
 
 ## What it keeps on your computer
 
@@ -42,9 +43,12 @@ crashes. Scratter deletes those when it quits, or the next time it starts. Don't
   Scratter turns off its SmartScreen check, which would send Microsoft the addresses it
   opens. WebView2 may still send Microsoft its own crash reports and diagnostics; Windows'
   privacy settings and Microsoft's policy cover those.
-- **The site that hosts the developer token**, in a build that downloads its own. Scratter
-  fetches one small file, the same for everyone, when it starts and twice a day. The site sees
-  your IP address, as any site does, and nothing else about you.
+- **Our developer token service**, in a build that downloads its own token. Scratter asks it for
+  one when it starts, twice a day, and again if it still needs one. Each request gets a new token.
+  The service sees your IP address, as any site does, and counts requests by it to limit them.
+  Scratter sends it nothing else about you. It keeps no log, though whoever runs it can watch
+  requests arrive. It runs on Cloudflare, which handles each request under
+  [its privacy policy](https://www.cloudflare.com/privacypolicy/).
 
 While something plays, your system's media controls show the song. Other programs on your
 computer can read that, such as one that shows it on Discord.
