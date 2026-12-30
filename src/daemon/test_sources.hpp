@@ -11,10 +11,6 @@
 
 namespace am::daemon {
 
-// CC BY 3.0, Blender Foundation.
-inline constexpr std::string_view kTestFilmPoster =
-    "https://upload.wikimedia.org/wikipedia/commons/thumb/7/70/Tos-poster.png/330px-Tos-poster.png";
-
 struct SourceInfo {
     std::string_view title;
     std::string_view artist;
@@ -29,16 +25,6 @@ struct SourceInfo {
                 .artist = common::kAppName,
                 .album = {},
                 .artwork_url = {}};
-    case common::TrackSource::ClearFilm:
-        return {.title = "Tears of Steel",
-                .artist = "Blender Foundation",
-                .album = "Unencrypted test film",
-                .artwork_url = kTestFilmPoster};
-    case common::TrackSource::WidevineFilm:
-        return {.title = "Tears of Steel",
-                .artist = "Blender Foundation",
-                .album = "Widevine test film",
-                .artwork_url = kTestFilmPoster};
     case common::TrackSource::Catalog:
     case common::TrackSource::None:
         return {};
@@ -72,7 +58,5 @@ track_changed(common::TrackSource source, std::chrono::microseconds length) noex
         .artwork_url = common::make_url_field(info.artwork_url),
     };
 }
-
-static_assert(kTestFilmPoster.size() <= common::kTrackArtworkUrlBytes);
 
 } // namespace am::daemon

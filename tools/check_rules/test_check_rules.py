@@ -220,7 +220,7 @@ class CommitMsg(unittest.TestCase):
 
 class Includes(unittest.TestCase):
     def make_tree(self, root: Path):
-        for folder in (*check_rules.PLATFORM_HEADER_DIRS, *check_rules.CEF_FREE_DIRS, "src/pal/linux", "src/pal/win32"):
+        for folder in (*check_rules.PLATFORM_HEADER_DIRS, "src/pal/linux", "src/pal/win32"):
             (root / folder).mkdir(parents=True, exist_ok=True)
 
     def test_flags_platform_headers_in_shared_code(self):
@@ -239,16 +239,6 @@ class Includes(unittest.TestCase):
             problems = check_rules.check_includes(root)
         self.assertEqual(len(problems), 9, problems)
         self.assertTrue(problems[0].startswith("src/daemon/c.cpp:1:"))
-
-    def test_flags_cef_headers_in_code_am_ui_links(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            self.make_tree(root)
-            (root / "src/client/a.cpp").write_text('#include "include/cef_app.h"\n')
-            (root / "src/net/b.cpp").write_text('#include "include/wrapper/cef_helpers.h"\n')
-            (root / "src/daemon/ok.cpp").write_text('#include "include/cef_app.h"\n')
-            problems = check_rules.check_includes(root)
-        self.assertEqual(len(problems), 2, problems)
 
     def test_repo_is_clean(self):
         self.assertEqual(check_rules.check_includes(check_rules.REPO), [])
@@ -281,7 +271,7 @@ class Layers(unittest.TestCase):
                 # Next to the file wins over an include root.
                 "src/daemon/x.hpp": "",
                 "tests/x.hpp": "",
-                "src/daemon/a.cpp": '#include "x.hpp"\n#include "include/cef_app.h"\n',
+                "src/daemon/a.cpp": '#include "x.hpp"\n#include "library/of_others.h"\n',
                 # Found under src/pal/interfaces/, which the client may use.
                 "src/pal/interfaces/p.hpp": "",
                 "src/client/b.cpp": '#include "p.hpp"\n',
@@ -353,8 +343,7 @@ class Tracked(unittest.TestCase):
     def test_flags_secrets_and_blobs(self):
         bad = ["libwidevinecdm.so", ".env", "config/.env.local", "dev.token", "AuthKey_X.key", "AuthKey_X.p8",
                "third_party/cef/linux64/libcef.so", "build/x.pak", "a/credentials.json"]
-        good = ["third_party/cef-patches/widevine-cdm-dir.patch", "third_party/cef-patches/README.md",
-                "src/net/developer_token.hpp", "tests/data/catalog/song.json", "docs/keys.md"]
+        good = ["src/net/developer_token.hpp", "tests/data/catalog/song.json", "docs/keys.md"]
         problems = check_rules.tracked_problems_in(bad + good)
         self.assertEqual([p.split(":")[0] for p in problems], bad)
 

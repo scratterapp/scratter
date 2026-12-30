@@ -4,8 +4,8 @@
 
 #include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/audio_engine/sine_generator.hpp"
-#include "daemon/cef_host/page_scripts.hpp"
-#include "daemon/cef_host/page_session.hpp"
+#include "daemon/browser_host/page_scripts.hpp"
+#include "daemon/browser_host/page_session.hpp"
 #include "daemon/playback.hpp"
 
 #include <array>
@@ -111,9 +111,9 @@ class Driver {
   private:
     am::daemon::PlaybackHooks hooks() {
         return {
-            .prepare_page = [](TrackSource) { return CommandStatus::Ok; },
+            .prepare_page = [] { return CommandStatus::Ok; },
             .drop_page_events = [this] { browser_.events.clear(); },
-            .show_page = [this](TrackSource) { page_.show_player(); },
+            .show_page = [this] { page_.show_player(); },
             .request_song =
                 [this](std::uint64_t id, std::uint64_t load, bool) {
                     page_.load_song(
@@ -141,6 +141,7 @@ class Driver {
             .page_silent = nullptr,
             .problem_changed = nullptr,
             .now = [this] { return clock_; },
+            .wall_now = nullptr,
         };
     }
 
@@ -182,6 +183,9 @@ class Driver {
             return;
         case PageVerdict::Stop:
             playback_->stop_song();
+            return;
+        case PageVerdict::WaitForConnection:
+            playback_->wait_for_connection();
             return;
         case PageVerdict::AddSimilar: // nothing here turns autoplay on, or asks for a station
         case PageVerdict::TakeStation:

@@ -1,6 +1,6 @@
 #pragma once
 
-// Producer (tone or CEF), ring buffer, render(). One producer at a time, and one consumer. render()
+// Producer (tone or page), ring buffer, render(). One producer at a time, one consumer. render()
 // and write_planar() never allocate, lock or make a syscall. Construct it on the heap: the tap
 // buffer alone is 16 KiB, and the ring is allocated at setup (128 KiB at 44.1/48 kHz, scaling with
 // the sample rate).
@@ -33,7 +33,7 @@ namespace am::audio {
 using common::PlaybackState;
 
 enum class AtTheEnd : std::uint8_t {
-    Loop, // back to 0, like the test films
+    Loop, // back to 0, like the tone
     Hold, // stays at the end, like a song
 };
 
@@ -139,14 +139,6 @@ class AudioPath {
         const std::size_t written = write_planar_inside(channels, frames);
         page_writers_.fetch_sub(1, std::memory_order_release);
         return written;
-    }
-
-    void page_stream_started() noexcept {
-        page_writers_.fetch_add(1, std::memory_order_seq_cst);
-        if (page_may_write_.load(std::memory_order_seq_cst)) {
-            silence_wait_left_.store(0, std::memory_order_relaxed);
-        }
-        page_writers_.fetch_sub(1, std::memory_order_release);
     }
 
   private:

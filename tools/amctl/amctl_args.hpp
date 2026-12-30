@@ -96,9 +96,9 @@ inline constexpr std::string_view kUsage =
     "  toggle           pause if playing, otherwise play\n"
     "  volume PERCENT   set the volume, 0 to 100, or change it by that much with\n"
     "                   +PERCENT or -PERCENT (volume +5)\n"
-    "  load SOURCE      switch to tone, clear-film or widevine-film\n"
+    "  load tone        switch to the test tone\n"
     "  load song ID     play the Apple Music song with catalog id ID\n"
-    "                   (the films and songs need a daemon built with CEF)\n"
+    "                   (songs need a daemon built with a web view)\n"
     "  station ID       play the Apple Music station with this id (ra.1441164595)\n"
     "  seek TIME        jump to TIME (1:23, 1:02:03 or 83 seconds), or that far\n"
     "                   forward or back with +TIME or -TIME (seek +10)\n"
@@ -120,8 +120,8 @@ inline constexpr std::string_view kUsage =
     "                   add these to the end of the play queue\n"
     "  queue next ITEM...\n"
     "                   add these right after what plays\n"
-    "                   (an ITEM is tone, clear-film, widevine-film or song ID;\n"
-    "                   song ID ID... is several songs)\n"
+    "                   (an ITEM is tone or song ID; song ID ID... is several\n"
+    "                   songs)\n"
     "  queue play N     play item N, numbered as `queue` shows them\n"
     "  queue remove N   take item N out of the play queue\n"
     "  queue move N TO  move item N, so that it's item TO\n"
@@ -149,10 +149,6 @@ inline constexpr std::string_view kUsage =
     switch (source) {
     case TrackSource::Tone:
         return "tone";
-    case TrackSource::ClearFilm:
-        return "clear-film";
-    case TrackSource::WidevineFilm:
-        return "widevine-film";
     case TrackSource::Catalog:
         return "song";
     case TrackSource::None:
@@ -270,9 +266,9 @@ parse_gains(std::span<const std::string_view> words) {
     return static_cast<std::uint8_t>(std::clamp(wanted, 0, int{am::common::kMaxVolumePercent}));
 }
 
-// The items of `amctl queue`, `amctl queue add` and `amctl queue next`: tone, clear-film,
-// widevine-film, or song followed by one or more catalog ids. At least one,
-// and no more than the daemon's queue holds.
+// The items of `amctl queue`, `amctl queue add` and `amctl queue next`: tone, or
+// song followed by one or more catalog ids. At least one, and no more than the
+// daemon's queue holds.
 [[nodiscard]] inline std::expected<std::vector<am::common::QueueItem>, std::string>
 parse_queue_items(std::span<const std::string_view> words) {
     using am::common::QueueItem;
@@ -281,12 +277,9 @@ parse_queue_items(std::span<const std::string_view> words) {
     for (std::size_t i = 0; i < words.size(); ++i) {
         const std::string_view word = words[i];
         bool found = false;
-        for (const TrackSource source :
-             {TrackSource::Tone, TrackSource::ClearFilm, TrackSource::WidevineFilm}) {
-            if (word == source_name(source)) {
-                items.push_back({.catalog_id = 0, .source = source, .reserved = {}});
-                found = true;
-            }
+        if (word == source_name(TrackSource::Tone)) {
+            items.push_back({.catalog_id = 0, .source = TrackSource::Tone, .reserved = {}});
+            found = true;
         }
         if (word == source_name(TrackSource::Catalog)) {
             // Every catalog id after it, up to the next word that isn't one.
@@ -304,8 +297,7 @@ parse_queue_items(std::span<const std::string_view> words) {
             found = ids > 0;
         }
         if (!found) {
-            return std::unexpected("queue needs items: tone, clear-film, widevine-film or "
-                                   "song ID..., not \"" +
+            return std::unexpected("queue needs items: tone or song ID..., not \"" +
                                    std::string(word) + "\"");
         }
     }
@@ -437,12 +429,9 @@ parse_arguments(std::span<const std::string_view> args) {
         using am::common::TrackSource;
         const std::string_view text = i < args.size() ? args[i] : std::string_view{};
         bool found = false;
-        for (const TrackSource source :
-             {TrackSource::Tone, TrackSource::ClearFilm, TrackSource::WidevineFilm}) {
-            if (text == source_name(source)) {
-                parsed.source = source;
-                found = true;
-            }
+        if (text == source_name(TrackSource::Tone)) {
+            parsed.source = TrackSource::Tone;
+            found = true;
         }
         if (text == source_name(TrackSource::Catalog)) {
             operands = 2;
@@ -456,7 +445,7 @@ parse_arguments(std::span<const std::string_view> args) {
             found = true;
         }
         if (!found) {
-            return std::unexpected("load needs tone, clear-film, widevine-film or song ID");
+            return std::unexpected("load needs tone or song ID");
         }
     } else if (command == "auth") {
         parsed.command = Command::Auth;
@@ -566,8 +555,8 @@ parse_arguments(std::span<const std::string_view> args) {
 }
 
 // status_name(), or what a refusal of `command` means where there's only one
-// reason for it. A load, or a queue that starts something new, needs CEF for
-// the films and songs: NotSupported is a daemon built without it, Failed one
+// reason for it. A load, or a queue that starts something new, needs a web
+// view for the songs: NotSupported is a daemon built without it, Failed one
 // that couldn't start it (start_switch() in main_daemon.cpp). The window's
 // player bar says the same (command_failure_text() in
 // client/now_playing_text.hpp).
@@ -580,7 +569,7 @@ parse_arguments(std::span<const std::string_view> args) {
                           command == Command::QueuePlay;
     const bool can_load = loads || adds || by_place;
     if (can_load && status == CommandStatus::NotSupported) {
-        return "this daemon was built without CEF, so it can only play the tone";
+        return "this daemon was built without a web view, so it can only play the tone";
     }
     if (loads && status == CommandStatus::Failed) {
         return "the daemon couldn't start its browser";
@@ -647,7 +636,7 @@ auth_refusal_text(am::common::AuthAction action, am::common::CommandStatus statu
     using am::common::AuthState;
     using am::common::CommandStatus;
     if (action == AuthAction::SignIn && status == CommandStatus::NotSupported) {
-        return "this daemon was built without CEF, so it can't serve the sign-in page";
+        return "this daemon was built without a web view, so it can't serve the sign-in page";
     }
     if (status == CommandStatus::Failed) {
         if (auth.state == AuthState::Checking || auth.state == AuthState::Unavailable) {

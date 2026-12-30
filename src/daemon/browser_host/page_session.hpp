@@ -1,14 +1,12 @@
 #pragma once
 
-// The page's state apart from the browser (#200), shared by the CEF and WebView2 hosts and testable
-// with a fake Browser. Call from one thread. Scripts are const std::string& so tokens aren't copied
-// on the way.
+// The page's state apart from the browser (#200), testable with a fake Browser. Call from one
+// thread. Scripts are const std::string& so tokens aren't copied on the way.
 
-#include "daemon/cef_host/page_events.hpp"
-#include "daemon/cef_host/page_log.hpp"
-#include "daemon/cef_host/page_policy.hpp"
-#include "daemon/cef_host/player_page.hpp"
-#include "daemon/cef_host/test_film_page.hpp"
+#include "daemon/browser_host/page_events.hpp"
+#include "daemon/browser_host/page_log.hpp"
+#include "daemon/browser_host/page_policy.hpp"
+#include "daemon/browser_host/player_page.hpp"
 #include "net/developer_token.hpp"
 
 #include <algorithm>
@@ -65,7 +63,7 @@ template <typename Browser> class PageSession {
     [[nodiscard]] const std::string& url() const noexcept { return url_; }
     [[nodiscard]] bool closing() const noexcept { return closing_; }
 
-    // A song or film asked for before the browser opened wins over `first`.
+    // A song asked for before the browser opened wins over `first`.
     [[nodiscard]] const std::string& opening(std::string_view first) {
         if (url_.empty()) {
             url_ = std::string(first);
@@ -81,27 +79,7 @@ template <typename Browser> class PageSession {
         }
     }
 
-    // The page switches films itself: navigating would start a new renderer, which windowless CEF
-    // on Windows fails to set up.
-    void load_film(std::string script, bool clear_film) {
-        film_script_ = std::move(script);
-        song_script_.clear();
-        station_script_.clear();
-        seek_script_.clear();
-        // Before the browser is up, pick the film page here; opening() starts on it.
-        if (url_.empty() || url_ == kPlayerUrl) {
-            go_to(clear_film ? kClearFilmUrl : kTestFilmUrl);
-            return;
-        }
-        if (loaded_) {
-            browser_.run(film_script_);
-            film_script_.clear();
-        }
-    }
-
-    // Drops what the film page had waiting, so a film can't start behind the song.
     void show_player() {
-        film_script_.clear();
         song_script_.clear();
         seek_script_.clear();
         if (url_ != kPlayerUrl) {
@@ -130,7 +108,6 @@ template <typename Browser> class PageSession {
     // Run again on every load, so a song whose page went away restarts under the same load number.
     void load_song(std::string script) {
         song_script_ = std::move(script);
-        film_script_.clear();
         seek_script_.clear();
         if (url_ != kPlayerUrl) {
             go_to(kPlayerUrl);
@@ -160,8 +137,7 @@ template <typename Browser> class PageSession {
         }
     }
 
-    // Kept until the page answers, so one that goes away meanwhile is asked again. Only for the
-    // player page: the caller shows it first.
+    // Kept until the page answers, so one that goes away meanwhile is asked again.
     void ask_station(std::string script, std::uint64_t number) {
         station_script_ = std::move(script);
         station_number_ = number;
@@ -215,9 +191,6 @@ template <typename Browser> class PageSession {
             if (!station_script_.empty()) {
                 browser_.run(station_script_);
             }
-        } else if (!film_script_.empty()) {
-            const std::string film = std::exchange(film_script_, {});
-            browser_.run(film);
         }
         if (!seek_script_.empty()) {
             const std::string seek = std::exchange(seek_script_, {});
@@ -293,7 +266,6 @@ template <typename Browser> class PageSession {
     bool loaded_ = false;
     std::string url_;
     std::string last_script_;
-    std::string film_script_;
     std::string song_script_;
     std::string setup_script_;
     std::string user_token_script_;

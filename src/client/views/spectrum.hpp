@@ -10,7 +10,7 @@
 namespace am::client {
 
 // The range the strip shows. Over the full 96 dB every bar looked about as tall as the next; loud
-// masters run about 10 dB hotter than the test film, hence the headroom.
+// masters run hot, hence the headroom.
 inline constexpr float kSpectrumBottomDb = -66.0f;
 inline constexpr float kSpectrumTopDb = -6.0f;
 

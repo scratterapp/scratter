@@ -1,25 +1,22 @@
 #!/usr/bin/env python3
 """Soak test: let the daemon play for hours and check its memory stays flat.
 
-    tools/soak/soak.py                      4 hours of the test film
+    tools/soak/soak.py                      4 hours of the test tone
     tools/soak/soak.py --hours 0.5          a shorter run
     tools/soak/soak.py -- --tone --no-audio anything after -- goes to the daemon
+    tools/soak/soak.py --songs 1440829461 1440829467 --volume 0
+                                            Apple Music songs by catalog ID, over and over
 
-It starts the daemon (by default build/linux-cef/scratterd --test-film), and
+It starts the daemon (by default build/linux-release/scratterd --tone), and
 once a minute writes one line to memory.csv:
 
-  - how much memory the daemon and each kind of CEF helper process uses, and
-    the total. CEF runs the page, the audio decoding and Widevine in separate
-    processes (docs/CEF.md), all started by the daemon, so a
-    leak can be in any of them.
+  - how much memory the daemon and each kind of QtWebEngine helper process
+    uses, and the total. QtWebEngine runs the page, the audio decoding and
+    Widevine in separate processes (docs/PLAYER.md), all started by the daemon,
+    so a leak can be in any of them.
   - how many seconds of audio the daemon played since the last line, read
     with `amctl status --json`. While playing that should be about a minute
     each time; much less means the sound stopped or kept cutting out.
-  - how many times the test page reloaded the film since the last line.
-    Google's test license server sometimes refuses a license and the film
-    stops; the page then reloads it (src/daemon/cef_host/test_film_page.hpp).
-    A gap in the sound in the same minute is the server's doing, not ours,
-    so the summary counts those apart and doesn't fail the run for them.
 
 At the end it stops the daemon the way Ctrl-C would, reads the "N late audio
 buffers, M frames dropped" line the daemon prints when it quits, and writes
@@ -27,7 +24,14 @@ summary.txt: how fast memory grew per hour after a warm-up, and whether the
 audio kept going. Everything lands in soak-results/<date-time>/, next to
 the daemon's own output in daemon.log.
 
-Linux only: it reads memory use from /proc. Needs Python 3 and nothing else.
+Linux and Windows. Needs Python 3 and nothing else (on Windows, `py` runs it). On
+Windows it also counts open handles, the default build folder is
+build/windows-msvc-release.
+
+--songs needs a build that plays songs (on Linux, -DAM_WITH_QTWEBENGINE=ON), and a developer
+token and an Apple ID in the keyring, as in the app. The run starts once the first song plays, and
+each song has to be longer than --interval, or a line can't tell a stall from the next song.
+--volume 0 keeps the sound card in use without a sound.
 
 The summary ends in PASSED, FAILED, or NOT JUDGED when the run was too short
 to say anything about memory (under 45 minutes) but nothing went wrong.
@@ -40,6 +44,7 @@ import datetime
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -47,6 +52,7 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+WINDOWS = os.name == "nt"
 
 # Memory rises while caches fill, so the start doesn't count towards the verdict.
 WARM_UP_SECONDS = 15 * 60
@@ -54,17 +60,20 @@ WARM_UP_SECONDS = 15 * 60
 # A shorter slope is mostly noise.
 MIN_JUDGED_SECONDS = 30 * 60
 
+# How long the first song may take to start; the browser has to come up first.
+START_SECONDS = 60
+
 # "Sound stopped": less than this share of the time was played.
 MIN_PLAYED_SHARE = 0.9
 
-# "daemon" is also CEF's browser process; the rest are CEF's helpers, by --type=.
+# "daemon" is also Chromium's browser process; the rest are its helpers, by --type=.
 KINDS = ["daemon", "renderer", "gpu", "utility", "zygote", "other"]
 
 
 def parse_arguments():
     parser = argparse.ArgumentParser(
         description="Play for hours and log the daemon's memory use.",
-        epilog="Arguments after -- go to the daemon instead of --test-film.",
+        epilog="Arguments after -- go to the daemon instead of --tone.",
     )
     parser.add_argument("--hours", type=float, default=4.0, help="how long to play (default 4)")
     parser.add_argument(
@@ -73,8 +82,9 @@ def parse_arguments():
     parser.add_argument(
         "--build",
         type=Path,
-        default=REPO / "build" / "linux-cef",
-        help="build folder holding scratterd and amctl (default build/linux-cef)",
+        default=REPO / "build" / ("windows-msvc-release" if WINDOWS else "linux-release"),
+        help="build folder holding scratterd and amctl "
+        "(default build/linux-release, or build/windows-msvc-release on Windows)",
     )
     parser.add_argument(
         "--name",
@@ -88,6 +98,16 @@ def parse_arguments():
         help="MB per hour of growth after the warm-up that counts as a leak (default 10)",
     )
     parser.add_argument(
+        "--max-handle-growth",
+        type=float,
+        default=100.0,
+        help="Windows: open handles per hour of growth that count as a leak (default 100)",
+    )
+    parser.add_argument(
+        "--songs", nargs="+", metavar="ID", help="play these Apple Music songs, over and over"
+    )
+    parser.add_argument("--volume", type=int, help="set the volume first, 0 to 100")
+    parser.add_argument(
         "--out",
         type=Path,
         default=None,
@@ -100,19 +120,21 @@ def parse_arguments():
     )
     # Split at -- by hand, or argparse reads the daemon's flags.
     argv = sys.argv[1:]
-    daemon_args = ["--test-film"]
+    daemon_args = None
     if "--" in argv:
         split = argv.index("--")
         argv, daemon_args = argv[:split], argv[split + 1 :]
     args = parser.parse_args(argv)
     if args.hours <= 0 or args.interval <= 0:
         parser.error("--hours and --interval must be more than 0")
+    if daemon_args is None:
+        daemon_args = [] if args.songs else ["--tone"]
     args.daemon_args = daemon_args
     return args
 
 
 def find_program(build: Path, name: str) -> Path:
-    path = build / name
+    path = build / (name + ".exe" if WINDOWS else name)
     if not path.is_file():
         sys.exit(f"can't find {path}; build first, or point --build at the right folder")
     return path
@@ -170,17 +192,162 @@ def memory_kb(pid: int) -> tuple[int, int, int, int] | None:
 
 
 def process_kind(pid: int) -> str:
-    # Chromium rewrites command lines into one string with spaces, so search all of it.
     try:
         cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
     except OSError:
         return "other"
+    return kind_of(cmdline)
+
+
+def kind_of(cmdline: str) -> str:
+    # Chromium rewrites command lines into one string with spaces, so search all of it.
     match = re.search(r"--type=([\w-]+)", cmdline)
     if not match:
         return "other"
     # Chromium calls the GPU process "gpu-process".
     kind = "gpu" if match[1].startswith("gpu") else match[1]
     return kind if kind in KINDS else "other"
+
+
+def windows_processes(root_pid: int) -> list[dict]:
+    """root_pid and every process started by it, its children's children too.
+
+    Each has its pid, its --type= kind, its memory in KiB in memory_kb()'s order, and its number
+    of open handles. Windows counts private memory whether it's in RAM or paged out, so that is
+    all in "anonymous" and "swapped" stays 0.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessEntry(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    class MemoryCounters(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS_EX2
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+            (name, ctypes.c_size_t)
+            for name in (
+                "PeakWorkingSetSize",
+                "WorkingSetSize",
+                "QuotaPeakPagedPoolUsage",
+                "QuotaPagedPoolUsage",
+                "QuotaPeakNonPagedPoolUsage",
+                "QuotaNonPagedPoolUsage",
+                "PagefileUsage",
+                "PeakPagefileUsage",
+                "PrivateUsage",
+                "PrivateWorkingSetSize",
+            )
+        ] + [("SharedCommitUsage", ctypes.c_uint64)]
+
+    class UnicodeString(ctypes.Structure):
+        _fields_ = [
+            ("Length", wintypes.USHORT),
+            ("MaximumLength", wintypes.USHORT),
+            ("Buffer", ctypes.c_void_p),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll")
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    for call in (kernel32.Process32FirstW, kernel32.Process32NextW):
+        call.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(ctypes.c_uint64)] * 4
+    kernel32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.K32GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(MemoryCounters),
+        wintypes.DWORD,
+    ]
+    ntdll.NtQueryInformationProcess.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.ULONG,
+        ctypes.c_void_p,
+    ]
+
+    def look_at(pid: int) -> dict | None:
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return None
+        try:
+            memory = MemoryCounters(cb=ctypes.sizeof(MemoryCounters))
+            handles = wintypes.DWORD()
+            times = [ctypes.c_uint64() for _ in range(4)]
+            if not (
+                kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(memory), memory.cb)
+                and kernel32.GetProcessHandleCount(handle, ctypes.byref(handles))
+                and kernel32.GetProcessTimes(handle, *map(ctypes.byref, times))
+            ):
+                return None
+            # A UNICODE_STRING, then its text. 64 KiB is more than a command line can be.
+            line = ctypes.create_string_buffer(66000)
+            ProcessCommandLineInformation = 60
+            text = ""
+            if (
+                ntdll.NtQueryInformationProcess(
+                    handle, ProcessCommandLineInformation, line, len(line), None
+                )
+                == 0
+            ):
+                got = UnicodeString.from_buffer(line)
+                text = ctypes.wstring_at(got.Buffer, got.Length // 2) if got.Buffer else ""
+            return {
+                "pid": pid,
+                "kind": kind_of(text),
+                "memory": (
+                    memory.WorkingSetSize // 1024,
+                    memory.PrivateUsage // 1024,
+                    memory.SharedCommitUsage // 1024,
+                    0,
+                ),
+                "handles": handles.value,
+                "started": times[0].value,
+            }
+        finally:
+            kernel32.CloseHandle(handle)
+
+    children: dict[int, list[int]] = {}
+    TH32CS_SNAPPROCESS = 2
+    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    entry = ProcessEntry(dwSize=ctypes.sizeof(ProcessEntry))
+    more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+    while more:
+        children.setdefault(entry.th32ParentProcessID, []).append(entry.th32ProcessID)
+        more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    kernel32.CloseHandle(snapshot)
+
+    root = look_at(root_pid)
+    found = [root] if root else []
+    for parent in found:
+        for pid in children.get(parent["pid"], []):
+            child = look_at(pid)
+            # Windows reuses pids: a process older than its "parent" was started by another one.
+            if child and child["started"] >= parent["started"]:
+                found.append(child)
+    return found
+
+
+def linux_processes(root_pid: int) -> list[dict]:
+    found = []
+    for pid in [root_pid, *descendants(root_pid)]:
+        if (memory := memory_kb(pid)) is not None:
+            found.append({"pid": pid, "kind": process_kind(pid), "memory": memory, "handles": 0})
+    return found
 
 
 def measure(daemon_pid: int) -> dict:
@@ -190,15 +357,15 @@ def measure(daemon_pid: int) -> dict:
     shared = 0
     swapped = 0
     processes = 0
-    for pid in [daemon_pid, *descendants(daemon_pid)]:
-        mem = memory_kb(pid)
-        if mem is None:
-            continue
-        kind = "daemon" if pid == daemon_pid else process_kind(pid)
+    handles = 0
+    for process in (windows_processes if WINDOWS else linux_processes)(daemon_pid):
+        mem = process["memory"]
+        kind = "daemon" if process["pid"] == daemon_pid else process["kind"]
         resident[kind] += mem[0]
         anonymous += mem[1]
         shared += mem[2]
         swapped += mem[3]
+        handles += process["handles"]
         processes += 1
     row = {f"{kind}_mb": round(kb / 1024, 1) for kind, kb in resident.items()}
     row["total_mb"] = round(sum(resident.values()) / 1024, 1)
@@ -206,6 +373,7 @@ def measure(daemon_pid: int) -> dict:
     row["total_shmem_mb"] = round(shared / 1024, 1)
     row["total_swap_mb"] = round(swapped / 1024, 1)
     row["processes"] = processes
+    row["handles"] = handles if WINDOWS else ""
     return row
 
 
@@ -219,6 +387,57 @@ def playback_status(amctl: Path, name: str | None) -> dict | None:
     except (subprocess.TimeoutExpired, json.JSONDecodeError):
         return None
 
+
+
+def play_songs(amctl: Path, args) -> str:
+    """Sets the volume, and starts the songs, if any. Returns a problem, or ""."""
+    commands = [["volume", str(args.volume)]] if args.volume is not None else []
+    if args.songs:
+        commands += [["queue", "song", *args.songs], ["repeat", "all"]]
+    named = [str(amctl)] + (["--name", args.name] if args.name else [])
+    for command in commands:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                done = subprocess.run(
+                    named + command, capture_output=True, text=True, encoding="utf-8", timeout=30
+                )
+                said, worked = done.stdout + done.stderr, done.returncode == 0
+            except subprocess.TimeoutExpired:
+                said, worked = "no answer", False
+            if worked:
+                break
+            if time.monotonic() > deadline:  # the daemon takes a moment to start
+                return f"amctl {' '.join(command)} didn't work: {said.strip()}"
+            time.sleep(0.5)
+    return ""
+
+
+def wait_until_playing(daemon, amctl: Path, args) -> str:
+    """Waits for the first song: `queue` works before it has loaded. Returns a problem, or ""."""
+    deadline = time.monotonic() + START_SECONDS
+    status = {}
+    while time.monotonic() < deadline and daemon.poll() is None:
+        status = playback_status(amctl, args.name) or {}
+        if status.get("state") == "playing" and status.get("duration_micros", 0) > 0:
+            return too_short(status["duration_micros"] / 1e6, args.interval)
+        time.sleep(0.5)
+    if daemon.poll() is not None:
+        return "the daemon quit before a song played; see daemon.log"
+    return (
+        f"no song played within {START_SECONDS} seconds "
+        f"(the daemon says {status.get('state', 'nothing')}); see daemon.log"
+    )
+
+
+def too_short(length_s: float, interval_s: float) -> str:
+    """A line only adds back one song's length, so two that end between lines look like a stall."""
+    if length_s > interval_s:
+        return ""
+    return (
+        f"the song is {length_s:.0f} s long (30 is a preview: not signed in?), "
+        f"and --interval is {interval_s:g}; use a longer song or a shorter interval"
+    )
 
 
 def slope_per_hour(times: list[float], values: list[float]) -> float:
@@ -282,19 +501,19 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
     else:
         lines.append("memory: too short to judge")
 
+    counted = [r for r in judged if r.get("handles")]
+    if len(counted) >= 2:
+        times = [r["elapsed_s"] for r in counted]
+        values = [r["handles"] for r in counted]
+        growth = slope_per_hour(times, values)
+        text = f"{values[0]} -> {values[-1]}, {growth:+.0f} an hour"
+        if times[-1] - times[0] >= MIN_JUDGED_SECONDS and growth > args.max_handle_growth:
+            fail(f"open handles grow: {text}, more than {args.max_handle_growth:g}")
+        else:
+            lines.append(f"open handles: {text}")
+
     with_sound = [r for r in rows if r["sample_rate_hz"] not in ("", 0)]
-    # A reload near a minute's end can leave its gap in the next line.
-    excused = set()
-    for i, r in enumerate(rows):
-        if r["reloads"]:
-            excused.update({i, i + 1})
-    stalls = [r for i, r in enumerate(rows) if r["stalled"] and i not in excused]
-    reloads = sum(r["reloads"] for r in rows)
-    if reloads:
-        lines.append(
-            f"note: the test license server cut the film off {reloads} times and the page "
-            "reloaded it; gaps in those minutes and the next don't count"
-        )
+    stalls = [r for r in rows if r["stalled"]]
     if not rows:
         lines.append("playback: not checked (no lines in memory.csv)")
     elif not with_sound:
@@ -305,8 +524,12 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
             f"the sound stopped or cut out in {len(stalls)} of {len(with_sound)} lines "
             f"(at minute {when}{', ...' if len(stalls) > 10 else ''})"
         )
-    else:
+    elif all(r["state"] == "playing" for r in rows):
         lines.append("playback: played the whole time")
+    else:
+        lines.append("playback: no stalls while it played")
+    if args.songs and rows and not any(r["state"] == "playing" for r in rows):
+        fail("no song ever played")
     not_playing = [r for r in rows if r["state"] not in ("playing", "")]
     silent = [r for r in rows if r["state"] != "playing" or r["sample_rate_hz"] in ("", 0)]
     backwards = [r for r in rows if r["played_s"] != "" and r["played_s"] < 0]
@@ -345,9 +568,6 @@ def summarize(rows: list[dict], args, shutdown: dict) -> tuple[str, bool]:
     return "\n".join(lines) + "\n", passed
 
 
-# What the test page prints when the license server cut the film off.
-RELOAD_LINE = "page: reloading the film"
-
 STOPPED_LINE = re.compile(r"stopped cleanly, (\d+) late audio buffers, (\d+) frames dropped")
 
 
@@ -355,7 +575,7 @@ def stop_daemon(daemon: subprocess.Popen, log_path: Path) -> dict:
     """Stops the daemon like Ctrl-C would and reads its last words from the log."""
     crashed = daemon.poll() is not None
     if not crashed:
-        daemon.send_signal(signal.SIGTERM)
+        daemon.send_signal(signal.CTRL_BREAK_EVENT if WINDOWS else signal.SIGTERM)
         try:
             daemon.wait(timeout=30)
         except subprocess.TimeoutExpired:
@@ -383,8 +603,8 @@ def main() -> int:
 
     columns = ["time", "elapsed_s"] + [f"{k}_mb" for k in KINDS]
     columns += ["total_mb", "total_anon_mb", "total_shmem_mb", "total_swap_mb", "processes"]
+    columns += ["handles"]
     columns += ["state", "position_s", "played_s", "ring_fill", "sample_rate_hz", "stalled"]
-    columns += ["reloads"]
 
     rows = []
     # Ctrl-C ends the run early but still stops the daemon and writes the summary.
@@ -395,19 +615,32 @@ def main() -> int:
         interrupted = True
 
     with open(log_path, "w") as log, open(csv_path, "w", newline="") as csv_file:
-        # Its own session, so Ctrl-C reaches only this script, which stops the daemon.
-        daemon = subprocess.Popen(
-            command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+        # Its own session or group, so Ctrl-C reaches only this script, which stops the daemon.
+        group = (
+            {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+            if WINDOWS
+            else {"start_new_session": True}
         )
+        # Daemons with the same WebView2 folder share one browser, which then isn't in this
+        # daemon's process tree. So this one gets a folder of its own. Ignored elsewhere.
+        env = os.environ | {"WEBVIEW2_USER_DATA_FOLDER": str((out / "browser").resolve())}
+        daemon = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env, **group)
         signal.signal(signal.SIGINT, stop_early)
         signal.signal(signal.SIGTERM, stop_early)
+        problem = play_songs(amctl, args)
+        if not problem and args.songs:
+            problem = wait_until_playing(daemon, amctl, args)
+        if problem:
+            print(problem)
+            stop_daemon(daemon, log_path)
+            return 1
         writer = csv.DictWriter(csv_file, fieldnames=columns)
         writer.writeheader()
 
         start = time.monotonic()
         end = start + args.hours * 3600
         last = None
-        log_read = 0
+        last_duration_s = 0.0
         next_line = start + args.interval
         while not interrupted and daemon.poll() is None:
             now = time.monotonic()
@@ -424,11 +657,17 @@ def main() -> int:
             row["position_s"] = round(status.get("position_micros", 0) / 1e6, 1)
             row["ring_fill"] = status.get("ring_buffer_fill", "")
             row["sample_rate_hz"] = status.get("sample_rate_hz", "")
-            # A lower position means a stop, not a stall. The films loop, so add a length back at 0.
+            # A lower position means a stop, not a stall. A repeated song starts again and songs follow each
+            # other, so add back the length of the one before.
             played = row["position_s"] - last["position_s"] if last else None
-            duration_s = status.get("duration_micros", 0) / 1e6
-            if played is not None and played < 0 and row["state"] == "playing" and duration_s > 0:
-                played += duration_s
+            if played is not None and played < 0 and row["state"] == "playing":
+                played += last_duration_s
+            last_duration_s = status.get("duration_micros", 0) / 1e6
+            if args.songs and row["state"] == "playing" and last_duration_s > 0:
+                if problem := too_short(last_duration_s, args.interval):
+                    print(problem)
+                    stop_daemon(daemon, log_path)
+                    return 1
             row["played_s"] = round(played, 1) if played is not None else ""
             span = row["elapsed_s"] - last["elapsed_s"] if last else 0
             row["stalled"] = (
@@ -437,11 +676,6 @@ def main() -> int:
                 and played is not None
                 and 0 <= played < MIN_PLAYED_SHARE * span
             )
-            with open(log_path, errors="replace") as daemon_log:
-                daemon_log.seek(log_read)
-                new_output = daemon_log.read()
-                log_read = daemon_log.tell()
-            row["reloads"] = new_output.count(RELOAD_LINE)
             writer.writerow(row)
             csv_file.flush()
             rows.append(row)
@@ -459,6 +693,7 @@ def main() -> int:
             print("stopped early")
         shutdown = stop_daemon(daemon, log_path)
 
+    shutil.rmtree(out / "browser", ignore_errors=True)
     summary, passed = summarize(rows, args, shutdown)
     (out / "summary.txt").write_text(summary)
     print()

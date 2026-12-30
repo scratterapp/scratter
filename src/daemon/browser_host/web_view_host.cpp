@@ -1,7 +1,6 @@
-// BrowserHost for Windows daemons built without CEF: the WebView2 host (#200),
-// on the PAL web view (src/pal/interfaces/web_view.hpp). WebView2 runs
-// Microsoft's Edge runtime, whose Widevine passes the license server's VMP
-// check, which our CEF build can't (#127).
+// BrowserHost on the PAL web view (src/pal/interfaces/web_view.hpp): WebView2
+// on Windows (#200), QtWebEngine on Linux (#426). WebView2 runs Microsoft's
+// Edge runtime, whose Widevine passes the license server's VMP check (#127).
 //
 //   reactor thread           web view's thread
 //   --------------           -----------------
@@ -10,22 +9,21 @@
 //   (WebViewPage::pump())    on_page_event (Reactor::wake())
 //
 // What it all means is in browser_host/web_view_page.hpp (the web view's
-// part) and cef_host/page_session.hpp (the page's, shared with CEF), so the
-// tests can drive both with a fake view. This file only puts them together
-// with the real pal::WebView.
+// part) and browser_host/page_session.hpp (the page's), so the tests can drive
+// both with a fake view. This file only puts them together with the real
+// pal::WebView.
 //
 // The page's audio comes through the web view's on_audio() into `audio`'s
 // write_planar() (web_view_options(), #200 step 4). The Apple ID sign-in isn't
 // the web view's: its page is served to the user's own browser
 // (sign_in_page_host.hpp, #289), and its events join the page's in
-// take_page_events(). Not here: the test films, which need CEF
-// (plays_films()).
+// take_page_events().
 
 #include "daemon/browser_host.hpp"
 
 #include "daemon/browser_host/sign_in_page_host.hpp"
 #include "daemon/browser_host/web_view_page.hpp"
-#include "daemon/cef_host/page_scripts.hpp"
+#include "daemon/browser_host/page_scripts.hpp"
 #include "loopback_listener.hpp"
 #include "loopback_peer.hpp"
 #include "net/developer_token.hpp"
@@ -100,15 +98,6 @@ struct BrowserHost::Impl {
 
 std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOptions& options,
                                                            audio::AudioPath& audio) {
-    if (options.page != BrowserHostOptions::Page::Player) {
-        return std::unexpected(
-            "the test films need CEF, and this daemon plays through the "
-            "system's web view. Build it with -DAM_WITH_CEF=ON for them (docs/CEF.md)");
-    }
-    if (!options.sandbox || !options.widevine_dir.empty()) {
-        std::fprintf(stderr, "--no-sandbox and --widevine-dir are for CEF; the system's web view "
-                             "has its own sandbox and finds Widevine itself\n");
-    }
     auto impl = std::make_unique<Impl>(options, audio);
     if (auto started = impl->page.start(); !started) {
         return std::unexpected(web_view_start_error(started.error()));
@@ -133,9 +122,6 @@ void BrowserHost::set_state(PlaybackState state) {
                                                           : "amStop()";
     impl_->page.set_state_script(script);
 }
-
-// The daemon refuses the films up front (plays_films()).
-void BrowserHost::load_film(bool) { std::fprintf(stderr, "the test films need CEF; not loaded\n"); }
 
 bool BrowserHost::set_developer_token(std::string&& token) {
     auto script = configure_script(token);
@@ -250,8 +236,6 @@ void BrowserHost::seek(std::chrono::microseconds position) {
 }
 
 bool BrowserHost::built_in() noexcept { return true; }
-
-bool BrowserHost::plays_films() noexcept { return false; }
 
 // The page's audio reaches on_audio() with holes of 90 to 135 ms, even with
 // no network, and then the backlog all at once (#316, #340). Twice the default

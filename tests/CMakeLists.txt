@@ -79,6 +79,7 @@ set(AM_TESTS
     test_sign_in_sync
     test_imgui_flags
     test_theme
+    test_popup_watch
     test_web_view
     test_loopback_peer
     test_settings
@@ -96,8 +97,9 @@ set(AM_TESTS
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
 # test_unix_seqpacket_ipc are Linux-only, and so is test_mpris_controls, which
-# talks D-Bus to the MPRIS code. test_browser_files checks Linux paths and file
-# modes, test_secret_vault plays a broken keyring on a private D-Bus bus,
+# talks D-Bus to the MPRIS code. test_browser_files checks where the
+# browser's files are and that its sandbox can start, test_secret_vault plays a
+# broken keyring on a private D-Bus bus,
 # test_device_reservation plays WirePlumber holding a sound card on one, and
 # test_signalfd_shutdown sends itself SIGINT and SIGTERM. test_posix_shm covers
 # the ways /dev/shm can refuse a mapping, and test_launch_ui what test_daemon's
@@ -105,14 +107,12 @@ set(AM_TESTS
 # Linux code tests and joins POSIX and PipeWire flags. test_loopback_peer_linux
 # reads /proc/net/tcp's lines and makes real loopback connections, and
 # test_loopback_listener_linux makes them to the sign-in page's server (#289).
-# test_cef_logs checks the file modes CEF's logs get, and test_profile_dir the
-# browser profile folder each daemon name gets. test_daemon_launch starts /bin/sh
-# as if it were the daemon (#444).
+# test_daemon_launch starts /bin/sh as if it were the daemon (#444).
 if(LINUX)
     list(APPEND AM_TESTS test_epoll_reactor test_pipewire_sink test_alsa_sink test_device_reservation
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
-         test_cef_logs test_profile_dir test_tray_icon_none test_daemon_launch
+         test_tray_icon_none test_daemon_launch
          test_loopback_listener_linux test_settings_files test_crash_dumps_linux test_alsa_recovery
          test_qt_web_view_proxy test_login_start)
 endif()
@@ -120,7 +120,7 @@ endif()
 # The Windows counterparts of test_epoll_reactor, test_unix_seqpacket_ipc and
 # test_pipewire_sink: watching handles with the IOCP reactor, plus the Windows
 # specifics of its wakeup and timer, the named pipe channel and the WASAPI sink,
-# and test_console_shutdown (Ctrl-C with a second console handler, as CEF adds).
+# and test_console_shutdown (Ctrl-C with a second console handler).
 # test_quiet_crashes checks that a crashing test exits instead of waiting on a
 # dialog (see the end of this file). test_webview2_view drives the real
 # WebView2; Linux's web view stub defines only create(), so these cases can't
@@ -239,6 +239,7 @@ target_link_libraries(test_imgui_flags PRIVATE am_imgui)
 
 # Embedded fonts, WCHAR32 and emoji fallback (src/client/theme.cpp), headless.
 target_link_libraries(test_theme PRIVATE am_client_theme)
+target_link_libraries(test_popup_watch PRIVATE am_client_theme)
 target_link_libraries(test_window_settings PRIVATE am_client_theme)
 target_link_libraries(test_window_place PRIVATE am_client_theme SDL3::SDL3-static)
 # SDL alone: LiveRedraw is an SDL event watcher.
@@ -446,14 +447,12 @@ if(LINUX)
     target_compile_definitions(test_daemon PRIVATE
         AM_DAEMON_PATH="$<TARGET_FILE:${AM_DAEMON_TARGET}>"
         AM_AMCTL_PATH="$<TARGET_FILE:amctl>"
-        # 1 when the daemon has CEF and can play the films, 0 when it refuses them.
-        AM_DAEMON_HAS_CEF=$<BOOL:${AM_WITH_CEF}>
-        # 1 when it has a browser (CEF or QtWebEngine) for songs and sign-in.
-        AM_DAEMON_PLAYS_SONGS=$<OR:$<BOOL:${AM_WITH_CEF}>,$<BOOL:${AM_WITH_QTWEBENGINE}>>)
+        # 1 when it has a browser (QtWebEngine) for songs and sign-in.
+        AM_DAEMON_PLAYS_SONGS=$<BOOL:${AM_WITH_QTWEBENGINE}>)
     add_dependencies(test_daemon ${AM_DAEMON_TARGET} amctl)
     target_include_directories(test_daemon PRIVATE "${PROJECT_SOURCE_DIR}/tools")
     am_enable_warnings(test_daemon)
-    # Without CEF the song and the films can't load, so the test of what
+    # Without QtWebEngine a song can't load, so the test of what
     # follows a song prints AM_TEST_SKIPPED; ctest reports it as Skipped.
     catch_discover_tests(test_daemon DISCOVERY_MODE PRE_TEST
                          PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
@@ -463,9 +462,8 @@ if(LINUX)
     target_link_libraries(test_daemon_link PRIVATE am_client_core Catch2::Catch2WithMain)
     target_compile_definitions(test_daemon_link PRIVATE
         AM_DAEMON_PATH="$<TARGET_FILE:${AM_DAEMON_TARGET}>"
-        AM_DAEMON_HAS_CEF=$<BOOL:${AM_WITH_CEF}>
-        # 1 when it has a browser (CEF or QtWebEngine) for songs and sign-in.
-        AM_DAEMON_PLAYS_SONGS=$<OR:$<BOOL:${AM_WITH_CEF}>,$<BOOL:${AM_WITH_QTWEBENGINE}>>)
+        # 1 when it has a browser (QtWebEngine) for songs and sign-in.
+        AM_DAEMON_PLAYS_SONGS=$<BOOL:${AM_WITH_QTWEBENGINE}>)
     add_dependencies(test_daemon_link ${AM_DAEMON_TARGET})
     am_enable_warnings(test_daemon_link)
     catch_discover_tests(test_daemon_link DISCOVERY_MODE PRE_TEST)
@@ -786,7 +784,7 @@ endif()
 # A release build has to start on a PC without the Visual C++ runtime (#408), so
 # its programs mustn't ask for its DLLs. Only where they're linked statically
 # (cmake/MsvcRuntime.cmake), so not in a debug build. dumpbin sits next to link.exe.
-if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT AM_WITH_CEF)
+if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release")
     cmake_path(GET CMAKE_LINKER PARENT_PATH am_msvc_bin)
     foreach(program ${AM_DAEMON_TARGET} am-ui amctl amapi)
         add_test(NAME ${program}_needs_no_vc_runtime
@@ -819,12 +817,23 @@ if(Python3_FOUND)
     add_test(NAME build_speed_tests
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/test_build_speed.py")
     set_tests_properties(build_speed_tests PROPERTIES ENVIRONMENT "AM_CMAKE=${CMAKE_COMMAND}")
-    # What footprint.py and soak.py make of memory that's swapped out. Both read /proc.
+    # How the soak test measures a process tree and judges its numbers.
+    add_test(NAME soak_tests
+             COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/soak/test_soak.py")
+    # Linux runs the same smoke test above, with a socket folder of its own.
+    if(WIN32)
+        add_test(NAME soak_smoke
+                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/soak/soak.py"
+                         --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>" --hours 0.002
+                         --interval 1 --name soak_smoke
+                         --out "${CMAKE_CURRENT_BINARY_DIR}/soak_smoke/results"
+                         -- --no-audio --tone)
+        set_tests_properties(soak_smoke PROPERTIES TIMEOUT 120)
+    endif()
+    # What footprint.py makes of memory that's swapped out. It reads /proc.
     if(LINUX)
         add_test(NAME footprint_tests
                  COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/perf/test_footprint.py")
-        add_test(NAME soak_tests
-                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/soak/test_soak.py")
         # Which files clang-tidy checks on a pull request, in a Linux job.
         add_test(NAME tidy_affected_tests
                  COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/tidy/test_affected.py")
@@ -853,6 +862,10 @@ endforeach()
 add_executable(seek_driver seek_driver.cpp)
 target_link_libraries(seek_driver PRIVATE am_playback)
 am_enable_warnings(seek_driver)
+# The app's check of a downloaded token, for the token service's tests (tools/token_service/).
+add_executable(take_token take_token.cpp)
+target_link_libraries(take_token PRIVATE am_net)
+am_enable_warnings(take_token)
 if(AM_NODE_EXECUTABLE AND NOT EXISTS "${AM_NODE_EXECUTABLE}")
     unset(AM_NODE_EXECUTABLE CACHE)
 endif()
@@ -870,12 +883,12 @@ if(AM_NODE_EXECUTABLE)
     string(REGEX REPLACE "^v" "" am_node_version "${am_node_version}")
 endif()
 if(NOT AM_NODE_EXECUTABLE)
-    message(STATUS "Node.js not found: the page script tests (player_page_js, seek_pauses_js, sign_in_page_js, web_audio_bridge_js) "
-                   "are left out")
+    message(STATUS "Node.js not found: the page script tests (player_page_js, seek_pauses_js, sign_in_page_js, web_audio_bridge_js, "
+                   "token_service_js) are left out")
 elseif(NOT am_node_version MATCHES "^[0-9]+\\." OR am_node_version VERSION_LESS 18)
     message(STATUS "Node.js at ${am_node_path} is version '${am_node_version}', older than 18 "
-                   "or unreadable: the page script tests (player_page_js, seek_pauses_js, sign_in_page_js, web_audio_bridge_js) are "
-                   "left out")
+                   "or unreadable: the page script tests (player_page_js, seek_pauses_js, sign_in_page_js, web_audio_bridge_js, "
+                   "token_service_js) are left out")
 else()
     add_test(NAME player_page_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/player_page.test.js"
@@ -889,6 +902,9 @@ else()
     add_test(NAME sign_in_page_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/sign_in_page.test.js"
                      "$<TARGET_FILE:dump_sign_in_page>")
+    add_test(NAME token_service_js
+             COMMAND "${am_node_path}" "${PROJECT_SOURCE_DIR}/tools/token_service/worker.test.mjs"
+                     "$<TARGET_FILE:take_token>")
 endif()
 
 # On Windows a debug build's failed REQUIRE (Catch2 runs without exceptions, so

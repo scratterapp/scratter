@@ -1,7 +1,7 @@
 # Working in Scratter
 
 An unofficial native Apple Music client (Linux and Windows, C++23) in two processes:
-`scratterd`, a headless daemon (hidden CEF for Widevine decryption, lock-free ring
+`scratterd`, a headless daemon (the system's hidden browser for Widevine decryption, lock-free ring
 buffer to PipeWire/ALSA/WASAPI, media controls, keyring), and `am-ui`, an ImGui window
 that talks to it over binary IPC and a shared-memory telemetry page and can close
 without stopping playback. `AGENTS.md` points here.
@@ -64,9 +64,8 @@ can catch it.
   checks ran (CI checks the branch name and `Closes #N` or `Part of #N`).
 - **No AI attribution** in review comments or replies either. CI checks commits and
   PR descriptions; nothing checks comments.
-- **Open decisions** (new third-party dependencies, how CEF with AAC gets built for
-  releases, how users will get a developer token): raise them with robbie and kero
-  rather than picking one. Decided for Windows (#200): full songs play through the
+- **Open decisions** (new third-party dependencies, how users will get a developer
+  token): raise them with robbie and kero rather than picking one. Decided for Windows (#200): full songs play through the
   system's WebView2, never shipped by us, with its decoded audio tapped through Web Audio
   into our own output only (still "a player"; a future runtime could zero Web Audio
-  for protected media). CEF stays on Windows behind `AM_WITH_CEF`, for debugging.
+  for protected media). Linux plays through the system's QtWebEngine the same way (#426).

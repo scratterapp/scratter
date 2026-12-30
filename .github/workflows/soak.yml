@@ -1,8 +1,8 @@
 name: Soak test
 
 # An hour of playback every night: memory has to stay flat and the sound mustn't stop.
-# CI's CEF has no AAC and no Widevine, and nobody is signed in, so this plays the test
-# tone. A soak of real songs, or of CEF's memory, still needs a PC (tools/soak/soak.py).
+# Nobody is signed in here, so this plays the test tone. A soak of real songs, or of the
+# browser's memory, still needs a PC (tools/soak/soak.py).
 on:
   schedule:
     - cron: "41 7 * * *"

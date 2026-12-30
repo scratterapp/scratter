@@ -6,7 +6,7 @@
 #include "common/ipc_messages.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/audio_engine/sine_generator.hpp"
-#include "daemon/cef_host/page_events.hpp"
+#include "daemon/browser_host/page_events.hpp"
 #include "daemon/play_queue.hpp"
 #include "media_controls.hpp"
 
@@ -27,12 +27,8 @@ using common::PlaybackProblem;
 using common::PlaybackState;
 using common::TrackSource;
 
-[[nodiscard]] constexpr bool is_film(TrackSource source) noexcept {
-    return source == TrackSource::ClearFilm || source == TrackSource::WidevineFilm;
-}
-
 [[nodiscard]] constexpr bool uses_page(TrackSource source) noexcept {
-    return source == TrackSource::Catalog || is_film(source);
+    return source == TrackSource::Catalog;
 }
 
 [[nodiscard]] constexpr std::uint64_t frames_in(std::chrono::microseconds time,
@@ -47,14 +43,15 @@ enum class PageVerdict : std::uint8_t {
     Skip,
     Stop,
     Retry,
+    WaitForConnection,
     AddSimilar,
     TakeStation,
 };
 
 struct PlaybackHooks {
-    std::function<CommandStatus(TrackSource to)> prepare_page;
+    std::function<CommandStatus()> prepare_page;
     std::function<void()> drop_page_events;
-    std::function<void(TrackSource to)> show_page;
+    std::function<void()> show_page;
     std::function<void(std::uint64_t catalog_id, std::uint64_t load, bool again)> request_song;
     // next_song_id() changed under a song the page already has.
     std::function<void(std::uint64_t catalog_id)> next_song_changed;
@@ -78,6 +75,7 @@ struct PlaybackHooks {
     std::function<void()> problem_changed;
     // Without it, nothing settles. Tests set it to move time by hand.
     std::function<std::chrono::steady_clock::time_point()> now;
+    std::function<std::chrono::system_clock::time_point()> wall_now;
 };
 
 [[nodiscard]] constexpr PlaybackProblem problem_of(PageError error) noexcept {
@@ -100,6 +98,8 @@ struct PlaybackHooks {
 }
 
 inline constexpr std::chrono::seconds kEndOfSongGrace{3};
+// How close to its length a song that stands still counts as at its end.
+inline constexpr std::chrono::milliseconds kEndOfSongMargin{500};
 
 // A station is asked for more songs when fewer than this many are left to play.
 inline constexpr std::size_t kStationAhead = 3;
@@ -110,6 +110,13 @@ inline constexpr std::chrono::seconds kStationWait{60};
 // How long a page may say nothing before it's taken as hung (#425). Longer than a cold start: 15 s
 // for MusicKit JS, then configure().
 inline constexpr std::chrono::seconds kPageSilence{30};
+
+// A song the connection stopped goes on by itself if it's back within kReconnectLimit (#810).
+inline constexpr std::chrono::minutes kReconnectLimit{5};
+inline constexpr std::chrono::seconds kReconnectEvery{10};
+// Until a resumed song has played this long, the limit still counts from the first stop. Otherwise
+// a song that always fails at one spot would stop and start there for good.
+inline constexpr std::chrono::seconds kReconnectedAfter{30};
 
 struct PlaybackSetup {
     TrackSource first = TrackSource::Tone;
@@ -195,6 +202,9 @@ class Playback {
     void stop_song(PlaybackProblem why = PlaybackProblem::SongFailed);
     // Once per song, so a real outage can't loop.
     void retry_song();
+    // Stops the song, then tries it out of sight until it loads or kReconnectLimit is up. Anything
+    // the user does to what plays ends that.
+    void wait_for_connection();
     void next_or_stop();
     // Why the song asked for last isn't playing.
     [[nodiscard]] PlaybackProblem problem() const noexcept { return problem_; }
@@ -216,7 +226,7 @@ class Playback {
     [[nodiscard]] std::size_t add_similar(std::span<const std::uint64_t> songs);
 
     // A station replaces the queue once its first songs are there, and goes on adding more until
-    // something else replaces it (#484). Not from a film: its page can't ask.
+    // something else replaces it (#484).
     [[nodiscard]] CommandStatus play_station(std::string_view id);
     // How many of `songs` went into the queue. None means the station had none to give.
     [[nodiscard]] std::size_t take_station(std::span<const std::uint64_t> songs);
@@ -230,7 +240,7 @@ class Playback {
 
     bool on_signed_out();
 
-    [[nodiscard]] PageVerdict judge(const PageEvent& event) const noexcept;
+    [[nodiscard]] PageVerdict judge(const PageEvent& event) const;
     void take_song(PageTrack song);
 
   private:
@@ -247,6 +257,15 @@ class Playback {
     struct Seek {
         std::chrono::microseconds to;
         PlaybackState resume;
+    };
+
+    struct Outage {
+        std::chrono::steady_clock::time_point since;
+        // The steady clock stands still while a Linux machine sleeps.
+        std::chrono::system_clock::time_point wall_since;
+        std::chrono::microseconds at{0};
+        std::chrono::steady_clock::time_point next_try{};
+        bool trying = false;
     };
 
     [[nodiscard]] bool song_known() const noexcept {
@@ -273,9 +292,17 @@ class Playback {
     void stop_station();
     void drop_station_ask();
     void end_station();
+    void check_connection();
+    void end_outage() noexcept;
+    [[nodiscard]] bool outage_too_long() const;
+    [[nodiscard]] bool trying_again() const;
+    void play_on_after_outage();
+    [[nodiscard]] std::chrono::microseconds spot() const noexcept;
+    void start_seek(std::chrono::microseconds to, PlaybackState resume);
     void set_problem(PlaybackProblem problem);
     void sign_in_changed();
     [[nodiscard]] std::chrono::steady_clock::time_point now() const;
+    [[nodiscard]] std::chrono::system_clock::time_point wall_now() const;
     void request_song(bool again);
     [[nodiscard]] bool note_press();
 
@@ -328,9 +355,11 @@ class Playback {
     // The load retry_song() asked for, until the page has been asked; 0 for none.
     std::uint64_t retried_load_ = 0;
     std::optional<std::chrono::steady_clock::time_point> at_end_since_;
+    std::uint64_t at_end_position_ = 0; // in frames, when at_end_since_ was set
     std::optional<std::chrono::steady_clock::time_point> silent_since_;
     std::optional<Switch> switching_;
     std::optional<Seek> seeking_;
+    std::optional<Outage> outage_;
 };
 
 } // namespace am::daemon

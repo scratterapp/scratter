@@ -27,7 +27,7 @@ Most third-party clients solve this the easy way: they bundle an entire Chromium
 |---|---|---|
 |**1. Authentication**|Keeps a full browser window alive forever just to hold login cookies.|**Ephemeral Popup + OS Vault:** Opens a temporary login window once for Apple ID + 2FA, extracts the session token into the OS keyring (Linux Secret Service / Windows DPAPI), and destroys the window. All future startups are 100% invisible.|
 |**2. Catalog & Search**|Fetches JSON inside JavaScript (`fetch()`) and builds heavy HTML/CSS DOM trees.|**Native C++ Networking & SIMD Parsing:** The UI fetches catalog data directly from Apple’s servers using asynchronous `libcurl`, parses the JSON in under a millisecond using CPU vector instructions (`simdjson`), and renders directly to the GPU via Dear ImGui.|
-|**3. DRM & Audio Output**|Lets Chromium decrypt the audio and send it through its own generic browser audio mixer.|**In-Memory Audio Tap:** Runs an invisible, 1-FPS-throttled Chromium Embedded Framework (CEF) instance inside the daemon. As soon as Widevine decrypts a chunk of audio, `CefAudioHandler` intercepts the raw audio samples in RAM and hands them to a custom C++ audio engine via a lock-free ring buffer.|
+|**3. DRM & Audio Output**|Lets Chromium decrypt the audio and send it through its own generic browser audio mixer.|**In-Memory Audio Tap:** Runs the system's own browser engine (QtWebEngine on Linux, WebView2 on Windows) invisibly for the daemon. As soon as Widevine decrypts a chunk of audio, a Web Audio tap in the page takes the raw audio samples in RAM and hands them to a custom C++ audio engine via a lock-free ring buffer.|
 |**4. UI-to-Engine Sync**|Sends JSON strings back and forth between browser processes many times per second.|**Split Control & Shared Memory Planes:** Button clicks (Play/Pause/Seek) travel over ultra-fast binary OS pipes (`AF_UNIX` / Named Pipes). High-speed visual data (playback progress bar, 64-band FFT audio visualizer) is written by the daemon into a shared RAM page that the UI reads 120 times a second with zero OS overhead.|
 
 ## 4. End-to-End Walkthrough: What Happens When You Play a Song
@@ -36,7 +36,7 @@ To see how the pieces fit together in practice, here is the exact lifecycle of a
 
 ### Step 1: Invisible Startup (`scratterd`)
 
-When the user logs into their computer, the background daemon (`scratterd`) starts silently. It reads the saved Apple Music user token from the OS credential vault and initializes an off-screen, non-rendering CEF instance loaded with MusicKit JS and the Widevine L3 decryption module.
+When the user logs into their computer, the background daemon (`scratterd`) starts silently. It reads the saved Apple Music user token from the OS credential vault and starts the system's browser engine off screen, with a page that loads MusicKit JS and uses the Widevine L3 decryption module.
 
 ### Step 2: Instant UI Launch & Native Search (`am-ui`)
 
@@ -52,7 +52,7 @@ When the user clicks a song, `am-ui` packs a compact, 32-byte binary `LoadTrack`
 
 1. Widevine L3 negotiates the decryption key with Apple's license server and begins decoding the 256 kbps AAC stream into raw 32-bit floating-point audio frames.
     
-2. Instead of playing the sound itself, Chromium fires `CefAudioHandler::OnAudioStreamPacket`, handing the raw audio frames to `scratterd`.
+2. Instead of playing the sound itself, the page takes the decoded audio with Web Audio and hands the raw frames to `scratterd`.
     
 3. `scratterd` drops those frames into a **lock-free Single-Producer Single-Consumer (SPSC) ring buffer** pinned in physical RAM.
     

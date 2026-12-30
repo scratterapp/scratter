@@ -2,7 +2,7 @@
 
 // Page-side JS audio bridge for WebView2 (#200 step 4, spec 3.1.2).
 // Injected via AddScriptToExecuteOnDocumentCreated on the page window only
-// (never the sign-in popup or CEF). Composes common/web_audio_tap.hpp with the
+// (never the sign-in popup). Composes common/web_audio_tap.hpp with the
 // shared-buffer AudioWorklet ring writer in web_audio_ring.hpp; falls back to
 // MessagePort forwarding if WebView2 rejects transferring the ArrayBuffer.
 // Kept under MSVC's 16 KB per-literal limit. Tested by tests/web_audio_bridge.test.js.

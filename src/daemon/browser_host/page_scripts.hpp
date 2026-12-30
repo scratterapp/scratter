@@ -1,6 +1,6 @@
 #pragma once
 
-// Scripts run in the player page (docs/CEF.md). Everything put into one is checked so it can't
+// Scripts run in the player page (docs/PLAYER.md). Everything put into one is checked so it can't
 // break out of its string.
 
 #include "common/ipc_messages.hpp"

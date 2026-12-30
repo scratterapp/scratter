@@ -17,7 +17,7 @@ daemon plays on if it has a tray icon (Windows), and quits if not (Linux).
               +-------------------------------------------------+
                                                             +---v------------------+
                                                             | In-process Audio Data |
-                                                            | CefAudioHandler       |
+                                                            | Web Audio tap         |
                                                             | -> Lock-Free SPSC     |
                                                             | -> PI Clock-Drift     |
                                                             |    Resampler          |

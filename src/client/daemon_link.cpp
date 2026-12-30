@@ -140,6 +140,7 @@ struct DaemonLink::Impl {
             s.error = error;
             s.looked = true;
             s.playback_problem = common::PlaybackProblem::None;
+            s.sign_in_page_due = false;
         });
     }
 
@@ -148,6 +149,9 @@ struct DaemonLink::Impl {
             s.last_result = CommandResult{id, command, outcome};
             if (command == Command::PlayStation && outcome != CommandOutcome::Ok) {
                 set_station_result(s, id, outcome, true); // no StationResultEvent follows
+            }
+            if (command == Command::SignIn && outcome != CommandOutcome::Ok) {
+                s.sign_in_page_due = false; // no address follows
             }
         });
     }
@@ -451,6 +455,10 @@ struct DaemonLink::Impl {
             }
             publish([&](DaemonState& s) {
                 s.has_auth = true;
+                if (s.auth == common::AuthState::SigningIn &&
+                    body->state != common::AuthState::SigningIn) {
+                    s.sign_in_page_due = false; // it ended without one
+                }
                 s.auth = body->state;
                 s.auth_problem = body->problem;
             });
@@ -485,6 +493,7 @@ struct DaemonLink::Impl {
             publish([&](DaemonState& s) {
                 s.sign_in_page_url = std::string(sign_in_page_url(*body));
                 ++s.sign_in_page_count;
+                s.sign_in_page_due = false;
             });
             return true;
         }
@@ -726,6 +735,9 @@ struct DaemonLink::Impl {
             std::lock_guard lock(mutex);
             id = next_seq_id++;
             request.id = id;
+            if (request.command == Command::SignIn) {
+                state.sign_in_page_due = true;
+            }
             queue.push_back(std::move(request));
         }
         reactor.wake();

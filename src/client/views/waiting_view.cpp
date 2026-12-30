@@ -20,7 +20,7 @@ Message message_for(const DaemonState& state, const DaemonStarter& starter) {
     const std::string daemon{am::common::kDaemonName};
     const StartStatus& start = starter.status();
     const std::string how_to_start = "Start it in a terminal with " + daemon + ", or " + daemon +
-                                     " --clear-film for the test film. This window finds it "
+                                     " --tone for the test tone. This window finds it "
                                      "by itself.";
     switch (state.status) {
     case LinkStatus::Connecting:

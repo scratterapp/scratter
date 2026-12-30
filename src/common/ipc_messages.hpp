@@ -102,8 +102,7 @@ struct PlaybackStateBody {
 
 enum class TrackSource : std::uint8_t {
     Tone = 0,
-    ClearFilm = 1,
-    WidevineFilm = 2,
+    // 1 and 2 are free: keep the other numbers.
     Catalog = 3,
     None = 4,
 };
@@ -266,7 +265,7 @@ struct PlaybackProblemBody {
 // 3.3.3).
 inline constexpr std::size_t kSignInPageUrlBytes = 128;
 inline constexpr std::string_view kSignInPageUrlPrefix = "http://127.0.0.1:";
-// CefServer won't bind lower ports.
+// Lower ports are for system services.
 inline constexpr std::uint32_t kMinSignInPagePort = 1025;
 
 struct SignInPageBody {
@@ -453,8 +452,6 @@ static_assert(sizeof(QueueListHead) + kMaxQueueItems * sizeof(QueueItem) == kMax
 [[nodiscard]] constexpr bool is_known(TrackSource source) noexcept {
     switch (source) {
     case TrackSource::Tone:
-    case TrackSource::ClearFilm:
-    case TrackSource::WidevineFilm:
     case TrackSource::Catalog:
     case TrackSource::None:
         return true;

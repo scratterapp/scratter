@@ -99,7 +99,7 @@ class DaemonLink {
     // the start, once it's more than 3 s in or when it's the first). Next on
     // the last item stops playback and answers Ok. The daemon answers Failed
     // on an empty queue, and like load_song when the item it goes to needs
-    // CEF: NotSupported without it, Failed if it won't start.
+    // the browser: NotSupported without one, Failed if it won't start.
     RequestId next();
     RequestId previous();
     RequestId set_volume(std::uint8_t percent); // 0 to 100; more gets BadRequest
@@ -133,14 +133,13 @@ class DaemonLink {
     // DaemonState::equalizer follows. Only when has_equalizer: a daemon from
     // before it drops the connection.
     RequestId set_equalizer(const common::EqualizerBody& wanted);
-    // Switches to the tone or a test film. Ok once the switch has started;
-    // DaemonState's track_* fields change when it's done. A daemon built
-    // without CEF answers the films with NotSupported.
+    // Switches to the tone. Ok once the switch has started; DaemonState's
+    // track_* fields change when it's done.
     RequestId load_track(common::TrackSource source);
     // The same for an Apple Music song (TrackSource::Catalog), by its catalog
-    // id: the request `amctl load song ID` makes. A daemon built without CEF
-    // answers NotSupported; one built with it answers Failed if CEF won't
-    // start, and Ok otherwise. A song the player page can't play shows up
+    // id: the request `amctl load song ID` makes. A daemon built without a
+    // web view answers NotSupported; one built with it answers Failed if it
+    // won't start, and Ok otherwise. A song the player page can't play shows up
     // after the Ok, and stops playback. Catalog id 0 isn't a song, and gets
     // BadRequest.
     RequestId load_song(std::uint64_t catalog_id);
@@ -179,8 +178,8 @@ class DaemonLink {
     // length (the tone). Past the end, the daemon stops at the end.
     RequestId seek(std::uint64_t position_micros);
     // The Apple ID sign-in (#127). Ok once it has started; DaemonState::auth
-    // changes when it's done. A daemon built without CEF answers
-    // NotSupported: it can't serve the sign-in page.
+    // changes when it's done. A daemon built without a web view
+    // answers NotSupported: it can't serve the sign-in page.
     RequestId sign_in();
     RequestId sign_out();
     // How many times sign_out() was called. For the window's thread, which

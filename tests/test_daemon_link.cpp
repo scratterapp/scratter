@@ -169,10 +169,6 @@ TEST_CASE("the window's link connects, sends commands and follows the state", "[
     CHECK(outcome_of(window, l, l.seek(10'000'000)) == CommandOutcome::NotSupported);
 
     CHECK(outcome_of(window, l, l.load_track(am::common::TrackSource::Tone)) == CommandOutcome::Ok);
-    if (!AM_DAEMON_HAS_CEF) {
-        CHECK(outcome_of(window, l, l.load_track(am::common::TrackSource::ClearFilm)) ==
-              CommandOutcome::NotSupported);
-    }
 }
 
 TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[daemon_link]") {
