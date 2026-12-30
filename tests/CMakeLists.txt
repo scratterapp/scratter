@@ -79,6 +79,7 @@ set(AM_TESTS
     test_sign_in_sync
     test_imgui_flags
     test_theme
+    test_popup_watch
     test_web_view
     test_loopback_peer
     test_settings
@@ -239,6 +240,7 @@ target_link_libraries(test_imgui_flags PRIVATE am_imgui)
 
 # Embedded fonts, WCHAR32 and emoji fallback (src/client/theme.cpp), headless.
 target_link_libraries(test_theme PRIVATE am_client_theme)
+target_link_libraries(test_popup_watch PRIVATE am_client_theme)
 target_link_libraries(test_window_settings PRIVATE am_client_theme)
 target_link_libraries(test_window_place PRIVATE am_client_theme SDL3::SDL3-static)
 # SDL alone: LiveRedraw is an SDL event watcher.

@@ -8,6 +8,7 @@
 #include "client/mini_window.hpp"
 #include "client/now_playing_text.hpp"
 #include "client/quit_key.hpp"
+#include "client/popup_watch.hpp"
 #include "client/quit_request.hpp"
 #include "client/sign_in_page.hpp"
 #include "client/start_daemon.hpp"
@@ -444,6 +445,7 @@ int run_window(int argc, char** argv) {
 
     std::string shown_title = title;
     am::client::FramePacer pacer;
+    am::client::PopupWatch popups;
     int frames_drawn = 0;
     bool quit = false;
     am::client::QuitRequest quit_request;
@@ -665,6 +667,9 @@ int run_window(int argc, char** argv) {
         const bool search_scrolled = search_view.take_scrolled();
         if (search_view.take_focus_asked() || search_scrolled) {
             pacer.on_event(); // the same
+        }
+        if (popups.opened()) {
+            pacer.on_event();
         }
         // Wake to retry failed covers while idle (#544).
         std::optional<std::uint64_t> retry_at;
