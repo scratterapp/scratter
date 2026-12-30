@@ -550,7 +550,8 @@ struct Renewal {
 TEST_CASE("a renewed token is used at once and saved quietly (#300)", "[user-token]") {
     Renewal f;
     std::string token = "renewed";
-    CHECK(f.user_token->save_renewed(std::move(token)));
+    const bool saved = f.user_token->save_renewed(std::move(token));
+    CHECK(saved);
     CHECK(token.empty()); // NOLINT(bugprone-use-after-move): wiped
     CHECK(f.user_token->token() == "renewed");
     CHECK(f.user_token->state() == AuthState::SignedIn);
