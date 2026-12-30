@@ -234,7 +234,9 @@ async function songError(mine, error, kind = songErrorKind(error)) {
 // guide to developer tokens uses. Others, like /v1/storefronts/us, can be
 // answered from a cache, with 200 for any token. Not through music.api, which
 // keeps the token it had before a second amConfigure().
-async function askApple() {
+// Some of Apple's servers answer 401 for a good token, so a first 401 is asked again (#406). A new
+// load or token can come during that second, so a caller checks `loads` afterwards.
+async function askApple(again = true) {
   if (!music) return 0; // no token to ask with
   if (tokenRanOut()) return 401;
   try {
@@ -243,10 +245,12 @@ async function askApple() {
       cache: 'no-store',
       signal: AbortSignal.timeout(5000),
     });
-    return answer.status;
+    if (answer.status !== 401 || !again) return answer.status;
   } catch {
     return null;
   }
+  await new Promise((resolve) => { setTimeout(resolve, 1000); });
+  return askApple(false);
 }
 
 const kNotStarted = { errorCode: 'NOT_STARTED', message: 'MusicKit did not start the song' };
