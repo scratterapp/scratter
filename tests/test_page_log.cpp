@@ -1,4 +1,4 @@
-#include "daemon/cef_host/page_log.hpp"
+#include "daemon/browser_host/page_log.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -8,7 +8,7 @@ using am::daemon::loggable;
 using am::daemon::origin_for_log;
 
 TEST_CASE("a page line can't steer the terminal, and a long one is cut", "[page]") {
-    CHECK(loggable("playing the Widevine test film") == "playing the Widevine test film");
+    CHECK(loggable("playing the next song") == "playing the next song");
     CHECK(loggable("\x1b[2J\x1b[31mred\x7f\r\n") == "?[2J?[31mred???");
     CHECK(loggable("am:state playing\tnow") == "am:state playing?now");
     CHECK(loggable(std::string(1000, '!')) == std::string(512, '!'));

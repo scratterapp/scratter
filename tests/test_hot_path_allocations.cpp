@@ -3,7 +3,7 @@
 #include "common/spsc_ring_buffer.hpp"
 #include "common/telemetry_shm.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
-#include "daemon/cef_host/page_events.hpp"
+#include "daemon/browser_host/page_events.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 

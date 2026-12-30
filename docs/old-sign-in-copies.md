@@ -10,14 +10,16 @@ published before the fixes, so it's only for people who built from source.
 the hidden browser's files on disk. They can hold your Apple Music sign-in, and Apple ID
 sign-in cookies. Backups, synced folders and other copies of these folders still have them:
 
-- Linux: `~/.cache/scratter/browser`. A current build deletes it when it starts.
+- Linux: `~/.cache/scratter/browser`. Nothing deletes this one, so quit Scratter and delete
+  it yourself.
 - Windows: `%LOCALAPPDATA%\scratter\browser-wv2`. A current build deletes it when it starts.
-- Windows, if you built with CEF: `%LOCALAPPDATA%\scratter\browser`. Nothing deletes this
-  one, so quit Scratter and delete it yourself.
+- Windows, from older builds: `%LOCALAPPDATA%\scratter\browser`. Nothing deletes this one
+  either, so delete it yourself too.
 
 What to do:
 
-1. Run a current build once, so the old folder goes.
+1. On Windows, run a current build once, so `browser-wv2` goes. Delete the `browser` folder
+   yourself, on either system.
 2. Delete those folders from your backups and synced copies, where you can.
 3. [Change your Apple Account password](https://support.apple.com/en-us/101567). If you're
    asked about your other devices, sign them out.

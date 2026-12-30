@@ -5,13 +5,12 @@
 // can read its keys.
 
 #include "common/app_name.hpp"
-#include "daemon/cef_host/page_events.hpp"
-#include "daemon/cef_host/page_scripts.hpp"
+#include "daemon/browser_host/page_events.hpp"
+#include "daemon/browser_host/page_scripts.hpp"
 #include "net/developer_token.hpp"
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +36,15 @@ using SignInSecret = std::array<std::uint8_t, kSignInSecretBytes>;
 
 inline constexpr std::chrono::minutes kBrowserSignInTimeout{10};
 
+// Apple's sign-in names the app after the page's address (#162), so the page moves here.
+[[nodiscard]] constexpr bool is_host_label(std::string_view name) noexcept {
+    return !name.empty() && name.size() <= 63 && name.front() != '-' && name.back() != '-' &&
+           std::ranges::all_of(name, [](char c) {
+               return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+           });
+}
+static_assert(is_host_label(common::kAppName));
+
 [[nodiscard]] inline std::string base64url(std::span<const std::uint8_t> bytes) {
     constexpr std::string_view kAlphabet =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -56,21 +64,6 @@ inline constexpr std::chrono::minutes kBrowserSignInTimeout{10};
         out += kAlphabet[(bits << static_cast<unsigned>(6 - count)) & 0x3FU];
     }
     return out;
-}
-
-[[nodiscard]] inline std::optional<std::uint16_t>
-loopback_client_port(std::string_view client_address) {
-    constexpr std::string_view kPrefix = "127.0.0.1:";
-    if (!client_address.starts_with(kPrefix)) {
-        return std::nullopt;
-    }
-    const std::string_view digits = client_address.substr(kPrefix.size());
-    std::uint16_t port = 0;
-    const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), port);
-    if (error != std::errc{} || end != digits.data() + digits.size() || port == 0) {
-        return std::nullopt;
-    }
-    return port;
 }
 
 // Constant time, so a refusal says nothing about how much of a guess was right.
@@ -141,6 +134,60 @@ inline constexpr std::string_view kSignInPageStyle = R"css(
 body{font:16px/1.5 system-ui,sans-serif;max-width:32em;margin:4em auto;padding:0 1em;color:#222;background:#fff}
 @media (prefers-color-scheme:dark){body{color:#eee;background:#1c1c1e}}
 )css";
+
+// Goes on to `path`, on `named` if this browser opens it, and on 127.0.0.1 if not (#162). `nonce`
+// must be base64url.
+[[nodiscard]] inline std::string sign_in_move_html(std::string_view named, std::string_view path,
+                                                   std::string_view nonce) {
+    std::string html = R"html(<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<title>Sign in to Apple Music</title>
+<style>)html";
+    html += kSignInPageStyle;
+    html += R"html(</style>
+<p>Opening the sign-in…</p>
+<script nonce=")html";
+    html += nonce;
+    html += R"html(">
+"use strict";
+const named = ")html";
+    html += named;
+    html += R"html(", path = ")html";
+    html += path;
+    html += R"html(";
+let left = false;
+const go = (to) => { if (!left) { left = true; location.replace(to + path); } };
+const probe = new Image();
+probe.onload = () => go(named);
+probe.onerror = () => go("");
+setTimeout(() => go(""), 3000);
+probe.src = named + "/ping";
+</script>
+</html>
+)html";
+    return html;
+}
+
+[[nodiscard]] inline std::string sign_in_move_csp(std::string_view named, std::string_view nonce) {
+    std::string policy = "default-src 'none'; script-src 'nonce-";
+    policy += nonce;
+    policy += "'; style-src 'unsafe-inline'; img-src ";
+    policy += named;
+    policy += "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    return policy;
+}
+
+// After a move the browser counts this load as another site's, and a redirect from it wouldn't
+// carry the SameSite=Strict cookie it sets. A load this page starts does.
+inline constexpr std::string_view kSignInMovedHtml = R"html(<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta http-equiv="refresh" content="0;url=/">
+<title>Sign in to Apple Music</title>
+</html>
+)html";
+
+inline constexpr std::string_view kSignInPing =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>)svg";
 
 // MusicKit's storage is replaced with in-memory stand-ins, so nothing reaches the browser's profile
 // (#297). `developer_token` must have passed configure_script(), and `nonce` must be base64url.
@@ -290,14 +337,24 @@ enum class SignInSaved : std::uint8_t {
 
 class SignInServer {
   public:
-    explicit SignInServer(std::uint16_t port)
-        : host_("127.0.0.1:" + std::to_string(port)), origin_("http://" + host_),
+    // `has_ipv6`: the port is ours on ::1 too, which a browser may try first for the name.
+    explicit SignInServer(std::uint16_t port, bool has_ipv6 = false)
+        : host_("127.0.0.1:" + std::to_string(port)),
+          named_host_(has_ipv6
+                          ? std::string(common::kAppName) + ".localhost:" + std::to_string(port)
+                          : std::string{}),
           cookie_name_("sign_in_" + std::to_string(port)) {}
 
     // The earlier address not loaded yet stops working; loaded pages keep their cookie.
-    [[nodiscard]] std::string new_address(const SignInSecret& secret, const SignInSecret& cookie) {
-        waiting_ = Waiting{.secret = base64url(secret), .cookie = base64url(cookie)};
-        return origin_ + "/" + waiting_->secret;
+    // `second` is the address the page moves on to.
+    [[nodiscard]] std::string new_address(const SignInSecret& secret, const SignInSecret& second,
+                                          const SignInSecret& cookie) {
+        if (waiting_) {
+            wipe(*waiting_);
+        }
+        waiting_ = Waiting{
+            .secret = base64url(secret), .second = base64url(second), .cookie = base64url(cookie)};
+        return origin_of(host_) + "/" + waiting_->secret;
     }
 
     struct Result {
@@ -309,7 +366,8 @@ class SignInServer {
     // configure_script(). `nonce` is fresh per request, for GET /'s CSP.
     [[nodiscard]] Result answer(const SignInRequest& request, bool peer_is_ours,
                                 std::string_view developer_token, const SignInSecret& nonce) {
-        if (!peer_is_ours || request.host != host_) {
+        const bool named = !named_host_.empty() && request.host == named_host_;
+        if (!peer_is_ours || (request.host != host_ && !named)) {
             return {.answer = text(403, "Forbidden"), .ended = std::nullopt};
         }
         if (request.method == "GET" && request.path == "/done") {
@@ -322,6 +380,14 @@ class SignInServer {
         }
         if (ended_) {
             return {.answer = text(404, "Not found"), .ended = std::nullopt};
+        }
+        if (named && request.method == "GET" && request.path == "/ping") {
+            return {.answer = with_headers({.status = 200,
+                                            .content_type = "image/svg+xml",
+                                            .body = std::string(kSignInPing),
+                                            .headers = {}},
+                                           kSignInStrictCsp),
+                    .ended = std::nullopt};
         }
         Result result = answer_page(request, developer_token, nonce);
         if (result.ended) {
@@ -344,6 +410,7 @@ class SignInServer {
         ended_ = true;
         wipe();
         waiting_.reset();
+        moving_.clear();
         used_.clear();
         sessions_.clear();
     }
@@ -358,7 +425,7 @@ class SignInServer {
     [[nodiscard]] Result answer_page(const SignInRequest& request, std::string_view developer_token,
                                      const SignInSecret& nonce) {
         if (request.method == "GET" && request.path == "/") {
-            if (!has_session(request.cookie)) {
+            if (!has_session(request)) {
                 return {.answer = text(403, "Forbidden"), .ended = std::nullopt};
             }
             std::string nonce_text = base64url(nonce);
@@ -375,15 +442,24 @@ class SignInServer {
             return take_token(request);
         }
         if (request.method == "GET" && request.path.size() > 1 && request.path.front() == '/') {
-            return load(request.path.substr(1));
+            return load(request, nonce);
         }
         return {.answer = text(404, "Not found"), .ended = std::nullopt};
     }
 
     struct Waiting {
         std::string secret;
+        std::string second;
         std::string cookie;
     };
+    struct Session {
+        std::string cookie;
+        std::string host;
+    };
+
+    [[nodiscard]] static std::string origin_of(std::string_view host) {
+        return "http://" + std::string(host);
+    }
 
     [[nodiscard]] static SignInAnswer with_headers(SignInAnswer answer, std::string_view csp) {
         auto headers = sign_in_answer_headers(csp);
@@ -413,15 +489,28 @@ class SignInServer {
         return event;
     }
 
-    [[nodiscard]] Result load(std::string_view secret) {
-        if (waiting_ && same_secret(secret, waiting_->secret)) {
-            used_.push_back(std::move(waiting_->secret));
-            sessions_.push_back(std::move(waiting_->cookie));
+    [[nodiscard]] Result load(const SignInRequest& request, const SignInSecret& nonce) {
+        const std::string_view secret = request.path.substr(1);
+        if (waiting_ && request.host == host_ && same_secret(secret, waiting_->secret)) {
+            Waiting waiting = std::move(*waiting_);
             waiting_.reset();
-            SignInAnswer answer = text(303, "See /");
-            answer.headers.emplace_back("Location", "/");
-            answer.headers.push_back(set_cookie(sessions_.back(), kBrowserSignInTimeout));
-            return {.answer = std::move(answer), .ended = std::nullopt};
+            used_.push_back(std::move(waiting.secret));
+            if (named_host_.empty()) {
+                net::wipe_secret(waiting.second);
+                return {.answer = start_session(std::move(waiting.cookie), request.host, false),
+                        .ended = std::nullopt};
+            }
+            moving_.push_back(std::move(waiting));
+            return {.answer = move_page(moving_.back().second, nonce), .ended = std::nullopt};
+        }
+        const auto moved = std::ranges::find_if(
+            moving_, [&](const Waiting& waiting) { return same_secret(secret, waiting.second); });
+        if (moved != moving_.end()) {
+            used_.push_back(std::move(moved->second));
+            std::string cookie = std::move(moved->cookie);
+            moving_.erase(moved);
+            return {.answer = start_session(std::move(cookie), request.host, true),
+                    .ended = std::nullopt};
         }
         const bool reused = std::ranges::any_of(
             used_, [&](const std::string& used) { return same_secret(secret, used); });
@@ -434,8 +523,39 @@ class SignInServer {
         return {.answer = text(404, "Not found"), .ended = std::nullopt};
     }
 
+    [[nodiscard]] SignInAnswer move_page(std::string_view second, const SignInSecret& nonce) const {
+        std::string nonce_text = base64url(nonce);
+        std::string path = "/" + std::string(second);
+        const std::string named = origin_of(named_host_);
+        SignInAnswer page = with_headers({.status = 200,
+                                          .content_type = "text/html; charset=utf-8",
+                                          .body = sign_in_move_html(named, path, nonce_text),
+                                          .headers = {}},
+                                         sign_in_move_csp(named, nonce_text));
+        net::wipe_secret(path);
+        net::wipe_secret(nonce_text);
+        return page;
+    }
+
+    // The cookie works only on the host it's set on.
+    [[nodiscard]] SignInAnswer start_session(std::string cookie, std::string_view host,
+                                             bool after_move) {
+        sessions_.push_back({.cookie = std::move(cookie), .host = std::string(host)});
+        SignInAnswer answer = after_move ? with_headers({.status = 200,
+                                                         .content_type = "text/html; charset=utf-8",
+                                                         .body = std::string(kSignInMovedHtml),
+                                                         .headers = {}},
+                                                        kSignInStrictCsp)
+                                         : text(303, "See /");
+        if (!after_move) {
+            answer.headers.emplace_back("Location", "/");
+        }
+        answer.headers.push_back(set_cookie(sessions_.back().cookie, kBrowserSignInTimeout));
+        return answer;
+    }
+
     [[nodiscard]] Result take_token(const SignInRequest& request) {
-        if (!has_session(request.cookie) || request.origin != origin_) {
+        if (!has_session(request) || request.origin != origin_of(request.host)) {
             return {.answer = text(403, "Forbidden"), .ended = std::nullopt};
         }
         if (!is_user_token_text(request.body)) {
@@ -448,7 +568,8 @@ class SignInServer {
         return {.answer = std::move(answer), .ended = std::move(event)};
     }
 
-    [[nodiscard]] bool has_session(std::string_view cookie_header) const {
+    [[nodiscard]] bool has_session(const SignInRequest& request) const {
+        std::string_view cookie_header = request.cookie;
         while (!cookie_header.empty()) {
             const std::size_t end = std::min(cookie_header.find(';'), cookie_header.size());
             std::string_view pair = cookie_header.substr(0, end);
@@ -461,8 +582,8 @@ class SignInServer {
                 continue;
             }
             const std::string_view value = pair.substr(equals + 1);
-            if (std::ranges::any_of(sessions_, [&](const std::string& session) {
-                    return same_secret(value, session);
+            if (std::ranges::any_of(sessions_, [&](const Session& session) {
+                    return same_secret(value, session.cookie) && request.host == session.host;
                 })) {
                 return true;
             }
@@ -470,21 +591,32 @@ class SignInServer {
         return false;
     }
 
+    static void wipe(Waiting& waiting) noexcept {
+        net::wipe_secret(waiting.secret);
+        net::wipe_secret(waiting.second);
+        net::wipe_secret(waiting.cookie);
+    }
+
     void wipe() noexcept {
         if (waiting_) {
-            net::wipe_secret(waiting_->secret);
-            net::wipe_secret(waiting_->cookie);
+            wipe(*waiting_);
+        }
+        for (Waiting& waiting : moving_) {
+            wipe(waiting);
         }
         std::ranges::for_each(used_, net::wipe_secret);
-        std::ranges::for_each(sessions_, net::wipe_secret);
+        for (Session& session : sessions_) {
+            net::wipe_secret(session.cookie);
+        }
     }
 
     std::string host_;
-    std::string origin_;
+    std::string named_host_; // empty without ::1
     std::string cookie_name_;
     std::optional<Waiting> waiting_;
+    std::vector<Waiting> moving_; // first address loaded, second not yet
     std::vector<std::string> used_;
-    std::vector<std::string> sessions_;
+    std::vector<Session> sessions_;
     SignInSaved saved_ = SignInSaved::NoToken;
     bool ended_ = false;
 };

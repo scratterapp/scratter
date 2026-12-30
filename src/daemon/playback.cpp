@@ -1,6 +1,5 @@
 #include "daemon/playback.hpp"
 
-#include "daemon/cef_host/test_film_page.hpp"
 #include "daemon/song_info.hpp"
 #include "daemon/test_sources.hpp"
 
@@ -77,7 +76,7 @@ microseconds Playback::length_of(TrackSource of) const noexcept {
         const bool known = song_known() || (outage_ && song_.catalog_id == song_id_);
         return known ? song_length(song_) : microseconds{0};
     }
-    return is_film(of) ? kTestFilmLength : tone_length_;
+    return tone_length_;
 }
 
 microseconds Playback::length() const noexcept { return length_of(source_); }
@@ -106,7 +105,7 @@ pal::TrackInfo Playback::media_track() const {
 // every hook sees the new queue.
 CommandStatus Playback::ready_for(TrackSource to) const {
     if (uses_page(to) && hooks_.prepare_page) {
-        return hooks_.prepare_page(to);
+        return hooks_.prepare_page();
     }
     return CommandStatus::Ok;
 }
@@ -533,9 +532,6 @@ std::size_t Playback::add_similar(std::span<const std::uint64_t> songs) {
 }
 
 CommandStatus Playback::play_station(std::string_view id) {
-    if (is_film(heading_to())) {
-        return CommandStatus::Failed;
-    }
     if (const CommandStatus ready = ready_for(TrackSource::Catalog); ready != CommandStatus::Ok) {
         return ready;
     }
@@ -578,8 +574,7 @@ std::size_t Playback::take_station(std::span<const std::uint64_t> songs) {
         refresh_next_song();
         return items.size();
     }
-    if (items.empty() || is_film(heading_to()) ||
-        ready_for(TrackSource::Catalog) != CommandStatus::Ok) {
+    if (items.empty() || ready_for(TrackSource::Catalog) != CommandStatus::Ok) {
         call(hooks_.station_done, CommandStatus::Failed);
         return 0;
     }
@@ -751,9 +746,7 @@ void Playback::finish_switch() {
         song_id_ = done.catalog_id;
         song_ = {};
         song_track_load_ = 0;
-        // Leave the film page before sending the play state, or the film plays on while the keyring
-        // is read.
-        call(hooks_.show_page, done.to);
+        call(hooks_.show_page);
         if (done.stopped_itself) {
             song_needs_reload_ = true;
             silent_since_.reset();
@@ -768,9 +761,6 @@ void Playback::finish_switch() {
         if (!settling_) {
             let_page_back_in(done);
         }
-    } else if (is_film(done.to)) {
-        call(hooks_.show_page, done.to);
-        let_page_back_in(done);
     } else if (done.to == TrackSource::Tone) {
         audio_.top_up(sine_);
     }

@@ -6,7 +6,7 @@
 #include "common/ipc_messages.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/audio_engine/sine_generator.hpp"
-#include "daemon/cef_host/page_events.hpp"
+#include "daemon/browser_host/page_events.hpp"
 #include "daemon/play_queue.hpp"
 #include "media_controls.hpp"
 
@@ -27,12 +27,8 @@ using common::PlaybackProblem;
 using common::PlaybackState;
 using common::TrackSource;
 
-[[nodiscard]] constexpr bool is_film(TrackSource source) noexcept {
-    return source == TrackSource::ClearFilm || source == TrackSource::WidevineFilm;
-}
-
 [[nodiscard]] constexpr bool uses_page(TrackSource source) noexcept {
-    return source == TrackSource::Catalog || is_film(source);
+    return source == TrackSource::Catalog;
 }
 
 [[nodiscard]] constexpr std::uint64_t frames_in(std::chrono::microseconds time,
@@ -53,9 +49,9 @@ enum class PageVerdict : std::uint8_t {
 };
 
 struct PlaybackHooks {
-    std::function<CommandStatus(TrackSource to)> prepare_page;
+    std::function<CommandStatus()> prepare_page;
     std::function<void()> drop_page_events;
-    std::function<void(TrackSource to)> show_page;
+    std::function<void()> show_page;
     std::function<void(std::uint64_t catalog_id, std::uint64_t load, bool again)> request_song;
     // next_song_id() changed under a song the page already has.
     std::function<void(std::uint64_t catalog_id)> next_song_changed;
@@ -230,7 +226,7 @@ class Playback {
     [[nodiscard]] std::size_t add_similar(std::span<const std::uint64_t> songs);
 
     // A station replaces the queue once its first songs are there, and goes on adding more until
-    // something else replaces it (#484). Not from a film: its page can't ask.
+    // something else replaces it (#484).
     [[nodiscard]] CommandStatus play_station(std::string_view id);
     // How many of `songs` went into the queue. None means the station had none to give.
     [[nodiscard]] std::size_t take_station(std::span<const std::uint64_t> songs);

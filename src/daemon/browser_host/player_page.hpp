@@ -63,9 +63,9 @@ const clean = (text) => String(text)
   .replace(/[\w+/=-]{100,}/g, '[token]')
   .replace(/\s+/g, ' ').trim().slice(0, 300);
 
-// Sends an am: line to the daemon: as a WebView2 message where the page runs
-// in WebView2 (#200), as a console line otherwise (CEF reads those, and so do
-// the Node tests).
+// Sends an am: line to the daemon, as a message in WebView2's way (#200), which
+// our QtWebEngine web view offers too. The Node tests have none and read the
+// console.
 const say = (line) => {
   if (window.chrome?.webview?.postMessage) {
     window.chrome.webview.postMessage(`am:${line}`);
@@ -74,8 +74,8 @@ const say = (line) => {
   }
 };
 
-// A line the daemon only logs, sent like say() sends: WebView2 doesn't pass on
-// the page's console lines.
+// A line the daemon only logs, sent like say() sends: the page's console lines
+// don't reach it.
 const note = (line) => {
   if (window.chrome?.webview?.postMessage) {
     window.chrome.webview.postMessage(line);
@@ -1041,7 +1041,7 @@ function queueUserToken() {
   return tokenApplied;
 }
 
-// --- What the daemon calls (docs/CEF.md) ---------------------------------
+// --- What the daemon calls (docs/PLAYER.md) ------------------------------
 
 // Resolves true once MusicKit JS has loaded, false if it hasn't in 15 seconds.
 const musicKitLoaded = () => new Promise((resolve) => {

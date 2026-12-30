@@ -1,4 +1,4 @@
-#include "daemon/cef_host/page_scripts.hpp"
+#include "daemon/browser_host/page_scripts.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 

@@ -1,12 +1,12 @@
 #pragma once
 
-// One sign-in page without CEF (#289, spec 3.3.3), served on its own thread. push() is called
+// One sign-in page (#289, spec 3.3.3), served on its own thread. push() is called
 // without the lock and must be thread safe. Who connected is checked before a byte is read, and
 // each client has a deadline.
 
-#include "daemon/cef_host/page_events.hpp"
-#include "daemon/cef_host/sign_in_http.hpp"
-#include "daemon/cef_host/sign_in_server.hpp"
+#include "daemon/browser_host/page_events.hpp"
+#include "daemon/browser_host/sign_in_http.hpp"
+#include "daemon/browser_host/sign_in_server.hpp"
 #include "loopback_peer.hpp"
 #include "net/developer_token.hpp"
 
@@ -48,9 +48,9 @@ template <typename Listener> class SignInPageHost {
     SignInPageHost(Listener listener, PeerIsOurs peer_is_ours, std::string developer_token,
                    Push push, SignInPageTimes times = {})
         : push_(std::move(push)), peer_is_ours_(std::move(peer_is_ours)), times_(times),
-          port_(listener.port()), developer_token_(std::move(developer_token)), page_(port_),
-          close_at_(Clock::now() + times.sign_in), listener_(std::move(listener)),
-          thread_([this] { serve(); }) {}
+          port_(listener.port()), developer_token_(std::move(developer_token)),
+          page_(port_, listener.has_ipv6()), close_at_(Clock::now() + times.sign_in),
+          listener_(std::move(listener)), thread_([this] { serve(); }) {}
 
     ~SignInPageHost() {
         {
@@ -77,9 +77,11 @@ template <typename Listener> class SignInPageHost {
                 return;
             }
             SignInSecret secret = random_secret();
+            SignInSecret second = random_secret();
             SignInSecret cookie = random_secret();
-            event.text = page_.new_address(secret, cookie);
+            event.text = page_.new_address(secret, second, cookie);
             wipe(secret);
+            wipe(second);
             wipe(cookie);
         }
         push_(std::move(event));
