@@ -79,6 +79,7 @@ set(AM_TESTS
     test_sign_in_sync
     test_imgui_flags
     test_theme
+    test_popup_watch
     test_web_view
     test_loopback_peer
     test_settings
@@ -238,6 +239,7 @@ target_link_libraries(test_imgui_flags PRIVATE am_imgui)
 
 # Embedded fonts, WCHAR32 and emoji fallback (src/client/theme.cpp), headless.
 target_link_libraries(test_theme PRIVATE am_client_theme)
+target_link_libraries(test_popup_watch PRIVATE am_client_theme)
 target_link_libraries(test_window_settings PRIVATE am_client_theme)
 target_link_libraries(test_window_place PRIVATE am_client_theme SDL3::SDL3-static)
 # SDL alone: LiveRedraw is an SDL event watcher.
@@ -815,12 +817,23 @@ if(Python3_FOUND)
     add_test(NAME build_speed_tests
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/test_build_speed.py")
     set_tests_properties(build_speed_tests PROPERTIES ENVIRONMENT "AM_CMAKE=${CMAKE_COMMAND}")
-    # What footprint.py and soak.py make of memory that's swapped out. Both read /proc.
+    # How the soak test measures a process tree and judges its numbers.
+    add_test(NAME soak_tests
+             COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/soak/test_soak.py")
+    # Linux runs the same smoke test above, with a socket folder of its own.
+    if(WIN32)
+        add_test(NAME soak_smoke
+                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/soak/soak.py"
+                         --build "$<TARGET_FILE_DIR:${AM_DAEMON_TARGET}>" --hours 0.002
+                         --interval 1 --name soak_smoke
+                         --out "${CMAKE_CURRENT_BINARY_DIR}/soak_smoke/results"
+                         -- --no-audio --tone)
+        set_tests_properties(soak_smoke PROPERTIES TIMEOUT 120)
+    endif()
+    # What footprint.py makes of memory that's swapped out. It reads /proc.
     if(LINUX)
         add_test(NAME footprint_tests
                  COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/perf/test_footprint.py")
-        add_test(NAME soak_tests
-                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/soak/test_soak.py")
         # Which files clang-tidy checks on a pull request, in a Linux job.
         add_test(NAME tidy_affected_tests
                  COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/tidy/test_affected.py")

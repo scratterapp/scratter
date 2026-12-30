@@ -43,10 +43,16 @@ quits there too.
 - **No packaged release yet.** For now you build it from source, which is for developers.
 
 <p align="center">
-  <img src="docs/assets/now-playing.png" alt="The Scratter window playing Sweet Nothing by Calvin Harris: the album cover in the middle, the title and artist under it, the position bar with times at both ends, previous, pause, next and stop buttons, and the volume" width="720">
+  <img src="docs/assets/now-playing.png" alt="The Scratter window playing Here Comes the Sun by The Beatles: the album cover on the left, and on the right the title, artist and album, the position bar with times at both ends, shuffle, previous, pause, next and repeat buttons, and the volume. The colors of the cover fill the background" width="720">
   <br>
-  <sub>The now-playing view, playing a song with its album cover.
-  Songs from a playlist say which playlist they're playing from in the top corner.</sub>
+  <sub>The now-playing view in the Sleeve theme, which takes its colors from the album cover.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/assets/home.png" alt="Home: a large playlist with Play and Show songs buttons, a row of recently played covers below it, and the floating player at the bottom" width="49%">
+  <img src="docs/assets/playlist.png" alt="A playlist's songs on the left and the play queue on the right, with the playing song marked in both, and the floating player at the bottom" width="49%">
+  <br>
+  <sub>Home, and a playlist with the queue open. The covers and names in these two are made up.</sub>
 </p>
 
 ## Try it

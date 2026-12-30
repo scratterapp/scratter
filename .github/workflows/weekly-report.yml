@@ -1,0 +1,37 @@
+name: Weekly report
+
+# How long pull requests waited for CI in the last week, the slowest jobs, and what was flaky.
+# Read it in the run's summary. It only reports: slow CI doesn't fail it.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/weekly-report.yml"
+      - "tools/ci_report/**"
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  pull-requests: read
+
+jobs:
+  report:
+    name: Weekly report
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # A pull request only checks that the report still works.
+      DAYS: ${{ github.event_name == 'pull_request' && '1' || '7' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: CI times and flaky jobs
+        run: |
+          set -o pipefail
+          since=$(date -u -d "$DAYS days ago" +%Y-%m-%dT%H:%M:%S)
+          python3 -I tools/ci_report/ci_report.py --since "$since" --merged | tee -a "$GITHUB_STEP_SUMMARY"

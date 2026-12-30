@@ -116,9 +116,17 @@ ever holds the songs the daemon named, in order:
   can't play or moves past, and an `amLoad` after `amSetUserToken()` or
   `amConfigure()` load the song with `setQueue` as before, which also starts
   MusicKit's queue over, as does a queue that has reached 100 songs.
-- `amNext()` takes the song queued before out of MusicKit's queue
-  (`queue.remove`) and adds the new one. Left there, MusicKit would start it
-  for a moment when this one ends.
+- `amNext()` with another song takes the one queued before out of MusicKit's
+  queue (`queue.remove`) and adds the new one; MusicKit then swaps the audio it
+  had joined on. With no song, `queue.remove` would leave that audio, so the
+  queued song stays until 4 seconds before the end, and `clearQueue()` then
+  takes it out with its audio (#706). It's still `queue.remove` in a song's last
+  4 seconds, and while MusicKit loads the queued song: up to 0.7 s of the
+  removed song can be heard, or this one's end is cut.
+- MusicKit can miss the licence of a song queued in the last 15 seconds, and
+  waits for it at the end of this one. If the next song's first part has
+  loaded, the page then says `am:ended`, and that song's `amLoad` starts it
+  (#815). If it has not, MusicKit continues when the part arrives.
 - A `playLater` that fails is only logged; the song's own `amLoad` reports
   the error.
 - `changeToMediaAtIndex` plays the song at once, so a song that should stay
@@ -178,7 +186,7 @@ after `am:` saying which. Any other line is only logged, as today.
 | `am:state playing`, `paused`, `stopped`, `buffering` | MusicKit's play state changed. |
 | `am:ended LOAD` | The song amLoad number `LOAD` loaded played to its end. |
 | `am:similar LOAD ID ID...` | The songs MusicKit would play after the one of `LOAD`: 1 to 50 catalog ids with a space between. The daemon ignores it unless `LOAD` is the song that plays, nothing comes after it, and autoplay is still on with repeat off. |
-| `am:error LOAD KIND text` | Something failed. `LOAD` is the number of the `amLoad` it's about, or `-` when it's about none (an `amConfigure` that failed with no `amLoad` waiting for it). `KIND` is one word: `token` (Apple refused the developer token, or it ran out; MusicKit's error for a refused load doesn't say so, so before an `other` or a `license`, or when MusicKit says it started a song and is silent, or stops one by itself (#767), the page asks Apple itself, for 5 seconds at most, and once the token's end time has passed it loads no song with it), `not-found` (no such song), `not-playable` (the song exists but can't play here, for example in this country), `network` (also when a MusicKit call the load waits for hasn't answered in 15 seconds, #425, or when Apple doesn't answer which token it refused, #828), `license` (the Widevine license request failed, which is the VMP question in spec 3.1.1), `sign-in` (MusicKit's error can be about either token, or it dropped the Music-User-Token and went silent, and Apple takes the developer token when the page asks; likely the user's sign-in, though a lapsed subscription looks the same, so nothing is signed out, #300), `too-many-requests` (Apple answered 429 less than 5 seconds before; MusicKit's errors don't say so, so the page looks at every answer MusicKit gets, #825), or `other`. `text` is MusicKit's own message, for the log. |
+| `am:error LOAD KIND text` | Something failed. `LOAD` is the number of the `amLoad` it's about, or `-` when it's about none (an `amConfigure` that failed with no `amLoad` waiting for it). `KIND` is one word: `token` (Apple refused the developer token, or it ran out; MusicKit's error for a refused load doesn't say so, so before an `other` or a `license`, or when MusicKit says it started a song and is silent, or stops one by itself (#767), the page asks Apple itself, for 5 seconds at most, and once the token's end time has passed it loads no song with it), `not-found` (no such song), `not-playable` (the song exists but can't play here, for example in this country), `network` (also when a MusicKit call the load waits for hasn't answered in 15 seconds, #425, when a song that should play hasn't for 15 seconds, when a request for the licence or a part of the song got no answer, and when the page can't reach Apple to ask about an unclear error, #810, or which token it refused, #828), `license` (Apple refused the Widevine license, which is the VMP question in spec 3.1.1), `sign-in` (MusicKit's error can be about either token, or it dropped the Music-User-Token and went silent, and Apple takes the developer token when the page asks; likely the user's sign-in, though a lapsed subscription looks the same, so nothing is signed out, #300), `too-many-requests` (Apple answered 429 less than 5 seconds before; MusicKit's errors don't say so, so the page looks at every answer MusicKit gets, #825), or `other`. `text` is MusicKit's own message, for the log. |
 | `am:token TOKEN` | MusicKit renewed the Music-User-Token by itself (#300): `TOKEN` is the new one. The page compares after MusicKit's `userTokenDidChange` and each play state change, and says it once for each new token, only when MusicKit already had the daemon's latest. The daemon keeps it in the keyring and hands it back with `amSetUserToken()`; it's ignored unless someone is signed in with no sign-out on its way. |
 
 The JSON after `am:track LOAD` is a single line. The page never prints the
@@ -239,10 +247,12 @@ and a cut never splits a character.
     arrives a song is only its catalog id, with length 0, so it can't be
     seeked yet. A preview's length is never more than 30 seconds, whatever
     `duration_ms` says, so a seek can't go past what the page can play
-    (`song_length()` in `src/daemon/song_info.hpp`). A song's position stays at the end until `am:ended`. If that
-    never comes (MusicKit can swallow the end state, #179), a song that has
-    sat at its end, Playing, for `kEndOfSongGrace` (3 seconds) is treated as
-    ended: `Playback::tick()` does what `am:ended` does. A pause, seek or
+    (`song_length()` in `src/daemon/song_info.hpp`). A song's
+    position stays at the end until `am:ended`. If that never comes (MusicKit
+    can swallow the end state, #179), a song whose position has stood still in
+    its last `kEndOfSongMargin` (half a second), Playing, for `kEndOfSongGrace`
+    (3 seconds) is treated as ended: `Playback::tick()` does what `am:ended`
+    does. A pause, seek or
     switch starts the wait over, and a late `am:ended` for that load is
     ignored.
   - `am:ended` moves the daemon's play queue on (#129, `play_queue.hpp`): the
@@ -250,7 +260,14 @@ and a cut never splits a character.
     not-found` and `am:error not-playable`, which skip the song, as Apple Music
     does. A song's first `am:error network` or `am:error token` loads the page
     again and asks for the song once more (#373, #765), after a refused
-    token only if the keyring has a different one. After the last item, and on
+    token only if the keyring has a different one. After a second `network`
+    error playback stops too, but the daemon loads the page and the song again
+    every `kReconnectEvery` (10 seconds) for up to `kReconnectLimit` (5 minutes),
+    with the page told to stop, and plays on from the same spot at the first
+    `am:track` (#810). A request for the licence or a part of the song that got
+    no answer counts as `network`, a refused licence doesn't. A song loaded with
+    the page told to stop sends `am:track` only once Apple has answered, as its
+    details can come from the browser's cache. After the last item, and on
     any other `am:error` (which would fail for every song after it too),
     playback stops: clients see a
     `PlaybackStateEvent` with Stopped, and the queue stays. Whatever loads
