@@ -47,6 +47,10 @@ class TrayIcon {
 
     void set_playback_state(common::PlaybackState state);
 
+    // Whether the desktop can show the icon now. When it can't, nothing on the screen may be left
+    // to stop the music with, so the daemon quits with its last window.
+    [[nodiscard]] bool available() const;
+
   private:
     struct Impl;
     explicit TrayIcon(std::unique_ptr<Impl> impl) noexcept;

@@ -509,4 +509,7 @@ void TrayIcon::set_playback_state(common::PlaybackState state) {
     impl_->post_wanted();
 }
 
+// An icon that Windows isn't showing yet, as before Explorer starts, counts too.
+bool TrayIcon::available() const { return true; }
+
 } // namespace am::pal
