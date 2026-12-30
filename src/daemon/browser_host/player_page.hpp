@@ -129,7 +129,7 @@ let item = null;          // MusicKit's item for songId, once it has loaded
 let seekTo = null;        // an amSeek() from before the song had loaded
 let moving = null;        // the amSeek() MusicKit hasn't finished yet, which play waits for
 let starting = null;      // MusicKit's answer to the last play()
-let lastPlay = null;      // the same, kept when another song loads
+let lastPlay = null;      // a play() MusicKit hasn't answered, also when another song loads
 let answered = false;     // MusicKit has answered it, so this load's song has started
 let loadedAt = null;      // the amSeek() spot this load started from, if there was one
 let correctedLoad = null; // the amLoad number that MusicKit played another song for (#813)
@@ -656,6 +656,17 @@ function giveUp() {
 }
 )html"
                                                 R"html(
+// A play() that MusicKit hasn't begun goes on past setQueue(), and would start the song from 0
+// and not the seek's spot (#799). One it never answers is waited for once.
+async function lastPlayAnswered() {
+  const pending = lastPlay;
+  let timer = 0;
+  const limit = new Promise((done) => { timer = setTimeout(done, kSeekLimitMillis); });
+  await Promise.race([pending.catch(() => {}), limit]);
+  clearTimeout(timer);
+  if (lastPlay === pending) lastPlay = null;
+}
+
 // Loads songId and leaves it in the play state last asked for.
 async function load() {
   const mine = ++loads;
@@ -689,6 +700,10 @@ async function load() {
   // A sign-out finishes first, so the song doesn't load still signed in.
   await tokenApplied;
   if (mine !== loads) return;
+  if (seekTo && lastPlay) {
+    await lastPlayAnswered();
+    if (mine !== loads) return;
+  }
   if (stuck) {
     giveUp();
     return;
@@ -699,13 +714,6 @@ async function load() {
   const change = turn.then(() => mine === loads && limited(async () => {
     if (await changeToNext(mine, next, wentOn, playAfterStop)) return true;
     if (mine !== loads) return false;
-    // A play() that MusicKit hasn't begun goes on past setQueue(), and would start the
-    // song from 0 and not the seek's spot (#799).
-    if (seekTo && lastPlay) {
-      const limit = new Promise((done) => setTimeout(done, kSeekLimitMillis));
-      await Promise.race([lastPlay.catch(() => {}), limit]);
-      if (mine !== loads) return false;
-    }
     // As in queueNext(). Here MusicKit goes silent without an error.
     if (tokenRanOut()) {
       await music.stop(); // the song before may still play
@@ -714,7 +722,7 @@ async function load() {
     // The start goes along: before a song first plays, seekToTime() only works
     // for a preview. MusicKit keeps it for the song until that has played, also
     // for a setQueue() without one and for playLater(), so it's always given.
-    startAt = seekTo;
+    startAt = lastPlay ? null : seekTo; // a seek since then loads it again, after that play()
     if (startAt) lateStarts.add(songId); else lateStarts.delete(songId);
     const queue = await music.setQueue({ song: songId, startTime: startAt ?? 0 });
     if (mine === loads) item = queue?.items?.[0] ?? music.queue?.items?.[0] ?? nowPlaying();
@@ -845,6 +853,8 @@ async function play() {
   } catch (e) {
     songError(mine, e);
     return;
+  } finally {
+    if (lastPlay === start) lastPlay = null;
   }
   // An answer to an older play() comes as soon as a newer one does.
   if (mine === loads && starting === start) answered = true;
