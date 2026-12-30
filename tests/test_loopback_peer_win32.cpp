@@ -96,6 +96,32 @@ std::uint16_t local_port(const Socket& socket) {
     return ntohs(address.sin6_port);
 }
 
+Socket listen_on_loopback6(std::uint16_t port) {
+    Socket server(::socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP));
+    sockaddr_in6 address{};
+    address.sin6_family = AF_INET6;
+    address.sin6_port = htons(port);
+    address.sin6_addr = IN6ADDR_LOOPBACK_INIT;
+    if (::bind(server.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
+        ::listen(server.get(), 4) != 0) {
+        server.reset();
+    }
+    return server;
+}
+
+Socket connect_to_loopback6(std::uint16_t port) {
+    Socket client(::socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP));
+    sockaddr_in6 address{};
+    address.sin6_family = AF_INET6;
+    address.sin6_port = htons(port);
+    address.sin6_addr = IN6ADDR_LOOPBACK_INIT;
+    if (::connect(client.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) !=
+        0) {
+        client.reset();
+    }
+    return client;
+}
+
 Socket listen_on_loopback() {
     Socket server(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
     sockaddr_in address{};
@@ -147,16 +173,23 @@ TEST_CASE("the owner of the client's side is found, not the server's", "[loopbac
     CHECK_FALSE(connection_owner(std::span<const MIB_TCPROW_OWNER_PID>{}, 50000, 8080));
 }
 
-TEST_CASE("an IPv6 client is found by the mapped address only", "[loopback_peer]") {
+TEST_CASE("an IPv6 socket's client is found by its own family's address only", "[loopback_peer]") {
+    using enum am::pal::LoopbackFamily;
     constexpr const char* kMapped = "::ffff:127.0.0.1";
     const std::array rows{
-        row6("::1", 50000, "::1", 8080, MIB_TCP_STATE_ESTAB, 1),
+        row6("::1", 50000, "::1", 8080, MIB_TCP_STATE_TIME_WAIT, 1),
         row6("::ffff:127.0.0.2", 50000, kMapped, 8080, MIB_TCP_STATE_ESTAB, 2),
         row6(kMapped, 50000, kMapped, 8080, MIB_TCP_STATE_TIME_WAIT, 3),
+        row6("::1", 50000, "fe80::1", 8080, MIB_TCP_STATE_ESTAB, 4),
+        row6("fe80::1", 50000, "::1", 8080, MIB_TCP_STATE_ESTAB, 5),
+        row6("::", 50000, "::", 8080, MIB_TCP_STATE_ESTAB, 6),
+        row6("::1", 50000, "::1", 8080, MIB_TCP_STATE_ESTAB, kDaemonPid),
         row6(kMapped, 50000, kMapped, 8080, MIB_TCP_STATE_ESTAB, kClientPid),
     };
-    CHECK(connection_owner(rows, 50000, 8080) == kClientPid);
-    CHECK_FALSE(connection_owner(std::span(rows).first(3), 50000, 8080));
+    CHECK(connection_owner(rows, 50000, 8080, IPv4) == kClientPid);
+    CHECK(connection_owner(rows, 50000, 8080, IPv6) == kDaemonPid);
+    CHECK_FALSE(connection_owner(std::span(rows).first(7), 50000, 8080, IPv4));
+    CHECK_FALSE(connection_owner(std::span(rows).first(6), 50000, 8080, IPv6));
 }
 
 TEST_CASE("only an established connection between those ports counts", "[loopback_peer]") {
@@ -203,12 +236,38 @@ TEST_CASE("a real connection from this user is ours, over IPv4 and IPv6", "[loop
                                                               am::pal::LoopbackFamily::IPv4);
         REQUIRE(ours);
         CHECK(*ours);
+        CHECK(am::pal::loopback_peer_is_this_user(server_port, peer_port,
+                                                  am::pal::LoopbackFamily::IPv6) == false);
 
         const auto nobody =
             am::pal::loopback_peer_is_this_user(server_port, 0, am::pal::LoopbackFamily::IPv4);
         REQUIRE(nobody);
         CHECK_FALSE(*nobody);
     }
+}
+
+TEST_CASE("a connection over ::1 is ours on ::1 only", "[loopback_peer]") {
+    const Winsock winsock;
+    REQUIRE(winsock.ok());
+    const Socket server = listen_on_loopback6(0);
+    if (!server.valid()) {
+        WARN("this PC has no ::1");
+        return; // SKIP() needs exceptions
+    }
+    const std::uint16_t server_port = local_port(server);
+    Socket client = connect_to_loopback6(server_port);
+    REQUIRE(client.valid());
+    const Socket accepted(::accept(server.get(), nullptr, nullptr));
+    REQUIRE(accepted.valid());
+    const std::uint16_t peer_port = local_port(client);
+
+    using enum am::pal::LoopbackFamily;
+    CHECK(am::pal::loopback_peer_is_this_user(server_port, peer_port, IPv6) == true);
+    CHECK(am::pal::loopback_peer_is_this_user(server_port, peer_port, IPv4) == false);
+    CHECK(am::pal::loopback_peer_is_this_user(server_port, 0, IPv6) == false);
+
+    client.reset();
+    CHECK(am::pal::loopback_peer_is_this_user(server_port, peer_port, IPv6) == false);
 }
 
 TEST_CASE("a connection that has closed isn't ours", "[loopback_peer]") {

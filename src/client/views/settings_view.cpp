@@ -78,6 +78,8 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
     heading(fonts, "TEXT SIZE");
     draw_text_sizes();
 
+    draw_login_start(fonts);
+
     if (state.has_equalizer) {
         ImGui::Dummy({0.0f, em * 1.2f});
         heading(fonts, "EQUALIZER");
@@ -87,9 +89,13 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
     ImGui::Dummy({0.0f, em * 1.2f});
     heading(fonts, "APPLE ID");
     if (state.has_auth) {
-        dim_text(auth_explanation(state.auth, state.auth_problem));
-        ImGui::Dummy({0.0f, em * 0.3f});
-        auth_chip(state, link);
+        if (state.auth == common::AuthState::SigningIn && sign_in_page_ != nullptr) {
+            sign_in_help(*sign_in_page_, state, link);
+        } else {
+            dim_text(auth_explanation(state.auth, state.auth_problem));
+            ImGui::Dummy({0.0f, em * 0.3f});
+            auth_chip(state, link);
+        }
         draw_auth_problems(state);
     } else {
         dim_text("Checking Apple ID sign-in\xE2\x80\xA6");
@@ -112,6 +118,51 @@ void SettingsView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink
     }
 
     confirm_sign_out(state, link, new_connection);
+}
+
+void SettingsView::read_login_start() { starts_at_login_ = login_start_.enabled(); }
+
+void SettingsView::draw_login_start(const Fonts& fonts) {
+    if (!login_start_.enabled || !login_start_.set) {
+        return;
+    }
+    // Read each time the page opens: the user can also switch it off outside the app.
+    if (login_start_frame_ != ImGui::GetFrameCount() - 1) {
+        login_start_problem_ = {};
+        read_login_start();
+    }
+    login_start_frame_ = ImGui::GetFrameCount();
+    if (!starts_at_login_ && starts_at_login_.error() == std::errc::function_not_supported) {
+        return;
+    }
+    const float em = ImGui::GetFontSize();
+    ImGui::Dummy({0.0f, em * 1.2f});
+    heading(fonts, "START AT LOGIN");
+    dim_text("Starts the player in the background when you log in to this computer. The window "
+             "stays closed, and nothing plays by itself.");
+    ImGui::Dummy({0.0f, em * 0.3f});
+    ImGui::PushID("login start");
+    for (const bool on : {true, false}) {
+        if (chip(on ? "On" : "Off", starts_at_login_ == on)) {
+            const auto changed = login_start_.set(on);
+            login_start_problem_ = changed ? std::error_code{} : changed.error();
+            read_login_start();
+        }
+        ImGui::SameLine(0.0f, em * 0.5f);
+    }
+    ImGui::NewLine();
+    ImGui::PopID();
+    const std::error_code problem =
+        starts_at_login_ ? login_start_problem_ : starts_at_login_.error();
+    if (problem) {
+        const std::string text =
+            (starts_at_login_ ? "Couldn't change it: " : "Couldn't check it: ") + problem.message();
+        ImGui::PushStyleColor(ImGuiCol_Text, palette::kAlert);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(text.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+    }
 }
 
 void SettingsView::draw_auth_problems(const DaemonState& state) const {

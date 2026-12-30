@@ -3,6 +3,7 @@
 #include "client/daemon_link.hpp"
 #include "client/library.hpp"
 #include "client/list_order.hpp"
+#include "client/sign_in_page.hpp"
 #include "client/song_order.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
@@ -62,6 +63,8 @@ class LibraryView {
     [[nodiscard]] bool take_mini_request() { return std::exchange(mini_asked_, false); }
 
     void set_settings(SettingsView* settings) { settings_ = settings; }
+    // Outlives this. Without one, signing in has no Copy address.
+    void set_sign_in_page(SignInPage* page) { sign_in_page_ = page; }
     void set_home(HomeView* home) { home_ = home; }
     // Adds Albums to the side bar, which opens `albums` in the middle. `albums`
     // must outlive the view.
@@ -219,6 +222,7 @@ class LibraryView {
     CoverArt* covers_ = nullptr;
     QueueView* queue_ = nullptr;
     SettingsView* settings_ = nullptr;
+    SignInPage* sign_in_page_ = nullptr;
     bool home_open_ = false;
     bool search_open_ = false;
     bool albums_open_ = false;

@@ -9,6 +9,7 @@
 #include "client/now_playing_text.hpp"
 #include "client/quit_key.hpp"
 #include "client/quit_request.hpp"
+#include "client/sign_in_page.hpp"
 #include "client/start_daemon.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
@@ -60,6 +61,7 @@ constexpr const char* kUsage =
     "\n"
     "  --name NAME           connect to the daemon started with this --name\n"
     "  --vault SERVICE       read the Apple ID sign-in from this keyring entry\n"
+    "  --daemon-only         start the daemon without a window, then quit\n"
     "  --crash-dumps         keep crash dumps in a release build\n"
     "  --frames N            draw N frames, then quit\n"
     "  --print-startup-time  print how long the first frame took\n"
@@ -72,6 +74,7 @@ struct Options {
     std::string vault_service{am::pal::kVaultService};
     bool print_startup_time = false;
     bool crash_dumps = false;
+    bool daemon_only = false;
 };
 
 std::optional<Options> parse_options(int argc, char** argv) {
@@ -99,6 +102,8 @@ std::optional<Options> parse_options(int argc, char** argv) {
             options.print_startup_time = true;
         } else if (arg == "--crash-dumps") {
             options.crash_dumps = true;
+        } else if (arg == am::client::kDaemonOnly) {
+            options.daemon_only = true;
         } else if (arg == "--frames" || arg == "--name" || arg == "--vault") {
             std::fprintf(stderr, "am-ui: %s needs a value\n", argv[i]);
             return std::nullopt;
@@ -270,6 +275,16 @@ int run_window(int argc, char** argv) {
         }
     }
 #endif
+    if (options->daemon_only) {
+        // One that's running already makes the new one quit, which is fine.
+        const auto daemon = am::client::start_daemon_beside_us(AM_DAEMON_FILE, options->daemon_name,
+                                                               options->vault_service);
+        if (!daemon) {
+            std::fprintf(stderr, "am-ui: couldn't start the daemon: %s\n",
+                         daemon.error().message().c_str());
+        }
+        return daemon ? 0 : 1;
+    }
     StartupClock startup{options->print_startup_time, started};
 
     const std::string title = window_title();
@@ -399,6 +414,13 @@ int run_window(int argc, char** argv) {
     library.set_queue(&queue_view);
     am::client::SettingsView settings_view{settings.theme, AM_CLIENT_VERSION, AM_REPO_URL,
                                            settings.text_size};
+    // There's one login entry for each user, so a window with a daemon of its own leaves it alone.
+    if (options->daemon_name == am::pal::kDaemonEndpoint) {
+        settings_view.set_login_start(
+            {.enabled = &am::pal::login_start_enabled, .set = [&options](bool on) {
+                 return am::client::set_login_start(on, AM_CLIENT_FILE, options->vault_service);
+             }});
+    }
     library.set_settings(&settings_view);
     library.open_screen(settings.screen);
     library.set_time_left(settings.time_left);
@@ -410,7 +432,9 @@ int run_window(int argc, char** argv) {
     bool switch_window = false; // to the mini player or back, after the frame
 
     std::uint64_t raises_seen = 0;
-    std::uint64_t sign_in_pages_seen = 0;
+    am::client::SignInPage sign_in_page;
+    library.set_sign_in_page(&sign_in_page);
+    settings_view.set_sign_in_page(&sign_in_page);
 
     am::client::DaemonStarter starter{
         options->frame_limit ? am::client::DaemonStarter::Launch{} : [&options] {
@@ -494,14 +518,20 @@ int run_window(int argc, char** argv) {
             SDL_RaiseWindow(window.get());
             pacer.on_event();
         }
-        if (state.sign_in_page_count != sign_in_pages_seen) {
-            sign_in_pages_seen = state.sign_in_page_count;
-            if (!SDL_OpenURL(state.sign_in_page_url.c_str())) {
-                std::fprintf(stderr,
-                             "am-ui: couldn't open the sign-in page in the browser (%s); "
-                             "`amctl auth sign-in` prints its address\n",
+        if (const auto step = sign_in_page.follow(state);
+            step == am::client::SignInPage::Step::Copy) {
+            if (SDL_SetClipboardText(state.sign_in_page_url.c_str())) {
+                sign_in_page.set_copied();
+            } else {
+                std::fprintf(stderr, "am-ui: couldn't copy the sign-in page's address (%s)\n",
                              SDL_GetError());
             }
+        } else if (step == am::client::SignInPage::Step::Open &&
+                   !SDL_OpenURL(state.sign_in_page_url.c_str())) {
+            std::fprintf(stderr,
+                         "am-ui: couldn't open the sign-in page in the browser (%s); "
+                         "`amctl auth sign-in` prints its address\n",
+                         SDL_GetError());
         }
         // Tick once/s for playback clock, timed notes/volume overlay, and daemon startup checks.
         pacer.set_ticking((connected && state.playback == am::common::PlaybackState::Playing) ||

@@ -5,6 +5,7 @@
 #include "credential_vault.hpp"
 #include "daemon_launch.hpp"
 #include "ipc_channel.hpp"
+#include "login_start.hpp"
 
 #include <expected>
 #include <filesystem>
@@ -51,6 +52,25 @@ start_daemon_beside_us(std::string_view file, const std::string& name,
         return std::unexpected(dir.error());
     }
     return start_daemon(*dir / file, name, vault_service);
+}
+
+// am-ui's option that starts the daemon without a window, and quits. The login entry runs it
+// (#444): a daemon started by itself there would get a console window on Windows.
+inline constexpr std::string_view kDaemonOnly = "--daemon-only";
+
+// Has `window_file`, next to this program, start the daemon at login, or stops that.
+[[nodiscard]] inline std::expected<void, std::error_code>
+set_login_start(bool on, std::string_view window_file, const std::string& vault_service) {
+    if (!on) {
+        return pal::disable_login_start();
+    }
+    const auto dir = pal::executable_dir();
+    if (!dir) {
+        return std::unexpected(dir.error());
+    }
+    std::vector<std::string> args{std::string{kDaemonOnly}};
+    args.append_range(daemon_args(std::string{pal::kDaemonEndpoint}, vault_service));
+    return pal::enable_login_start(*dir / window_file, args);
 }
 
 } // namespace am::client

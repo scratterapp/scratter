@@ -2,6 +2,7 @@
 
 #include "client/now_playing_text.hpp"
 #include "client/song_filter.hpp"
+#include "client/views/auth_chip.hpp"
 #include "client/views/cover_art.hpp"
 #include "client/views/drawing.hpp"
 #include "client/views/volume_input.hpp"
@@ -774,6 +775,10 @@ void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
         return;
     }
     if (state.auth == AuthState::SigningIn) {
+        if (sign_in_page_ != nullptr) {
+            sign_in_help(*sign_in_page_, state, link);
+            return;
+        }
         ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
         ImGui::TextUnformatted("Finish signing in to Apple Music in your browser\xE2\x80\xA6");
         ImGui::PopStyleColor();
