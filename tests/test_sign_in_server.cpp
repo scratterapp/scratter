@@ -1,5 +1,5 @@
 #include "common/app_name.hpp"
-#include "daemon/cef_host/sign_in_server.hpp"
+#include "daemon/browser_host/sign_in_server.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -15,7 +15,6 @@ namespace {
 using am::daemon::base64url;
 using am::daemon::kSignInDoneCsp;
 using am::daemon::kSignInStrictCsp;
-using am::daemon::loopback_client_port;
 using am::daemon::PageEvent;
 using am::daemon::PageEventKind;
 using am::daemon::PageSignIn;
@@ -76,13 +75,168 @@ std::string path_of(std::string_view address) {
 }
 
 std::string load_page(SignInServer& server) {
-    const auto path = path_of(server.new_address(secret_of(1), secret_of(2)));
+    const auto path = path_of(server.new_address(secret_of(1), secret_of(8), secret_of(2)));
     const auto loaded = server.answer(get(path), true, kDeveloperToken, kNonce);
     REQUIRE(loaded.answer.status == 303);
     return cookie_from(loaded.answer);
 }
 
 } // namespace
+
+namespace {
+
+const std::string kNamedHost = std::string(am::common::kAppName) + ".localhost:8080";
+
+SignInRequest on_name(SignInRequest request) {
+    request.host = kNamedHost;
+    return request;
+}
+
+// The second address, once the first has been loaded on 127.0.0.1.
+std::string moved_path(SignInServer& server) {
+    const auto path = path_of(server.new_address(secret_of(1), secret_of(8), secret_of(2)));
+    REQUIRE(server.answer(get(path), true, kDeveloperToken, kNonce).answer.status == 200);
+    return "/" + base64url(secret_of(8));
+}
+
+} // namespace
+
+TEST_CASE("with ::1 the page moves to the app's name (#162)", "[sign_in_server]") {
+    SignInServer server(kPort, true);
+    const auto path = path_of(server.new_address(secret_of(1), secret_of(8), secret_of(2)));
+    const std::string second = "/" + base64url(secret_of(8));
+
+    const auto move = server.answer(get(path), true, kDeveloperToken, kNonce);
+    CHECK(move.answer.status == 200);
+    CHECK_FALSE(header(move.answer, "Set-Cookie"));
+    CHECK_FALSE(header(move.answer, "Location"));
+    CHECK(move.answer.body.contains("named = \"http://" + kNamedHost + "\""));
+    CHECK(move.answer.body.contains("path = \"" + second + "\""));
+    CHECK_FALSE(move.answer.body.contains(kDeveloperToken));
+    CHECK_FALSE(move.answer.body.contains(base64url(secret_of(2))));
+    CHECK(header(move.answer, "Content-Security-Policy") ==
+          "default-src 'none'; script-src 'nonce-" + base64url(kNonce) +
+              "'; style-src 'unsafe-inline'; img-src http://" + kNamedHost +
+              "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+
+    const auto ping = server.answer(on_name(get("/ping")), true, kDeveloperToken, kNonce);
+    CHECK(ping.answer.status == 200);
+    CHECK(ping.answer.content_type == "image/svg+xml");
+    CHECK_FALSE(ping.ended);
+
+    // Not a redirect: the browser wouldn't send the cookie after one from another site.
+    const auto loaded = server.answer(on_name(get(second)), true, kDeveloperToken, kNonce);
+    CHECK(loaded.answer.status == 200);
+    CHECK(loaded.answer.body.contains("content=\"0;url=/\""));
+    CHECK(header(loaded.answer, "Set-Cookie") ==
+          "sign_in_8080=" + base64url(secret_of(2)) +
+              "; Path=/; HttpOnly; SameSite=Strict; Max-Age=600");
+    CHECK_FALSE(loaded.ended);
+    const auto cookie = cookie_from(loaded.answer);
+
+    const auto page = server.answer(on_name(get("/", cookie)), true, kDeveloperToken, kNonce);
+    CHECK(page.answer.status == 200);
+    CHECK(page.answer.body.contains(kDeveloperToken));
+    const std::string origin = "http://" + kNamedHost;
+    auto posted = server.answer(on_name(post_token(cookie, kUserToken, origin)), true,
+                                kDeveloperToken, kNonce);
+    CHECK(posted.answer.status == 200);
+    REQUIRE(posted.ended);
+    CHECK(posted.ended->sign_in == PageSignIn::SignedIn);
+    CHECK(server.answer(on_name(get("/done")), true, kDeveloperToken, kNonce).answer.status == 200);
+}
+
+TEST_CASE("a browser that can't open the name signs in on 127.0.0.1 (#162)", "[sign_in_server]") {
+    SignInServer server(kPort, true);
+    const auto loaded = server.answer(get(moved_path(server)), true, kDeveloperToken, kNonce);
+    CHECK(loaded.answer.status == 200);
+    const auto cookie = cookie_from(loaded.answer);
+    CHECK(server.answer(get("/", cookie), true, kDeveloperToken, kNonce).answer.status == 200);
+    CHECK(server.answer(post_token(cookie), true, kDeveloperToken, kNonce).ended);
+}
+
+TEST_CASE("without ::1 nothing answers to the name (#162)", "[sign_in_server]") {
+    SignInServer server(kPort);
+    const auto cookie = load_page(server); // a redirect, as without the name
+    for (const auto& request : {get("/ping"), get("/", cookie), get("/done")}) {
+        CHECK(server.answer(on_name(request), true, kDeveloperToken, kNonce).answer.status == 403);
+    }
+    CHECK(server.answer(get("/ping"), true, kDeveloperToken, kNonce).answer.status == 404);
+}
+
+TEST_CASE("only the app's exact name is a Host (#162)", "[sign_in_server]") {
+    SignInServer server(kPort, true);
+    const std::string app{am::common::kAppName};
+    for (const std::string& host :
+         {std::string("localhost:8080"), std::string("[::1]:8080"), app + ".localhost",
+          app + ".localhost:8081", app + ".localhost.:8080", "a." + app + ".localhost:8080",
+          app + ".localhost:8080.example.com", std::string{}}) {
+        CAPTURE(host);
+        for (auto request : {get("/ping"), get("/done")}) {
+            request.host = host;
+            CHECK(server.answer(request, true, kDeveloperToken, kNonce).answer.status == 403);
+        }
+    }
+    CHECK(server.answer(on_name(get("/ping")), false, kDeveloperToken, kNonce).answer.status ==
+          403);
+}
+
+TEST_CASE("a cookie and its Origin only work on the host they're from (#162)", "[sign_in_server]") {
+    SignInServer server(kPort, true);
+    const auto cookie = cookie_from(
+        server.answer(on_name(get(moved_path(server))), true, kDeveloperToken, kNonce).answer);
+    const std::string named = "http://" + kNamedHost;
+    CHECK(server.answer(get("/", cookie), true, kDeveloperToken, kNonce).answer.status == 403);
+    for (const auto& request :
+         {post_token(cookie), post_token(cookie, kUserToken, named), on_name(post_token(cookie))}) {
+        const auto refused = server.answer(request, true, kDeveloperToken, kNonce);
+        CHECK(refused.answer.status == 403);
+        CHECK_FALSE(refused.ended);
+    }
+    CHECK(
+        server.answer(on_name(post_token(cookie, kUserToken, named)), true, kDeveloperToken, kNonce)
+            .ended);
+}
+
+TEST_CASE("each address of a move works once (#162)", "[sign_in_server]") {
+    SignInServer server(kPort, true);
+    SECTION("the first isn't taken on the name") {
+        const auto path = path_of(server.new_address(secret_of(1), secret_of(8), secret_of(2)));
+        CHECK(server.answer(on_name(get(path)), true, kDeveloperToken, kNonce).answer.status ==
+              404);
+        CHECK(server.answer(get(path), true, kDeveloperToken, kNonce).answer.status == 200);
+    }
+    SECTION("the second doesn't work before the first") {
+        (void)server.new_address(secret_of(1), secret_of(8), secret_of(2));
+        const auto early = server.answer(on_name(get("/" + base64url(secret_of(8)))), true,
+                                         kDeveloperToken, kNonce);
+        CHECK(early.answer.status == 404);
+        CHECK_FALSE(early.ended);
+    }
+    SECTION("the first again ends it") {
+        (void)moved_path(server);
+        const auto again =
+            server.answer(get("/" + base64url(secret_of(1))), true, kDeveloperToken, kNonce);
+        CHECK(again.answer.status == 410);
+        REQUIRE(again.ended);
+        CHECK(again.ended->sign_in == PageSignIn::Failed);
+    }
+    SECTION("the second again ends it, on either host") {
+        const auto second = moved_path(server);
+        CHECK(server.answer(on_name(get(second)), true, kDeveloperToken, kNonce).answer.status ==
+              200);
+        const auto again = server.answer(get(second), true, kDeveloperToken, kNonce);
+        CHECK(again.answer.status == 410);
+        REQUIRE(again.ended);
+        CHECK(again.ended->sign_in == PageSignIn::Failed);
+    }
+    SECTION("a new address leaves one that is moving alone") {
+        const auto second = moved_path(server);
+        (void)server.new_address(secret_of(3), secret_of(5), secret_of(4));
+        CHECK(server.answer(on_name(get(second)), true, kDeveloperToken, kNonce).answer.status ==
+              200);
+    }
+}
 
 TEST_CASE("base64url writes RFC 4648's examples without padding", "[sign_in_server]") {
     const auto of = [](std::string_view text) {
@@ -101,23 +255,9 @@ TEST_CASE("base64url writes RFC 4648's examples without padding", "[sign_in_serv
     CHECK(base64url(secret_of(0)).size() == 22);
 }
 
-TEST_CASE("only 127.0.0.1 with a port is a loopback client", "[sign_in_server]") {
-    CHECK(loopback_client_port("127.0.0.1:54321") == 54321);
-    CHECK(loopback_client_port("127.0.0.1:1") == 1);
-    CHECK_FALSE(loopback_client_port("127.0.0.1:"));
-    CHECK_FALSE(loopback_client_port("127.0.0.1:0"));
-    CHECK_FALSE(loopback_client_port("127.0.0.1:65536"));
-    CHECK_FALSE(loopback_client_port("127.0.0.1:12x"));
-    CHECK_FALSE(loopback_client_port("127.0.0.1:-5"));
-    CHECK_FALSE(loopback_client_port("127.0.0.10:5"));
-    CHECK_FALSE(loopback_client_port("127.0.0.2:5"));
-    CHECK_FALSE(loopback_client_port("[::1]:5"));
-    CHECK_FALSE(loopback_client_port(""));
-}
-
 TEST_CASE("a sign-in from address to token", "[sign_in_server]") {
     SignInServer server(kPort);
-    const auto address = server.new_address(secret_of(1), secret_of(2));
+    const auto address = server.new_address(secret_of(1), secret_of(8), secret_of(2));
     CHECK(address == std::string(kOrigin) + "/" + base64url(secret_of(1)));
 
     const auto loaded = server.answer(get(path_of(address)), true, kDeveloperToken, kNonce);
@@ -151,7 +291,7 @@ TEST_CASE("a sign-in from address to token", "[sign_in_server]") {
 
 TEST_CASE("every answer says not to keep it and not to send the address on", "[sign_in_server]") {
     SignInServer server(kPort);
-    const auto path = path_of(server.new_address(secret_of(1), secret_of(2)));
+    const auto path = path_of(server.new_address(secret_of(1), secret_of(8), secret_of(2)));
     const auto loaded = server.answer(get(path), true, kDeveloperToken, kNonce);
     REQUIRE(loaded.answer.status == 303);
     CHECK(header(loaded.answer, "Cache-Control") == "no-store");
@@ -290,7 +430,7 @@ TEST_CASE("a refused token leaves the cookie alone", "[sign_in_server]") {
 TEST_CASE("another user's program gets nothing, and doesn't use the address up",
           "[sign_in_server]") {
     SignInServer server(kPort);
-    const auto path = path_of(server.new_address(secret_of(1), secret_of(2)));
+    const auto path = path_of(server.new_address(secret_of(1), secret_of(8), secret_of(2)));
 
     const auto theirs = server.answer(get(path), false, kDeveloperToken, kNonce);
     CHECK(theirs.answer.status == 403);
@@ -308,7 +448,7 @@ TEST_CASE("another user's program gets nothing, and doesn't use the address up",
 
 TEST_CASE("a Host other than 127.0.0.1 and the port is refused", "[sign_in_server]") {
     SignInServer server(kPort);
-    const auto path = path_of(server.new_address(secret_of(1), secret_of(2)));
+    const auto path = path_of(server.new_address(secret_of(1), secret_of(8), secret_of(2)));
     for (const std::string_view host : {"localhost:8080", "127.0.0.1:8081", "127.0.0.1",
                                         "evil.example:8080", "", "127.0.0.1:8080 "}) {
         CAPTURE(host);
@@ -323,7 +463,7 @@ TEST_CASE("a Host other than 127.0.0.1 and the port is refused", "[sign_in_serve
 
 TEST_CASE("an address loaded twice ends the sign-in as failed", "[sign_in_server]") {
     SignInServer server(kPort);
-    const auto path = path_of(server.new_address(secret_of(1), secret_of(2)));
+    const auto path = path_of(server.new_address(secret_of(1), secret_of(8), secret_of(2)));
     REQUIRE(server.answer(get(path), true, kDeveloperToken, kNonce).answer.status == 303);
 
     const auto again = server.answer(get(path), true, kDeveloperToken, kNonce);
@@ -339,12 +479,12 @@ TEST_CASE("an address loaded twice ends the sign-in as failed", "[sign_in_server
 TEST_CASE("a new address replaces one not loaded yet, and loaded pages keep working",
           "[sign_in_server]") {
     SignInServer server(kPort);
-    const auto first = path_of(server.new_address(secret_of(1), secret_of(2)));
+    const auto first = path_of(server.new_address(secret_of(1), secret_of(8), secret_of(2)));
     const auto cookie =
         cookie_from(server.answer(get(first), true, kDeveloperToken, kNonce).answer);
 
-    const auto second = path_of(server.new_address(secret_of(3), secret_of(4)));
-    const auto third = path_of(server.new_address(secret_of(5), secret_of(6)));
+    const auto second = path_of(server.new_address(secret_of(3), secret_of(8), secret_of(4)));
+    const auto third = path_of(server.new_address(secret_of(5), secret_of(8), secret_of(6)));
 
     const auto replaced = server.answer(get(second), true, kDeveloperToken, kNonce);
     CHECK(replaced.answer.status == 404);
@@ -413,7 +553,7 @@ TEST_CASE("a token needs the cookie, the page's Origin and a token", "[sign_in_s
 
 TEST_CASE("anything else is not found", "[sign_in_server]") {
     SignInServer server(kPort);
-    const auto path = path_of(server.new_address(secret_of(1), secret_of(2)));
+    const auto path = path_of(server.new_address(secret_of(1), secret_of(8), secret_of(2)));
     const auto cookie = cookie_from(server.answer(get(path), true, kDeveloperToken, kNonce).answer);
     const std::array<SignInRequest, 7> requests{
         SignInRequest{.method = "POST",
@@ -531,7 +671,7 @@ TEST_CASE("once the token is taken, only the done page is served", "[sign_in_ser
 
 TEST_CASE("an address loaded twice leaves only the done page", "[sign_in_server]") {
     SignInServer server(kPort);
-    const auto path = path_of(server.new_address(secret_of(1), secret_of(2)));
+    const auto path = path_of(server.new_address(secret_of(1), secret_of(8), secret_of(2)));
     const auto cookie = cookie_from(server.answer(get(path), true, kDeveloperToken, kNonce).answer);
     REQUIRE(server.answer(get(path), true, kDeveloperToken, kNonce).ended);
 
@@ -544,9 +684,9 @@ TEST_CASE("an address loaded twice leaves only the done page", "[sign_in_server]
 
 TEST_CASE("a sign-in the host ends serves only the done page", "[sign_in_server]") {
     SignInServer server(kPort);
-    const auto path = path_of(server.new_address(secret_of(1), secret_of(2)));
+    const auto path = path_of(server.new_address(secret_of(1), secret_of(8), secret_of(2)));
     const auto cookie = cookie_from(server.answer(get(path), true, kDeveloperToken, kNonce).answer);
-    const auto waiting = path_of(server.new_address(secret_of(3), secret_of(4)));
+    const auto waiting = path_of(server.new_address(secret_of(3), secret_of(8), secret_of(4)));
     server.end();
 
     CHECK(server.answer(get("/done"), true, kDeveloperToken, kNonce).answer.status == 200);

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "daemon/cef_host/page_events.hpp"
-#include "daemon/cef_host/page_scripts.hpp"
+#include "daemon/browser_host/page_events.hpp"
+#include "daemon/browser_host/page_scripts.hpp"
 
 #include <algorithm>
 #include <cstddef>

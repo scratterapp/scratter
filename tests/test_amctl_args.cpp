@@ -170,11 +170,9 @@ TEST_CASE("every request amctl claims to send has a command that parses", "[amct
     }
 }
 
-TEST_CASE("load takes one of the three test sources", "[amctl]") {
+TEST_CASE("load takes the tone", "[amctl]") {
     using am::common::TrackSource;
     CHECK(parse({"load", "tone"})->source == TrackSource::Tone);
-    CHECK(parse({"load", "clear-film"})->source == TrackSource::ClearFilm);
-    CHECK(parse({"load", "widevine-film"})->source == TrackSource::WidevineFilm);
     CHECK(parse({"load", "tone"})->command == Command::Load);
 
     CHECK_FALSE(parse({"load"}).has_value());
@@ -209,19 +207,19 @@ TEST_CASE("load song takes an Apple Music catalog id", "[amctl]") {
 static_assert(am::amctl::source_name(am::common::TrackSource::Catalog) == "song");
 static_assert(am::amctl::source_name(am::common::TrackSource::None) == "none");
 
-TEST_CASE("the help says the films and songs need CEF", "[amctl]") {
-    CHECK(am::amctl::kUsage.find("(the films and songs need a daemon built with CEF)") !=
+TEST_CASE("the help says the songs need a web view", "[amctl]") {
+    CHECK(am::amctl::kUsage.find("(songs need a daemon built with a web view)") !=
           std::string_view::npos);
 }
 
-TEST_CASE("a refused load or queue says what CEF has to do with it", "[amctl]") {
+TEST_CASE("a refused load or queue says what the browser has to do with it", "[amctl]") {
     using am::amctl::answer_text;
     using am::common::CommandStatus;
     // A load, or a queue that starts something new, is refused NotSupported
-    // by a daemon built without CEF, and Failed when CEF won't start.
+    // by a daemon built without a web view, and Failed when it won't start.
     for (const Command command : {Command::Load, Command::ReplaceQueue}) {
         CHECK(answer_text(command, CommandStatus::NotSupported) ==
-              "this daemon was built without CEF, so it can only play the tone");
+              "this daemon was built without a web view, so it can only play the tone");
         CHECK(answer_text(command, CommandStatus::Failed) ==
               "the daemon couldn't start its browser");
         CHECK(answer_text(command, CommandStatus::Ok) == "ok");
@@ -242,7 +240,7 @@ TEST_CASE("other refusals keep their words", "[amctl]") {
     CHECK(answer_text(Command::AppendToQueue, CommandStatus::Failed) ==
           "the queue would be too long, or the daemon couldn't start its browser");
     CHECK(answer_text(Command::AppendToQueue, CommandStatus::NotSupported) ==
-          "this daemon was built without CEF, so it can only play the tone");
+          "this daemon was built without a web view, so it can only play the tone");
     CHECK(answer_text(Command::QueueNext, CommandStatus::Failed) ==
           "the queue would be too long, or the daemon couldn't start its browser");
     for (const Command command : {Command::QueueRemove, Command::QueueMove, Command::QueuePlay}) {
@@ -316,12 +314,12 @@ TEST_CASE("queue takes test sources and songs, several ids after one song", "[am
     CHECK(replaced->queue_items[2].catalog_id == 0);
     CHECK(replaced->queue_items[3].catalog_id == 7);
 
-    const auto added = parse({"--name", "x", "queue", "add", "clear-film", "widevine-film"});
+    const auto added = parse({"--name", "x", "queue", "add", "tone", "song", "7"});
     REQUIRE(added.has_value());
     CHECK(added->command == Command::AppendToQueue);
     REQUIRE(added->queue_items.size() == 2);
-    CHECK(added->queue_items[0].source == TrackSource::ClearFilm);
-    CHECK(added->queue_items[1].source == TrackSource::WidevineFilm);
+    CHECK(added->queue_items[0].source == TrackSource::Tone);
+    CHECK(added->queue_items[1].source == TrackSource::Catalog);
 
     CHECK(parse({"queue"})->queue_items.empty());
 }
@@ -494,7 +492,7 @@ TEST_CASE("a refused sign-in or sign-out says the one reason for it (#189)", "[a
     // The other answers don't depend on where sign-in stands.
     const AuthStatusBody checking{.state = AuthState::Checking, .problem = {}, .reserved = {}};
     CHECK(auth_refusal_text(AuthAction::SignIn, CommandStatus::NotSupported, checking) ==
-          "this daemon was built without CEF, so it can't serve the sign-in page");
+          "this daemon was built without a web view, so it can't serve the sign-in page");
     CHECK(auth_refusal_text(AuthAction::SignOut, CommandStatus::BadRequest, checking) ==
           "the daemon didn't understand the request");
 }

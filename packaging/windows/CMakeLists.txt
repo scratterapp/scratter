@@ -102,9 +102,8 @@ am_add_notice("Noto Sans and Noto Serif" "${fonts}/Noto-OFL.txt")
 am_add_notice("Twemoji" "${fonts}/Twemoji-LICENSE.txt")
 am_add_notice("Apache License 2.0, for Twemoji's font" "${licenses}/Apache-2.0.txt")
 
-# Release only, since debug needs Visual Studio's runtime; not with CEF, whose files aren't
-# packaged.
-if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT AM_WITH_CEF)
+# Release only, since debug needs Visual Studio's runtime.
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
     find_program(AM_ISCC ISCC
         PATHS "$ENV{LOCALAPPDATA}/Programs/Inno Setup 6" "$ENV{ProgramFiles\(x86\)}/Inno Setup 6"
         DOC "Inno Setup's compiler, for the installer target")

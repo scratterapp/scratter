@@ -86,7 +86,7 @@ jobs:
           foreach ($file in 'scratterd.exe', 'am-ui.exe', 'LICENSE.txt', 'LEGAL.md', 'THIRD_PARTY_NOTICES.txt') {
             if (-not (Test-Path "$app/$file")) { throw "The installer left out $file" }
           }
-          $strays = Get-ChildItem $app -Recurse -Include *widevine*, libcef*, *.p8, *.token
+          $strays = Get-ChildItem $app -Recurse -Include *widevine*, *.p8, *.token
           if ($strays) { throw "These must never ship: $strays" }
           Invoke-Program "$app/am-ui.exe" '--frames', '5'
           Invoke-Program "$app/unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
@@ -109,6 +109,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: docs # the notes take a text from here
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-installer
@@ -123,7 +127,11 @@ jobs:
           An unofficial Apple Music player, not made or endorsed by Apple. You need an Apple Music subscription to play whole songs.
 
           **Windows:** download the installer below and run it. It isn't signed, so Windows warns about it first. `SHA256SUMS.txt` has its checksum.
+
+          **Linux:** Scratter plays through your distribution's QtWebEngine, so you get browser fixes only as fast as your distribution ships them.
           EOF
+          # The old sign-in text, for the betas and 0.1.0: what follows the --- in that file.
+          sed '1,/^---$/d' docs/old-sign-in-copies.md >> notes.md
           flags=(--draft --verify-tag --generate-notes)
           case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* "${flags[@]}" \

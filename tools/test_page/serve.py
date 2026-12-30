@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
-"""Serves the daemon's built-in pages to an ordinary browser.
+"""Serves the daemon's built-in player page to an ordinary browser.
 
-The daemon's pages (src/daemon/cef_host/test_film_page.hpp and
-player_page.hpp) only exist inside the daemon, at https://player.invalid. This
-copies them out of those files and serves them on http://localhost:8000, so a
-browser such as Helium can run the exact same pages. For the film, its console
-shows the same "license request: ..." lines to compare with the daemon's
-(issue #21). Browsers only allow DRM on secure origins, and localhost counts as
-one.
+The page (src/daemon/browser_host/player_page.hpp) only exists inside the
+daemon, at https://player.invalid. This copies it out of that file and serves it
+on http://localhost:8000, so a browser such as Helium can run the exact same
+page. Browsers only allow DRM on secure origins, and localhost counts as one.
 
     python3 tools/test_page/serve.py
 
-then open http://localhost:8000/test-film.html (add ?clear for the
-unencrypted copy), or http://localhost:8000/player.html for Apple Music. On the
-player page, click the page once (browsers only play sound after a click),
-then call what the daemon would, in the browser's console:
+then open http://localhost:8000/player.html, click the page once (browsers only
+play sound after a click), and call what the daemon would, in the browser's
+console:
 
     amConfigure('<developer token>')    wait for am:ready
     amLoad('1440833098', '1')           then amPause(), amSeek(10), amPlay(), amStop()
@@ -28,10 +24,7 @@ import re
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-PAGES = {
-    "test-film.html": ROOT / "src/daemon/cef_host/test_film_page.hpp",
-    "player.html": ROOT / "src/daemon/cef_host/player_page.hpp",
-}
+PAGE = ROOT / "src/daemon/browser_host/player_page.hpp"
 PORT = 8000
 
 
@@ -51,13 +44,12 @@ def page_html(header):
 
 def main():
     folder = pathlib.Path(tempfile.mkdtemp(prefix="scratter-page-"))
-    for name, header in PAGES.items():
-        (folder / name).write_text(page_html(header))
+    (folder / "player.html").write_text(page_html(PAGE))
 
     def handler(*args, **kwargs):
         return http.server.SimpleHTTPRequestHandler(*args, directory=str(folder), **kwargs)
 
-    print(f"open http://localhost:{PORT}/test-film.html or http://localhost:{PORT}/player.html "
+    print(f"open http://localhost:{PORT}/player.html "
           "in the browser, then its console (Ctrl+Shift+J). Ctrl-C stops this.")
     with http.server.ThreadingHTTPServer(("127.0.0.1", PORT), handler) as server:
         try:

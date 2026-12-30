@@ -1,20 +1,15 @@
-// Chromium aborts when neither user namespaces nor a setuid chrome-sandbox work (#144), so make the
-// same check first.
+// Chromium aborts when its sandbox can't start (#144), so make the same check first.
 
-#include "browser_files.hpp"
 #include "pal/linux/browser_sandbox_internal.hpp"
-
-#include "common/app_name.hpp"
 
 #include <array>
 #include <cerrno>
-#include <cstdlib>
+#include <string>
 #include <string_view>
 
 #include <fcntl.h>
 #include <linux/capability.h>
 #include <sched.h>
-#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -35,11 +30,6 @@ bool write_file(const char* path, std::string_view text) {
     const long written = ::syscall(SYS_write, fd, text.data(), text.size());
     ::syscall(SYS_close, fd);
     return written == static_cast<long>(text.size());
-}
-
-std::string ways_out() {
-    return "allow unprivileged user namespaces, or start " + std::string(common::kDaemonName) +
-           " with --no-sandbox (docs/CEF.md, \"The sandbox\")";
 }
 
 } // namespace
@@ -81,58 +71,6 @@ bool user_namespaces_work() {
     return waited == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-std::filesystem::path setuid_helper(const std::filesystem::path& exe_dir) {
-    std::error_code error;
-    auto next_to_us = exe_dir / "chrome-sandbox";
-    if (std::filesystem::exists(next_to_us, error)) {
-        return next_to_us;
-    }
-    struct stat self{};
-    if (::stat("/proc/self/exe", &self) == 0 && self.st_uid == ::getuid()) {
-        if (const char* devel = std::getenv("CHROME_DEVEL_SANDBOX"); devel != nullptr) {
-            return devel;
-        }
-    }
-    return {};
-}
-
-std::expected<void, std::string> check(bool user_namespaces, const std::filesystem::path& helper) {
-    if (user_namespaces) {
-        return {};
-    }
-    const std::string start = "Chromium's sandbox can't start here: this system doesn't let " +
-                              std::string(common::kDaemonName) + " make user namespaces, ";
-    if (helper.empty()) {
-        return std::unexpected(start +
-                               "and there's no chrome-sandbox next to it to use instead. "
-                               "To fix it, " +
-                               ways_out());
-    }
-    struct stat st{};
-    if (::stat(helper.c_str(), &st) != 0) {
-        return std::unexpected(start + "and its chrome-sandbox, " + helper.string() +
-                               ", is missing. To fix it, " + ways_out());
-    }
-    // The same test as Chromium's SetuidSandboxHost::PrependWrapper().
-    const bool set_up = ::access(helper.c_str(), X_OK) == 0 && st.st_uid == 0 &&
-                        (st.st_mode & S_ISUID) != 0 && (st.st_mode & S_IXOTH) != 0;
-    if (!set_up) {
-        return std::unexpected(start + "and its chrome-sandbox, " + helper.string() +
-                               ", isn't owned by root with mode 4755. To fix it, run `sudo chown "
-                               "root:root " +
-                               helper.string() + " && sudo chmod 4755 " + helper.string() + "`, " +
-                               ways_out());
-    }
-    return {};
-}
-
 } // namespace linux_sandbox
-
-std::expected<void, std::string> check_browser_sandbox(const std::filesystem::path& exe_dir) {
-    if (linux_sandbox::user_namespaces_work()) {
-        return {};
-    }
-    return linux_sandbox::check(false, linux_sandbox::setuid_helper(exe_dir));
-}
 
 } // namespace am::pal

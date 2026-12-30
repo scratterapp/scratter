@@ -1,3 +1,5 @@
+// Stands in for the web view in a Linux build without QtWebEngine.
+
 #include "daemon/browser_host.hpp"
 
 namespace am::daemon {
@@ -6,8 +8,8 @@ struct BrowserHost::Impl {};
 
 std::expected<BrowserHost, std::string> BrowserHost::start(const BrowserHostOptions&,
                                                            audio::AudioPath&) {
-    return std::unexpected("this daemon was built without CEF. Build it with the linux-cef "
-                           "preset (or -DAM_WITH_CEF=ON), see docs/CEF.md");
+    return std::unexpected("this daemon was built without a web view. Build it with "
+                           "-DAM_WITH_QTWEBENGINE=ON, see docs/PLAYER.md");
 }
 
 BrowserHost::BrowserHost(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
@@ -16,8 +18,6 @@ BrowserHost& BrowserHost::operator=(BrowserHost&&) noexcept = default;
 BrowserHost::~BrowserHost() = default;
 
 void BrowserHost::set_state(common::PlaybackState) {}
-
-void BrowserHost::load_film(bool) {}
 
 bool BrowserHost::set_developer_token(std::string&&) { return false; }
 
@@ -48,8 +48,6 @@ std::vector<PageEvent> BrowserHost::take_page_events() { return {}; }
 void BrowserHost::seek(std::chrono::microseconds) {}
 
 bool BrowserHost::built_in() noexcept { return false; }
-
-bool BrowserHost::plays_films() noexcept { return false; }
 
 std::chrono::milliseconds BrowserHost::audio_target() noexcept { return audio::AudioPath::kTarget; }
 
