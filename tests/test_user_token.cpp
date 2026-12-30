@@ -10,6 +10,7 @@
 #include <expected>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -508,14 +509,14 @@ TEST_CASE("a UserToken that goes away first never touches the reactor", "[user-t
 }
 
 TEST_CASE("the keyring's sign-in round-trips under a throwaway service", "[user-token]") {
-    const std::string service = std::string(am::pal::kVaultService) + "-test-user-token";
+    const std::string service = std::string(am::pal::kVaultService) + "-test-user-token-" +
+                                std::to_string(std::random_device{}());
     auto vault = am::pal::CredentialVault::open(service);
     if (!vault) {
         CHECK(vault.error() == std::errc::function_not_supported);
         WARN("no password store here (" << vault.error().message() << "), skipping");
         return;
     }
-    REQUIRE(vault->remove(am::pal::kMusicUserTokenSecret).has_value());
     CHECK(am::daemon::read_saved_user_token(service).state == AuthState::SignedOut);
 
     REQUIRE(vault->store(am::pal::kMusicUserTokenSecret, "user-token").has_value());
