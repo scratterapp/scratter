@@ -97,7 +97,8 @@ set(AM_TESTS
 
 # Platform-specific tests. test_epoll_reactor, test_pipewire_sink and
 # test_unix_seqpacket_ipc are Linux-only, and so is test_mpris_controls, which
-# talks D-Bus to the MPRIS code. test_browser_files checks where the
+# talks D-Bus to the MPRIS code. test_status_notifier plays the desktop's tray
+# on a private D-Bus bus. test_browser_files checks where the
 # browser's files are and that its sandbox can start, test_secret_vault plays a
 # broken keyring on a private D-Bus bus,
 # test_device_reservation plays WirePlumber holding a sound card on one, and
@@ -112,7 +113,7 @@ if(LINUX)
     list(APPEND AM_TESTS test_epoll_reactor test_pipewire_sink test_alsa_sink test_device_reservation
          test_unix_seqpacket_ipc test_mpris_controls test_browser_files test_secret_vault
          test_signalfd_shutdown test_posix_shm test_launch_ui test_flag_bits test_loopback_peer_linux
-         test_tray_icon_none test_daemon_launch
+         test_status_notifier test_daemon_launch
          test_loopback_listener_linux test_settings_files test_crash_dumps_linux test_alsa_recovery
          test_qt_web_view_proxy test_login_start)
 endif()
@@ -210,6 +211,8 @@ endif()
 if(LINUX)
     # Plays the desktop's side of D-Bus with sd-bus directly.
     target_link_libraries(test_mpris_controls PRIVATE PkgConfig::LIBSYSTEMD)
+    # And the desktop's tray, the same way.
+    target_link_libraries(test_status_notifier PRIVATE PkgConfig::LIBSYSTEMD)
     # Plays a sound card's owner (WirePlumber) over D-Bus with sd-bus.
     target_link_libraries(test_device_reservation PRIVATE PkgConfig::LIBSYSTEMD)
     # Plays a sound card that breaks, in place of alsa-lib's playback calls.
