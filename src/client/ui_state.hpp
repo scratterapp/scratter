@@ -132,6 +132,8 @@ struct DaemonState {
     // The address works once, so never show or log it (spec 3.3.3).
     std::string sign_in_page_url;
     std::uint64_t sign_in_page_count = 0;
+    // This window asked for an address that hasn't come yet.
+    bool sign_in_page_due = false;
 
     bool operator==(const DaemonState&) const = default;
 };

@@ -5,6 +5,7 @@
 
 #include <bit>
 #include <cstdint>
+#include <cstdio>
 #include <array>
 #include <format>
 #include <string>
@@ -21,6 +22,7 @@ namespace {
 using am::pal::linux_tcp::connection_owner;
 using am::pal::linux_tcp::loopback_v4;
 using am::pal::linux_tcp::loopback_v4_mapped;
+using am::pal::linux_tcp::loopback_v6;
 
 constexpr std::string_view kHeader =
     "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
@@ -123,19 +125,27 @@ Fd connect_to(std::uint16_t port, bool ipv6) {
 
 } // namespace
 
-TEST_CASE("127.0.0.1 is written the way the kernel prints it", "[loopback_peer]") {
+TEST_CASE("127.0.0.1 and ::1 are written the way the kernel prints them", "[loopback_peer]") {
     if constexpr (std::endian::native == std::endian::little) {
         CHECK(loopback_v4() == "0100007F");
         CHECK(loopback_v4_mapped() == "00000000"
                                       "00000000"
                                       "FFFF0000"
                                       "0100007F");
+        CHECK(loopback_v6() == "00000000"
+                               "00000000"
+                               "00000000"
+                               "01000000");
     } else {
         CHECK(loopback_v4() == "7F000001");
         CHECK(loopback_v4_mapped() == "00000000"
                                       "00000000"
                                       "0000FFFF"
                                       "7F000001");
+        CHECK(loopback_v6() == "00000000"
+                               "00000000"
+                               "00000000"
+                               "00000001");
     }
 }
 
@@ -145,10 +155,20 @@ TEST_CASE("the owner of the client's side is found, not the server's", "[loopbac
     CHECK(connection_owner(text, loopback_v4(), 8080, 50000) == 1000U);
 }
 
-TEST_CASE("the same lines in tcp6 are found by the mapped address", "[loopback_peer]") {
-    const auto text = table(loopback_v4_mapped(), 1001, 1000);
-    CHECK(connection_owner(text, loopback_v4_mapped(), 50000, 8080) == 1001U);
-    CHECK_FALSE(connection_owner(text, loopback_v4(), 50000, 8080));
+TEST_CASE("in tcp6, ::1 and the mapped 127.0.0.1 are never taken for each other",
+          "[loopback_peer]") {
+    const auto mapped = table(loopback_v4_mapped(), 1001, 1000);
+    CHECK(connection_owner(mapped, loopback_v4_mapped(), 50000, 8080) == 1001U);
+    CHECK_FALSE(connection_owner(mapped, loopback_v4(), 50000, 8080));
+    CHECK_FALSE(connection_owner(mapped, loopback_v6(), 50000, 8080));
+
+    const auto ipv6 = table(loopback_v6(), 1002, 1000);
+    CHECK(connection_owner(ipv6, loopback_v6(), 50000, 8080) == 1002U);
+    CHECK_FALSE(connection_owner(ipv6, loopback_v4_mapped(), 50000, 8080));
+
+    const std::string one_end =
+        std::string(kHeader) + line(loopback_v6(), 50000, loopback_v4_mapped(), 8080, "01", 1000);
+    CHECK_FALSE(connection_owner(one_end, loopback_v6(), 50000, 8080));
 }
 
 TEST_CASE("only an established connection between those ports counts", "[loopback_peer]") {
@@ -161,27 +181,45 @@ TEST_CASE("only an established connection between those ports counts", "[loopbac
     CHECK_FALSE(connection_owner(text, lo, 50000, 8080));
 }
 
-TEST_CASE("lines that can't be read are skipped", "[loopback_peer]") {
-    const auto lo = loopback_v4();
-    CHECK_FALSE(connection_owner("", lo, 50000, 8080));
-    CHECK_FALSE(connection_owner(kHeader, lo, 50000, 8080));
-    CHECK_FALSE(connection_owner(line(lo, 50000, lo, 8080, "01", 1000), lo, 50000, 8080));
+TEST_CASE("a table with a line that can't be read names nobody", "[loopback_peer]") {
+    for (const auto& lo : {loopback_v4(), loopback_v6()}) {
+        CAPTURE(lo);
+        CHECK_FALSE(connection_owner("", lo, 50000, 8080));
+        CHECK_FALSE(connection_owner(kHeader, lo, 50000, 8080));
+        CHECK_FALSE(connection_owner(line(lo, 50000, lo, 8080, "01", 1000), lo, 50000, 8080));
 
-    const std::string cut = std::string(kHeader) + "   0: " + lo + ":C350 " + lo + ":1F90 01\n";
-    const std::string bad_uid =
-        std::string(kHeader) + std::format("   0: {0}:C350 {0}:1F90 01 0:0 0:0 0 10x0 0\n", lo);
-    const std::string bad_port =
-        std::string(kHeader) + std::format("   0: {0}:1C350 {0}:1F90 01 0:0 0:0 0 1000 0\n", lo);
-    CHECK_FALSE(connection_owner(cut, lo, 50000, 8080));
-    CHECK_FALSE(connection_owner(bad_uid, lo, 50000, 8080));
-    CHECK_FALSE(connection_owner(bad_port, lo, 50000, 8080));
+        std::string good = std::string(kHeader) + line(lo, 50000, lo, 8080, "01", 1000);
+        const std::string cut = std::format("   0: {0}:C350 {0}:1F90 01\n", lo);
+        const std::string bad_uid =
+            std::format("   0: {0}:C350 {0}:1F90 01 0:0 0:0 0 10x0 0\n", lo);
+        const std::string bad_port =
+            std::format("   0: {0}:1C350 {0}:1F90 01 0:0 0:0 0 1000 0\n", lo);
+        for (const auto& bad : {cut, bad_uid, bad_port}) {
+            CAPTURE(bad);
+            CHECK(connection_owner(std::string(kHeader) + bad, lo, 50000, 8080).error() ==
+                  std::errc::bad_message);
+            CHECK(connection_owner(good + bad, lo, 50000, 8080).error() == std::errc::bad_message);
+        }
 
-    std::string good = cut + line(lo, 50000, lo, 8080, "01", 1000);
-    good.pop_back();
-    CHECK(connection_owner(good, lo, 50000, 8080) == 1000U);
+        good.pop_back();
+        CHECK(connection_owner(good, lo, 50000, 8080) == 1000U);
+    }
 }
 
-TEST_CASE("a real connection from this user is ours, over IPv4 and IPv6", "[loopback_peer]") {
+TEST_CASE("two owners of one connection are a refusal, the same one twice isn't",
+          "[loopback_peer]") {
+    for (const auto& lo : {loopback_v4(), loopback_v6()}) {
+        CAPTURE(lo);
+        const std::string once = std::string(kHeader) + line(lo, 50000, lo, 8080, "01", 1000);
+        CHECK(connection_owner(once + line(lo, 50000, lo, 8080, "01", 1001), lo, 50000, 8080)
+                  .error() == std::errc::bad_message);
+        // The kernel can list a line again if a connection opens while the table is read.
+        CHECK(connection_owner(once + line(lo, 50000, lo, 8080, "01", 1000), lo, 50000, 8080) ==
+              1000U);
+    }
+}
+
+TEST_CASE("a real 127.0.0.1 connection from this user is ours only as IPv4", "[loopback_peer]") {
     const Fd server = listen_on_loopback();
     REQUIRE(server.get() >= 0);
     const std::uint16_t server_port = local_port(server.get());
@@ -201,12 +239,39 @@ TEST_CASE("a real connection from this user is ours, over IPv4 and IPv6", "[loop
                                                               am::pal::LoopbackFamily::IPv4);
         REQUIRE(ours);
         CHECK(*ours);
+        CHECK(am::pal::loopback_peer_is_this_user(server_port, peer_port,
+                                                  am::pal::LoopbackFamily::IPv6) == false);
 
         const auto nobody = am::pal::loopback_peer_is_this_user(
             server_port, static_cast<std::uint16_t>(peer_port + 1), am::pal::LoopbackFamily::IPv4);
         REQUIRE(nobody);
         CHECK_FALSE(*nobody);
     }
+}
+
+TEST_CASE("a real ::1 connection from this user is ours only as IPv6", "[loopback_peer]") {
+    const Fd server(::socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    sockaddr_in6 address{};
+    address.sin6_family = AF_INET6;
+    address.sin6_addr = in6addr_loopback;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): bind() takes a sockaddr*
+    if (::bind(server.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
+        std::puts("AM_TEST_SKIPPED: this PC has no ::1");
+        return;
+    }
+    REQUIRE(::listen(server.get(), 4) == 0);
+    const std::uint16_t server_port = local_port(server.get());
+    address.sin6_port = htons(server_port);
+    const Fd client(::socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): connect() takes a sockaddr*
+    REQUIRE(::connect(client.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) ==
+            0);
+    const std::uint16_t peer_port = local_port(client.get());
+
+    using am::pal::loopback_peer_is_this_user;
+    using am::pal::LoopbackFamily;
+    CHECK(loopback_peer_is_this_user(server_port, peer_port, LoopbackFamily::IPv6) == true);
+    CHECK(loopback_peer_is_this_user(server_port, peer_port, LoopbackFamily::IPv4) == false);
 }
 
 TEST_CASE("a connection that has closed isn't ours", "[loopback_peer]") {

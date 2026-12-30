@@ -60,8 +60,7 @@ class LoopbackListener {
     [[nodiscard]] std::uint16_t port() const noexcept;
 
     // Whether it has ::1 too. If not, never send a browser to a *.localhost name: it may try ::1
-    // first, where another user's program could answer. False until the platform's half of #162 is
-    // written.
+    // first, where another user's program could answer.
     [[nodiscard]] bool has_ipv6() const noexcept;
 
     // Any address but 127.0.0.1 or ::1 is closed unread: a program connecting from 127.0.0.2 with a
