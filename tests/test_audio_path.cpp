@@ -1245,7 +1245,7 @@ TEST_CASE("after a switch, a page that's already silent is let in at once", "[au
 }
 
 TEST_CASE("a silence wait set while paused starts counting once it plays", "[audio_path]") {
-    // As a CEF seek sets it (#534): what's sent during the pause mustn't use the wait up.
+    // As a switch while paused sets it: what's sent during the pause mustn't use the wait up.
     auto audio = std::make_unique<AudioPath>(kRate);
     audio->set_state(PlaybackState::Paused);
     audio->let_page_write(false);
@@ -1275,24 +1275,9 @@ TEST_CASE("after a switch, a page that never goes silent is let in after the wai
     CHECK(audio->dropped_frames() == 0);
 }
 
-TEST_CASE("after a switch, a new audio stream is let in at once", "[audio_path]") {
-    auto audio = waiting_for_silence();
-    audio->page_stream_started();
-    CHECK(dropped_before_written(*audio, 0.5f) == 0);
-}
-
 TEST_CASE("let_page_write(true) lets a page in at once, whatever it sends", "[audio_path]") {
     auto audio = waiting_for_silence();
     audio->let_page_write(false);
     audio->let_page_write(true);
     CHECK(dropped_before_written(*audio, 0.5f) == 0);
-}
-
-TEST_CASE("a page shut out isn't let in by a new audio stream", "[audio_path]") {
-    auto audio = std::make_unique<AudioPath>(kRate);
-    audio->let_page_write(false);
-    audio->page_stream_started();
-    std::vector<float> packet(AudioPath::kPacketFrames, 0.5f);
-    const float* channels[] = {packet.data(), packet.data()};
-    CHECK(audio->write_planar(channels, packet.size()) == 0);
 }

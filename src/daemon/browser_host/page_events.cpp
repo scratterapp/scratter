@@ -1,9 +1,9 @@
-#include "daemon/cef_host/page_events.hpp"
+#include "daemon/browser_host/page_events.hpp"
 
 #include "common/https_url.hpp"
 #include "common/ipc_messages.hpp"
-#include "daemon/cef_host/page_policy.hpp"
-#include "daemon/cef_host/page_scripts.hpp"
+#include "daemon/browser_host/page_policy.hpp"
+#include "daemon/browser_host/page_scripts.hpp"
 
 #include <simdjson.h>
 

@@ -346,7 +346,7 @@ TEST_CASE("a client is looked up in its own address family", "[sign_in_page_host
     }
 }
 
-TEST_CASE("a sign-in from address to token, served without CEF", "[sign_in_page_host]") {
+TEST_CASE("a sign-in from address to token, served by the page host", "[sign_in_page_host]") {
     SignIn sign_in;
     const std::string cookie = sign_in.load();
     const std::string page = sign_in.get("/", cookie);
@@ -414,7 +414,8 @@ TEST_CASE("only this user's programs are read from", "[sign_in_page_host]") {
     CHECK(sign_in.get(path).starts_with("HTTP/1.1 303 "));
 }
 
-TEST_CASE("an address loaded twice ends the sign-in, served without CEF", "[sign_in_page_host]") {
+TEST_CASE("an address loaded twice ends the sign-in, served by the page host",
+          "[sign_in_page_host]") {
     SignIn sign_in;
     const std::string path = sign_in.new_path();
     CHECK(sign_in.get(path).starts_with("HTTP/1.1 303 "));

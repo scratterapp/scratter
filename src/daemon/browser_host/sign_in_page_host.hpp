@@ -1,12 +1,12 @@
 #pragma once
 
-// One sign-in page without CEF (#289, spec 3.3.3), served on its own thread. push() is called
+// One sign-in page (#289, spec 3.3.3), served on its own thread. push() is called
 // without the lock and must be thread safe. Who connected is checked before a byte is read, and
 // each client has a deadline.
 
-#include "daemon/cef_host/page_events.hpp"
-#include "daemon/cef_host/sign_in_http.hpp"
-#include "daemon/cef_host/sign_in_server.hpp"
+#include "daemon/browser_host/page_events.hpp"
+#include "daemon/browser_host/sign_in_http.hpp"
+#include "daemon/browser_host/sign_in_server.hpp"
 #include "loopback_peer.hpp"
 #include "net/developer_token.hpp"
 

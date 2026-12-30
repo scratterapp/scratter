@@ -20,10 +20,6 @@ class ShutdownSignal {
     [[nodiscard]] static std::expected<ShutdownSignal, std::error_code> watch(Reactor& reactor,
                                                                               Callback on_shutdown);
 
-    // Takes the signals back from a library that caught them since watch(): Chromium on Windows
-    // adds a console handler that kills the process on the spot.
-    [[nodiscard]] std::expected<void, std::error_code> reclaim();
-
     // Destroy before the reactor, not from inside its own callback.
     ~ShutdownSignal();
     ShutdownSignal(ShutdownSignal&&) noexcept;

@@ -1,6 +1,5 @@
 #include "common/app_name.hpp"
-#include "daemon/cef_host/player_page.hpp"
-#include "daemon/cef_host/test_film_page.hpp"
+#include "daemon/browser_host/player_page.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -18,7 +17,7 @@ namespace {
 
 } // namespace
 
-static_assert(kPlayerUrl.starts_with(kTestFilmOrigin));
+static_assert(kPlayerUrl.starts_with("https://player.invalid/"));
 static_assert(kPlayerPage.starts_with("<!doctype html>"));
 static_assert(page_has("https://js-cdn.music.apple.com/musickit/v3/musickit.js"));
 

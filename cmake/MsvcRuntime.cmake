@@ -1,7 +1,7 @@
 # Links the VC++ runtime into release builds (#408), since Windows lacks its DLLs. Must come before
 # any target.
 
-if(NOT MSVC OR AM_WITH_CEF)
+if(NOT MSVC)
     return()
 endif()
 

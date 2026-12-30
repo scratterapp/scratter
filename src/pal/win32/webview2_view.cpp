@@ -175,7 +175,6 @@ std::wstring browser_arguments(const WebView::Options& options) {
     return widen(line);
 }
 
-// Separate from CEF's profile dir because two browsers can't share one.
 std::expected<std::filesystem::path, std::error_code> app_data_dir() {
     PWSTR raw = nullptr;
     const HRESULT hr =

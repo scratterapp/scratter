@@ -36,11 +36,9 @@ These have to be settled before the first public binary.
 - [ ] **The release has no AAC decoder in it, or its patents are licensed.** AAC is
   covered by patents, so the aim is not to ship a decoder at all. Robbie and Kero
   both sign this off before the first release.
-  - **Windows:** the system's WebView2 decodes the songs (#200). The installer has no CEF.
+  - **Windows:** the system's WebView2 decodes the songs (#200).
   - **Linux:** the plan is the system's QtWebEngine (#426), which comes from the
     distribution's own packages. We don't bundle it.
-  - **Never our CEF build.** It turns on Chromium's AAC decoder (spec 3.1.1), so a
-    release that carries it needs a patent license first.
   - **A Flatpak is a separate decision.** Flathub's QtWebEngine base has an AAC
     decoder in it, and the Flatpak would hand that out.
 - [ ] **Apple's terms are accounted for.** The developer token comes from our own
@@ -130,10 +128,6 @@ The October 2026 security audit found these.
 - [ ] **The browser gets security updates.** WebView2 updates itself, and on Linux the
   distribution updates QtWebEngine. Say in the release notes that Linux users get
   browser fixes only as fast as their distribution ships them.
-- [ ] **CEF is current**, if a release ever carries it. It's built from the newest stable
-  CEF branch, at most two weeks behind Chrome's latest security update, and the
-  release notes name the version. Chromium fixes security bugs every week or
-  two, so plan to put out a new build after each Chrome security release.
 - [x] **The GPU decision is made.** We keep what each browser does. Robbie and Kero both
   agreed on 2026-12-25.
   - **Windows:** WebView2 runs its GPU and audio code in processes of its own, never in ours.
@@ -142,14 +136,12 @@ The October 2026 security audit found these.
     and the page shows nothing, so the only drawing is a blank page in software, and only
     Apple's code runs in that page. Moving it out would take a program of our own between the
     daemon and Qt.
-  - **CEF** does the same by our choice (`--in-process-gpu`, and `AudioServiceOutOfProcess`
-    off, about 75 MB saved). It isn't released.
 - [ ] **The browser is fenced in.** The page may only navigate to Apple's
   hosts (no `file://`), popups are blocked or limited to Apple's sign-in,
   permission requests are refused except what Widevine needs, there are no
   downloads, no remote debugging port and no `--ignore-certificate-errors`.
 - [ ] **No secrets in logs.** Only expected lines from the page's console reach
-  the daemon's log, and a full session's log (daemon, `cef.log`) doesn't contain
+  the daemon's log, and a full session's log doesn't contain
   the Music-User-Token or the developer token.
 - [x] **Network code is strict.** libcurl verifies TLS certificates, only talks
   to Apple's hosts, and has timeouts and size limits; the JSON parser in
@@ -175,7 +167,7 @@ The October 2026 security audit found these.
 
 ## Last checks
 
-- [ ] No credentials, tokens, keys, CEF binaries or Widevine files anywhere in the
+- [ ] No credentials, tokens, keys, browser binaries or Widevine files anywhere in the
   release or the repo history (`.gitignore` covers the usual names; check anyway).
   The history was clean on 2026-12-25: gitleaks over every branch and pull request found only
   the tests' made-up tokens, and no version of any file is a Windows or Linux program or

@@ -64,7 +64,14 @@ function makeEnvironment({ top = true, contextRate = null, contextState = 'runni
     let lastTimer = 0;
 
     class HTMLMediaElement {
-        constructor() { this.paused = true; this.listeners = {}; this.crossOrigin = null; this.loads = []; }
+        constructor() {
+            this.paused = true;
+            this.ended = false;
+            this.readyState = 0;
+            this.listeners = {};
+            this.crossOrigin = null;
+            this.loads = [];
+        }
         get src() { return this.loads.at(-1)?.src ?? ''; }
         // A load goes by what crossOrigin is when it begins.
         set src(address) { this.loads.push({ src: String(address), crossOrigin: this.crossOrigin }); }
@@ -172,7 +179,7 @@ function makeEnvironment({ top = true, contextRate = null, contextState = 'runni
     };
 }
 
-// A page in a context of its own. `webView` false is CEF's page (no
+// A page in a context of its own. `webView` false is a page without WebView2 (no
 // chrome.webview), `top` false a frame in the page. `canTransfer` says
 // whether the fake WebView2 lets the ring's buffer go to the worklet; when
 // it doesn't, the transfer throws and the page writes the ring itself, as
@@ -294,7 +301,7 @@ test('the ring layout is web_audio_ring.hpp\'s', () => {
     assert.equal(L.ringBytes, L.headerBytes + 2 * L.capacityFrames * 4);
 });
 
-test('without WebView2 (CEF) the script does nothing', () => {
+test('without WebView2 the script does nothing', () => {
     const p = openPage({ webView: false });
     assert.equal(p.page.amAudioBridge, undefined);
     assert.equal(p.page.HTMLMediaElement.prototype.play.name, 'play');
@@ -425,6 +432,12 @@ test('a media element is tapped once, when it plays, and only while it plays is 
     element.fire('playing');
     element.fire('emptied');
     assert.equal(p.nodes[0].said.at(-1), false);
+    element.paused = false;
+    element.fire('playing');
+    element.fire('waiting'); // for a part of the song that hasn't arrived
+    assert.equal(p.nodes[0].said.at(-1), false);
+    element.fire('playing');
+    assert.equal(p.nodes[0].said.at(-1), true);
 
     // One that starts by itself (autoplay) is tapped from the play event.
     const other = p.element();
@@ -446,6 +459,34 @@ test('an element that played before the ring came is tapped once it has', async 
     assert.equal(p.contexts[0].sources.length, 1);
     assert.equal(p.contexts[0].sources[0].element, element);
     assert.equal(p.nodes[0].said.at(-1), true);
+});
+
+test('an element still waiting or already ended when connected stays off', async () => {
+    const p = openPage();
+    const loading = p.element();
+    loading.play();
+    loading.paused = false;
+    loading.readyState = 2; // HAVE_CURRENT_DATA: waiting for the next part
+    const finished = p.element();
+    finished.play();
+    finished.paused = false;
+    finished.ended = true;
+    finished.readyState = 4;
+    p.give(p.ring());
+    await settle();
+    assert.equal(p.nodes[0].said.at(-1), false);
+
+    loading.readyState = 3;
+    loading.fire('playing');
+    assert.equal(p.nodes[0].said.at(-1), true);
+
+    // An element already playing before tap() is on right away.
+    const { p: q } = await ready();
+    const already = q.element();
+    already.paused = false;
+    already.readyState = 3;
+    q.captureListeners[0]({ target: already });
+    assert.equal(q.nodes[0].said.at(-1), true);
 });
 
 test('a suspended context is resumed when something plays', async () => {

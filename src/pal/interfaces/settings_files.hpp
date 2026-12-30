@@ -1,6 +1,6 @@
 #pragma once
 
-// Where the daemon keeps what it remembers across restarts. Not browser_profile_dir(), which is in
+// Where the daemon keeps what it remembers across restarts. Not the browser's profile, which is in
 // memory on Linux. No secrets here: those go in the vault.
 
 #include <expected>

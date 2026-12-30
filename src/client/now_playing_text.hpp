@@ -136,7 +136,7 @@ inline std::string title_with_song(const DaemonState& state, std::string_view ap
 // The hidden browser the daemon built with this window plays songs in. When it
 // won't start, what the user can do about it differs.
 enum class SongBrowser : std::uint8_t {
-    Cef,
+    None,        // built without one, so it plays only the tone
     WebView2,    // Microsoft's, from the system: it can be missing or broken (#200)
     QtWebEngine, // the Linux system's, which the daemon is linked to (#426)
 };
@@ -145,7 +145,7 @@ inline constexpr SongBrowser kSongBrowser = SongBrowser::WebView2;
 #elifdef AM_PLAYS_THROUGH_QTWEBENGINE
 inline constexpr SongBrowser kSongBrowser = SongBrowser::QtWebEngine;
 #else
-inline constexpr SongBrowser kSongBrowser = SongBrowser::Cef;
+inline constexpr SongBrowser kSongBrowser = SongBrowser::None;
 #endif
 
 // What to do when WebView2 didn't start. The daemon only says that it didn't, not
@@ -155,15 +155,15 @@ inline constexpr std::string_view kWebView2Help =
 inline constexpr std::string_view kQtWebEngineHelp =
     "QtWebEngine didn't start. The daemon's log says why.";
 
-// What to do when `browser` didn't start; empty for CEF, whose messages say it
-// each in their own words.
+// What to do when `browser` didn't start; empty without one, as the
+// messages say it each in their own words.
 constexpr std::string_view browser_help(SongBrowser browser) {
     switch (browser) {
     case SongBrowser::WebView2:
         return kWebView2Help;
     case SongBrowser::QtWebEngine:
         return kQtWebEngineHelp;
-    case SongBrowser::Cef:
+    case SongBrowser::None:
         break;
     }
     return {};
@@ -260,25 +260,25 @@ inline std::string command_failure_text(const CommandResult& result,
         why = "the daemon didn't understand the request";
         break;
     case CommandOutcome::NotSupported:
-        // A daemon built without CEF refuses a switch to a film or a song
-        // alike, and the one seek it refuses is in something with no length.
+        // A daemon built without a web view refuses songs, and the one seek a
+        // daemon refuses is in something with no length.
         why = result.command == Command::LoadTrack
-                  ? "this daemon was built without CEF, so it can only play the tone"
+                  ? "this daemon was built without a web view, so it can only play the tone"
               : result.command == Command::ReplaceQueue || result.command == Command::AppendQueue ||
                       result.command == Command::PlayNext ||
                       result.command == Command::PlayFromQueue || result.command == Command::Next ||
                       result.command == Command::Previous
-                  ? "this daemon was built without CEF, so it can't play Apple Music songs"
+                  ? "this daemon was built without a web view, so it can't play Apple Music songs"
               : result.command == Command::Seek ? "the tone has no length to seek in"
               : result.command == Command::SignIn
-                  ? "this daemon was built without CEF, so it can't serve the sign-in page"
+                  ? "this daemon was built without a web view, so it can't serve the sign-in page"
                   : "the daemon can't do that yet";
         break;
     case CommandOutcome::Failed:
         // A sign-out (or sign-in) is refused while the daemon is still
         // reading the keyring, and when there's no keyring at all. A sign-in
-        // also when CEF won't start, and a switch to a film or a song fails
-        // only when the daemon can't start CEF. Next and Previous also fail
+        // also when the browser won't start, and a switch to a song fails only
+        // when the daemon can't start it. Next and Previous also fail
         // on an empty queue, which the window, asking only while something is
         // loaded, doesn't meet. (Next on the last item stops, #290.)
         if (const std::string_view help = browser_help(browser);
@@ -304,14 +304,14 @@ inline std::string command_failure_text(const CommandResult& result,
                       ? "the daemon is still reading the keyring, there's no keyring, or "
                         "QtWebEngine didn't start"
                   : result.command == Command::SignIn
-                      ? "the daemon is still reading the keyring, there's no keyring, or CEF "
-                        "didn't start"
+                      ? "the daemon is still reading the keyring, there's no keyring, or its "
+                        "browser didn't start"
                   : result.command == Command::SignOut || result.command == Command::CheckSignIn
                       ? "the daemon is still reading the keyring, or there's no keyring"
                   : result.command == Command::LoadTrack ||
                           result.command == Command::ReplaceQueue ||
                           result.command == Command::Next || result.command == Command::Previous
-                      ? "the daemon couldn't start its browser (CEF)"
+                      ? "the daemon couldn't start its browser"
                       : "the daemon tried and it went wrong";
         break;
     case CommandOutcome::NotConnected:
@@ -384,7 +384,8 @@ inline const char* auth_explanation(common::AuthState state, common::AuthProblem
     case common::AuthState::SignedOut:
         return "No Apple ID is signed in, so songs play as 30-second previews.";
     case common::AuthState::SigningIn:
-        return "The sign-in page is open in your browser.";
+        return "The sign-in page should be open in your browser. If it isn't, Settings can copy "
+               "its address.";
     case common::AuthState::SignedIn:
         return "An Apple ID is signed in, so songs play in full.";
     case common::AuthState::Unavailable:
@@ -419,10 +420,6 @@ inline const char* source_label(common::TrackSource source) {
     switch (source) {
     case common::TrackSource::Tone:
         return "Tone";
-    case common::TrackSource::ClearFilm:
-        return "Clear film";
-    case common::TrackSource::WidevineFilm:
-        return "Widevine film";
     case common::TrackSource::Catalog:
         return "Apple Music";
     case common::TrackSource::None:
@@ -514,7 +511,7 @@ inline const char* source_label(common::TrackSource source) {
         return "This build doesn't include Apple Music playback";
     case CommandOutcome::Failed:
         // Playing a song or a playlist fails only when the browser won't start.
-        return browser == SongBrowser::Cef ? "Couldn't start playback" : browser_help(browser);
+        return browser == SongBrowser::None ? "Couldn't start playback" : browser_help(browser);
     case CommandOutcome::BadRequest:
         return "Couldn't read that playback request";
     case CommandOutcome::NotConnected:
