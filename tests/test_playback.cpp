@@ -4157,3 +4157,149 @@ TEST_CASE("the reason stays while the daemon tries a lost connection (#810)",
         CHECK(f.problems.empty());
     }
 }
+
+namespace {
+
+bool heard(Fixture& f) {
+    f.audio->render(f.out);
+    return std::ranges::any_of(f.out, [](float sample) { return sample != 0.0f; });
+}
+
+void hear_song(Fixture& f) {
+    f.playback->take_song(track_of(f.playback->song_id(), f.playback->song_load()).track);
+}
+
+} // namespace
+
+TEST_CASE("a switch shuts the old song out until it's done", "[playback][switch]") {
+    SongFixture f({song(1), song(2)});
+    REQUIRE(page_writes(*f.audio, 0.5f));
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    CHECK_FALSE(page_writes(*f.audio, 0.0f));
+    f.playback->tick();
+    CHECK(page_writes(*f.audio, 0.0f));
+}
+
+TEST_CASE("Stop during a seek leaves the song at its start", "[playback][seek]") {
+    SongFixture f({song(1)});
+    hear_song(f);
+    f.move_to(20s);
+    REQUIRE(f.playback->seek(50s) == CommandStatus::Ok);
+    f.command(PlaybackState::Stopped);
+    f.playback->tick();
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+    CHECK(f.position() == 0us);
+}
+
+TEST_CASE("the tone is heard right after a load and after a seek", "[playback][switch][seek]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::None, .tone_length = 60s, .has_output = true});
+    REQUIRE(f.playback->load(tone()) == CommandStatus::Ok);
+    f.finish();
+    REQUIRE(f.audio->state() == PlaybackState::Playing);
+    CHECK(heard(f));
+
+    REQUIRE(f.playback->seek(10s) == CommandStatus::Ok);
+    f.finish();
+    CHECK(heard(f));
+}
+
+TEST_CASE("a new queue doesn't claim the song on its way out", "[playback][switch][queue]") {
+    SongFixture f({song(1), song(2)}, 1);
+    REQUIRE(f.playback->current_track().queue_index == 1);
+    SECTION("Load") { REQUIRE(f.playback->load(song(3)) == CommandStatus::Ok); }
+    SECTION("Replace") {
+        REQUIRE(f.playback->replace(list_of({song(3), song(4)}, 0)) == CommandStatus::Ok);
+    }
+    CHECK(f.playback->current_track().queue_index == am::common::kNoQueueIndex);
+    f.playback->tick();
+    CHECK(f.playback->current_track().queue_index == 0);
+}
+
+TEST_CASE("a Stop right after the first load holds for the next one", "[playback][switch]") {
+    Fixture f(PlaybackSetup{.first = TrackSource::None, .tone_length = 0s, .has_output = false});
+    REQUIRE(f.playback->load(song(1)) == CommandStatus::Ok);
+    f.command(PlaybackState::Stopped);
+    f.playback->tick();
+    REQUIRE(f.playback->load(song(2)) == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 2);
+    CHECK(f.audio->state() == PlaybackState::Stopped);
+}
+
+TEST_CASE("a queue with no room left refuses more and stays as it was", "[playback][queue]") {
+    AutoplayFixture f(std::vector<QueueItem>(am::common::kMaxQueueItems, song(1)));
+    CHECK(f.playback->append(std::array{song(2)}) == CommandStatus::Failed);
+    CHECK(f.playback->add_similar(Ids{2}) == 0);
+    CHECK(f.playback->queue().size() == am::common::kMaxQueueItems);
+}
+
+TEST_CASE("autoplay turned off and on asks again for the same song", "[playback][autoplay]") {
+    AutoplayFixture f({song(1)});
+    f.hear();
+    REQUIRE(f.similar_asked.size() == 1);
+    CHECK(f.playback->set_autoplay(false));
+    CHECK(f.playback->set_autoplay(true));
+    f.playback->tick();
+    CHECK(f.similar_asked.size() == 2);
+}
+
+TEST_CASE("the page gets in only once presses have settled", "[playback][settle]") {
+    SongFixture f(ten_songs(), 0, true);
+    f.playback->let_page_play_on(true);
+    f.advance(10s);
+    for (int press = 0; press < 3; ++press) {
+        REQUIRE(f.playback->press_next().status == CommandStatus::Ok);
+        f.playback->tick();
+    }
+    REQUIRE(f.playback->settling());
+    CHECK_FALSE(page_writes(*f.audio, 0.0f));
+    f.calls.clear();
+    f.next_songs.clear();
+
+    f.advance(am::daemon::kSettleTime);
+    f.playback->tick();
+    CHECK_FALSE(f.playback->settling());
+    CHECK(page_writes(*f.audio, 0.5f));
+    CHECK(f.called("sync_outputs"));
+    // The load said what comes next, so it isn't sent again.
+    REQUIRE(f.playback->append(std::array{song(11)}) == CommandStatus::Ok);
+    CHECK(f.next_songs.empty());
+}
+
+TEST_CASE("a song that ends right after a burst of presses loads the next at once",
+          "[playback][settle]") {
+    SongFixture f(ten_songs(), 5, true);
+    (void)f.playback->set_repeat(RepeatMode::All);
+    std::function<void()> press;
+    SECTION("Previous") {
+        press = [&f] { REQUIRE(f.playback->press_previous() == CommandStatus::Ok); };
+    }
+    SECTION("Remove") {
+        press = [&f] {
+            REQUIRE(f.playback->remove(f.playback->queue().index(), revision(f)) ==
+                    CommandStatus::Ok);
+        };
+    }
+    SECTION("a pick from the queue") {
+        press = [&f] {
+            const std::size_t next = f.playback->queue().index() + 1;
+            REQUIRE(f.playback->play_from_queue(next, revision(f)) == CommandStatus::Ok);
+        };
+    }
+    SECTION("Next that wraps round") {
+        REQUIRE(f.playback->play_from_queue(8, revision(f)) == CommandStatus::Ok);
+        press = [&f] { REQUIRE(f.playback->press_next().status == CommandStatus::Ok); };
+    }
+    f.advance(10s);
+    for (int i = 0; i < 2; ++i) {
+        press();
+        f.playback->tick();
+    }
+    REQUIRE(f.playback->settling());
+
+    f.songs_requested.clear();
+    f.playback->next_or_stop();
+    f.playback->tick();
+    CHECK_FALSE(f.playback->settling());
+    CHECK(f.songs_requested.size() == 1);
+}
