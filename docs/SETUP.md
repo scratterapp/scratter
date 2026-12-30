@@ -163,8 +163,12 @@ too. When it does, sign a new one and import it again; `amapi token remove`
 deletes it. The token lives under the `developer-token` name of our
 `CredentialVault` (Seahorse shows it as "scratter developer-token").
 
-A build can also download its token by itself (#406), given the address of a
-public file that holds one and the Apple team ID the token has to name:
+A build can also download its token by itself (#406), given an address that
+answers with one and the Apple team ID the token has to name.
+[`tools/token_service/`](../tools/token_service/README.md) is the service for
+that address: it signs a new token for each request. The app downloads one only when
+the saved one won't do: there's none, it has 5 days or less left, or Apple
+doesn't confirm it.
 
 ```sh
 cmake --preset linux-debug -DAM_TOKEN_URL=https://example.org/token -DAM_TOKEN_TEAM=ABCDE12345
