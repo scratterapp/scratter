@@ -40,6 +40,18 @@ async function signToken({ MUSICKIT_KEY, MUSICKIT_KEY_ID, MUSICKIT_TEAM_ID }) {
     return `${input}.${base64url(new Uint8Array(signature))}`;
 }
 
+// What the limit counts by. One home or server gets a whole IPv6 /64 and can use any address in it.
+function network(address) {
+    if (!address.includes(":")) {
+        return address;
+    }
+    const [left, right] = address.split("::").map((side) => (side ? side.split(":") : []));
+    const groups = right
+        ? [...left, ...Array(8 - left.length - right.length).fill("0"), ...right]
+        : left;
+    return groups.slice(0, 4).map((group) => parseInt(group, 16).toString(16)).join(":");
+}
+
 export default {
     async fetch(request, env) {
         if (new URL(request.url).pathname !== "/token") {
@@ -49,6 +61,12 @@ export default {
             return answer(405, "only GET\n", { Allow: "GET" });
         }
         try {
+            // Cloudflare sets this header, so a client can't choose it.
+            const address = request.headers.get("cf-connecting-ip") ?? "";
+            const { success } = await env.LIMITER.limit({ key: network(address) });
+            if (!success) {
+                return answer(429, "too many requests\n");
+            }
             return answer(200, await signToken(env));
         } catch {
             // The error can hold parts of a setting, so it goes nowhere.

@@ -12,15 +12,28 @@ globalThis.crypto ??= webcrypto; // Node 18 doesn't have it as a global, Workers
 
 const takeToken = process.argv[2];
 const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+// Stands in for Cloudflare's rate limit binding: `limit` requests for each key.
+function limiter(limit = Infinity) {
+    const counts = new Map();
+    return {
+        counts,
+        async limit({ key }) {
+            counts.set(key, (counts.get(key) ?? 0) + 1);
+            return { success: counts.get(key) <= limit };
+        },
+    };
+}
 
 const env = {
+    LIMITER: limiter(),
     MUSICKIT_KEY: privateKey.export({ type: "pkcs8", format: "pem" }),
     MUSICKIT_KEY_ID: "ABC123DEFG",
     MUSICKIT_TEAM_ID: "TEAM456XYZ",
 };
 
-function ask(path = "/token", { method = "GET", settings = env } = {}) {
-    const request = new Request(`https://example.org${path}`, { method });
+function ask(path = "/token", { method = "GET", settings = env, address = "192.0.2.1" } = {}) {
+    const request = new Request(`https://example.org${path}`,
+                                { method, headers: { "cf-connecting-ip": address } });
     return worker.fetch(request, settings);
 }
 
@@ -79,6 +92,7 @@ test("a missing or wrong setting is 500 and shows nothing, in the answer or a lo
         { MUSICKIT_KEY_ID: "short" },
         { MUSICKIT_TEAM_ID: undefined },
         { MUSICKIT_TEAM_ID: "team456xyz" },
+        { LIMITER: undefined },
     ];
     for (const change of broken) {
         const answer = await ask("/token", { settings: { ...env, ...change } });
@@ -88,6 +102,35 @@ test("a missing or wrong setting is 500 and shows nothing, in the answer or a lo
     }
     assert.equal((await ask()).status, 200);
     assert.equal(logs.reduce((calls, log) => calls + log.mock.callCount(), 0), 0);
+});
+
+test("an address over the limit gets 429, and another address still gets a token", async () => {
+    const settings = { ...env, LIMITER: limiter(2) };
+    const status = async (address) => (await ask("/token", { settings, address })).status;
+    assert.deepEqual([await status("192.0.2.1"), await status("192.0.2.1")], [200, 200]);
+    const answer = await ask("/token", { settings });
+    assert.equal(answer.status, 429);
+    assert.equal(await answer.text(), "too many requests\n");
+    assert.equal(answer.headers.get("cache-control"), "no-store");
+    assert.equal(await status("192.0.2.2"), 200);
+});
+
+test("an IPv6 address counts by its /64 network", async () => {
+    const settings = { ...env, LIMITER: limiter() };
+    const keys = async (...addresses) => {
+        settings.LIMITER.counts.clear();
+        for (const address of addresses) {
+            await ask("/token", { settings, address });
+        }
+        return [...settings.LIMITER.counts.keys()];
+    };
+    assert.deepEqual(await keys("2001:db8:1:2:3:4:5:6", "2001:0DB8:0001:0002::9",
+                                "2001:db8:1:2::"),
+                     ["2001:db8:1:2"]);
+    assert.deepEqual(await keys("2001:db8::1", "2001:db8:0:0:ffff::", "2001:db8:0:1::1"),
+                     ["2001:db8:0:0", "2001:db8:0:1"]);
+    assert.deepEqual(await keys("::1", "::"), ["0:0:0:0"]);
+    assert.deepEqual(await keys("192.0.2.1", "192.0.2.2"), ["192.0.2.1", "192.0.2.2"]);
 });
 
 test("the app takes a token from the service", { skip: !takeToken }, async () => {

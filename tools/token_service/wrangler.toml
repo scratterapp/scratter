@@ -8,3 +8,13 @@ preview_urls = false
 # Workers Logs would keep the headers of each request, the client's address among them.
 [observability]
 enabled = false
+
+# How many tokens one address gets: 10 a minute, counted in each Cloudflare location by itself.
+# README.md says why.
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 10
+  period = 60
