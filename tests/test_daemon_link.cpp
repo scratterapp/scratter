@@ -8,6 +8,7 @@
 #include "daemon_process.hpp"
 #include "common/ipc_protocol.hpp"
 #include "ipc_channel.hpp"
+#include "private_bus.hpp"
 #include "reactor.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -506,6 +507,7 @@ TEST_CASE("a closed window tells its daemon, and doesn't wait for one that isn't
           "[daemon_link]") {
     using am::client::DaemonStarter;
     using am::client::tell_daemon_window_closed;
+    const am::test::PrivateBus bus("link-closed"); // a desktop's own tray would keep the daemon
     RuntimeDir dir;
     const std::string name = unique_name() + "-link-closed";
     std::optional<int> exit_code;

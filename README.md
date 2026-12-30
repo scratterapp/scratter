@@ -30,9 +30,10 @@
 
 Scratter is a native Apple Music player for Linux and Windows. Playback runs in a
 background process, and the window itself is plain C++ rather than a web page.
-On Linux, closing the window quits everything, music included. On Windows the music
-goes on, with an icon in the tray to bring the window back or quit; Ctrl+Q in the window
-quits there too.
+Closing the window leaves the music playing, with an icon in the tray to bring the window
+back or quit; Ctrl+Q in the window quits. On Linux that needs a desktop with a tray (KDE
+Plasma, Waybar, or GNOME with the AppIndicator extension, where a click opens the menu);
+without one, closing the window quits everything, music included.
 
 **Where it is today:**
 
@@ -67,8 +68,8 @@ ctest --preset linux-debug
 ```
 
 Open the window. It starts the daemon (`scratterd`, the background program that
-plays the sound) if none is running. On Linux the daemon quits when you close the last
-window; on Windows it keeps playing:
+plays the sound) if none is running. It keeps playing when you close the last window,
+except on a Linux desktop with no tray, where it quits:
 
 ```sh
 ./build/linux-debug/am-ui
@@ -313,7 +314,7 @@ hasn't been looked into yet.
 | App window: now playing, play/pause, previous/next, stop, volume, seek, spectrum | Yes | Yes |
 | Close and reopen the window 50 times without a skip in the sound | Yes | Yes |
 | Launcher entry and app icon | Yes | Yes (Start Menu shortcut, named in the media flyout) |
-| Tray icon, to control playback with the window closed | Not yet | Yes |
+| Tray icon, to control playback with the window closed | Yes (if the desktop has a tray) | Yes |
 | Apple Music songs through MusicKit JS, a play queue | Yes (QtWebEngine) | Yes (WebView2) |
 | Catalog search in the window | Yes | Yes |
 | Sign in with an Apple ID in your browser | Yes | Yes |

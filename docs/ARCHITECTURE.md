@@ -2,7 +2,7 @@
 
 The daemon and client are separate processes. The client may attach, crash, or
 restart without interrupting playback. When the user closes the last window, the
-daemon plays on if it has a tray icon (Windows), and quits if not (Linux).
+daemon plays on if the desktop has a tray for its icon, and quits if it has none.
 
 ```text
 +-----------------------------+                 +------------------------------+

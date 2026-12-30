@@ -1,9 +1,11 @@
 #pragma once
 
 // Stands in for the desktop's tray on a private bus: it owns org.kde.StatusNotifierWatcher and
-// records who registers. It answers on a thread of its own, so a test may block meanwhile.
+// records who registers. It answers on a thread of its own, so a test may block meanwhile. A
+// refusing one turns every registration down.
 
 #include <atomic>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -15,7 +17,7 @@ namespace am::test {
 
 class StatusNotifierWatcher {
   public:
-    StatusNotifierWatcher() {
+    explicit StatusNotifierWatcher(bool refuses = false) : refuses_(refuses) {
         static const sd_bus_vtable vtable[] = {
             SD_BUS_VTABLE_START(0),
             SD_BUS_METHOD("RegisterStatusNotifierItem", "s", "", on_register, 0),
@@ -60,11 +62,19 @@ class StatusNotifierWatcher {
             return r;
         }
         auto& self = *static_cast<StatusNotifierWatcher*>(userdata);
-        {
+        const int r = self.refuses_
+                          ? sd_bus_reply_method_errorf(call, SD_BUS_ERROR_ACCESS_DENIED, "refused")
+                          : sd_bus_reply_method_return(call, nullptr);
+        // Recorded only once the icon answers a call sent after our reply. It reads what we send
+        // in order, so a name in the record means it has read our answer.
+        char* id = nullptr;
+        if (sd_bus_get_property_string(self.bus_, service, "/StatusNotifierItem",
+                                       "org.kde.StatusNotifierItem", "Id", nullptr, &id) >= 0) {
+            free(id);
             const std::lock_guard guard(self.mutex_);
             self.registered_.emplace_back(service);
         }
-        return sd_bus_reply_method_return(call, nullptr);
+        return r;
     }
 
     void serve() {
@@ -79,6 +89,7 @@ class StatusNotifierWatcher {
         }
     }
 
+    const bool refuses_;
     sd_bus* bus_ = nullptr;
     std::mutex mutex_;
     std::vector<std::string> registered_;

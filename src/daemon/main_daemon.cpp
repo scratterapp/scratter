@@ -887,6 +887,8 @@ int run_daemon(int argc, char** argv) {
                                   // left playing couldn't be stopped. Asked only now: losing the
                                   // tray later stops nothing.
                                   if (!tray || !tray->available()) {
+                                      std::fprintf(stderr, "quitting with the last window: no "
+                                                           "tray can bring it back\n");
                                       quit_everything();
                                   }
                               }});
@@ -997,9 +999,8 @@ int run_daemon(int argc, char** argv) {
     }
 
     // The tray icon (#319). Its menu goes through the media keys' code
-    // above; Quit ends the event loop like Ctrl-C. Shown by default; without
-    // one (no tray on this desktop, or Linux, which has none yet) the daemon
-    // carries on (tray_actions.hpp).
+    // above; Quit ends the event loop like Ctrl-C. Shown by default; if it
+    // can't be set up, the daemon carries on (tray_actions.hpp).
     am::daemon::keep_tray(
         tray,
         am::pal::TrayIcon::open(*reactor, am::daemon::tray_menu_callback(on_media_key, quitting)),
