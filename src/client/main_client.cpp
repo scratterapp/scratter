@@ -9,10 +9,12 @@
 #include "client/now_playing_text.hpp"
 #include "client/quit_key.hpp"
 #include "client/quit_request.hpp"
+#include "client/sign_in_page.hpp"
 #include "client/start_daemon.hpp"
 #include "client/theme.hpp"
 #include "client/ui_state.hpp"
 #include "client/user_library.hpp"
+#include "client/views/backdrop.hpp"
 #include "client/views/cover_art.hpp"
 #include "client/views/home_view.hpp"
 #include "client/views/imgui_flags.hpp"
@@ -59,6 +61,7 @@ constexpr const char* kUsage =
     "\n"
     "  --name NAME           connect to the daemon started with this --name\n"
     "  --vault SERVICE       read the Apple ID sign-in from this keyring entry\n"
+    "  --daemon-only         start the daemon without a window, then quit\n"
     "  --crash-dumps         keep crash dumps in a release build\n"
     "  --frames N            draw N frames, then quit\n"
     "  --print-startup-time  print how long the first frame took\n"
@@ -71,6 +74,7 @@ struct Options {
     std::string vault_service{am::pal::kVaultService};
     bool print_startup_time = false;
     bool crash_dumps = false;
+    bool daemon_only = false;
 };
 
 std::optional<Options> parse_options(int argc, char** argv) {
@@ -98,6 +102,8 @@ std::optional<Options> parse_options(int argc, char** argv) {
             options.print_startup_time = true;
         } else if (arg == "--crash-dumps") {
             options.crash_dumps = true;
+        } else if (arg == am::client::kDaemonOnly) {
+            options.daemon_only = true;
         } else if (arg == "--frames" || arg == "--name" || arg == "--vault") {
             std::fprintf(stderr, "am-ui: %s needs a value\n", argv[i]);
             return std::nullopt;
@@ -269,6 +275,16 @@ int run_window(int argc, char** argv) {
         }
     }
 #endif
+    if (options->daemon_only) {
+        // One that's running already makes the new one quit, which is fine.
+        const auto daemon = am::client::start_daemon_beside_us(AM_DAEMON_FILE, options->daemon_name,
+                                                               options->vault_service);
+        if (!daemon) {
+            std::fprintf(stderr, "am-ui: couldn't start the daemon: %s\n",
+                         daemon.error().message().c_str());
+        }
+        return daemon ? 0 : 1;
+    }
     StartupClock startup{options->print_startup_time, started};
 
     const std::string title = window_title();
@@ -340,7 +356,8 @@ int run_window(int argc, char** argv) {
     io.ConfigInputTextCursorBlink = false;
     am::client::use_theme(settings.theme);
     am::client::apply_style(scale * am::client::text_factor(settings.text_size));
-    const am::client::Fonts fonts = am::client::load_fonts();
+    const am::client::Fonts loaded_fonts = am::client::load_fonts();
+    am::client::Fonts fonts = am::client::fonts_for(loaded_fonts, am::client::layout());
     imgui.platform_backend_started =
         ImGui_ImplSDL3_InitForSDLRenderer(window.get(), renderer.get());
     imgui.renderer_backend_started =
@@ -380,6 +397,7 @@ int run_window(int argc, char** argv) {
     am::client::UserLibrary user_library{
         {}, am::client::keyring_token_source(options->vault_service), wake};
     am::client::CoverArt covers{{}, wake};
+    am::client::Backdrop backdrop{covers};
     am::client::NowPlayingView now_playing{renderer_name, &covers};
     am::client::SearchView search_view{catalog_search, &covers};
     am::client::RecentSearchesKeeper searches_keeper{settings_folder};
@@ -396,6 +414,13 @@ int run_window(int argc, char** argv) {
     library.set_queue(&queue_view);
     am::client::SettingsView settings_view{settings.theme, AM_CLIENT_VERSION, AM_REPO_URL,
                                            settings.text_size};
+    // There's one login entry for each user, so a window with a daemon of its own leaves it alone.
+    if (options->daemon_name == am::pal::kDaemonEndpoint) {
+        settings_view.set_login_start(
+            {.enabled = &am::pal::login_start_enabled, .set = [&options](bool on) {
+                 return am::client::set_login_start(on, AM_CLIENT_FILE, options->vault_service);
+             }});
+    }
     library.set_settings(&settings_view);
     library.open_screen(settings.screen);
     library.set_time_left(settings.time_left);
@@ -407,7 +432,9 @@ int run_window(int argc, char** argv) {
     bool switch_window = false; // to the mini player or back, after the frame
 
     std::uint64_t raises_seen = 0;
-    std::uint64_t sign_in_pages_seen = 0;
+    am::client::SignInPage sign_in_page;
+    library.set_sign_in_page(&sign_in_page);
+    settings_view.set_sign_in_page(&sign_in_page);
 
     am::client::DaemonStarter starter{
         options->frame_limit ? am::client::DaemonStarter::Launch{} : [&options] {
@@ -491,20 +518,27 @@ int run_window(int argc, char** argv) {
             SDL_RaiseWindow(window.get());
             pacer.on_event();
         }
-        if (state.sign_in_page_count != sign_in_pages_seen) {
-            sign_in_pages_seen = state.sign_in_page_count;
-            if (!SDL_OpenURL(state.sign_in_page_url.c_str())) {
-                std::fprintf(stderr,
-                             "am-ui: couldn't open the sign-in page in the browser (%s); "
-                             "`amctl auth sign-in` prints its address\n",
+        if (const auto step = sign_in_page.follow(state);
+            step == am::client::SignInPage::Step::Copy) {
+            if (SDL_SetClipboardText(state.sign_in_page_url.c_str())) {
+                sign_in_page.set_copied();
+            } else {
+                std::fprintf(stderr, "am-ui: couldn't copy the sign-in page's address (%s)\n",
                              SDL_GetError());
             }
+        } else if (step == am::client::SignInPage::Step::Open &&
+                   !SDL_OpenURL(state.sign_in_page_url.c_str())) {
+            std::fprintf(stderr,
+                         "am-ui: couldn't open the sign-in page in the browser (%s); "
+                         "`amctl auth sign-in` prints its address\n",
+                         SDL_GetError());
         }
         // Tick once/s for playback clock, timed notes/volume overlay, and daemon startup checks.
         pacer.set_ticking((connected && state.playback == am::common::PlaybackState::Playing) ||
                           (mini_window.on() && mini_view.volume_shown()) ||
                           (connected && !mini_window.on() &&
-                           screen == am::client::Screen::Library && library.note_shown()) ||
+                           screen == am::client::Screen::Library &&
+                           (library.note_shown() || library.volume_shown())) ||
                           starter.status().phase == am::client::StartStatus::Phase::Starting);
         // Cap spectrum animation to kSpectrumFrameMs; --frames draws every vsync frame.
         if (options->frame_limit) {
@@ -518,9 +552,11 @@ int run_window(int argc, char** argv) {
                                             now_playing.spectrum_shown();
             const bool queue_scrolls = !mini_window.on() && screen == am::client::Screen::Library &&
                                        library.queue_open() && queue_view.scrolling();
-            pacer.set_animating(connected &&
-                                    ((spectrum_on_screen && bars_can_move) || queue_scrolls),
-                                am::client::FramePacer::kSpectrumFrameMs);
+            const bool fades =
+                am::client::layout() == am::client::Layout::Sleeve && backdrop.fading();
+            pacer.set_animating(
+                fades || (connected && ((spectrum_on_screen && bars_can_move) || queue_scrolls)),
+                am::client::FramePacer::kSpectrumFrameMs);
         }
 
         constexpr SDL_WindowFlags kNotVisible =
@@ -537,6 +573,7 @@ int run_window(int argc, char** argv) {
             if (chosen.theme != settings.theme || chosen.text_size != settings.text_size) {
                 // Safe to change style between frames.
                 am::client::use_theme(chosen.theme);
+                fonts = am::client::fonts_for(loaded_fonts, am::client::layout());
                 am::client::apply_style(scale * am::client::text_factor(chosen.text_size));
             }
             if (settings_folder) {
@@ -553,6 +590,18 @@ int run_window(int argc, char** argv) {
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
+        if (am::client::layout() == am::client::Layout::Sleeve) {
+            // The address as draw_cover() makes it, so both use one download.
+            const auto cover = connected && am::client::has_loaded_track(state)
+                                   ? am::client::artwork_url(state.track_artwork_url,
+                                                             am::client::kCoverSizes.back())
+                                   : std::nullopt;
+            backdrop.draw(*renderer, cover ? std::string_view{*cover} : std::string_view{});
+            // A fade that starts in this frame has to wake the next one.
+            if (!options->frame_limit && backdrop.fading()) {
+                pacer.set_animating(true, am::client::FramePacer::kSpectrumFrameMs);
+            }
+        }
         am::client::restart_tab_after_escape();
         if (am::client::mini_chord_pressed()) {
             switch_window = true;
@@ -575,8 +624,15 @@ int run_window(int argc, char** argv) {
         } else if (connected) {
             // Keep following the queue while the library isn't drawn.
             library.follow(state);
+            am::client::NextSong next;
+            if (const am::common::QueueItem* const item = am::client::next_in_queue(state)) {
+                const auto text = am::client::queue_row_text(*item, queue_view.known());
+                if (text.known) {
+                    next = {.title = text.title, .artist = text.artist};
+                }
+            }
             now_playing.draw(fonts, state, telemetry, **link, keys, screen,
-                             library.active_playlist_name());
+                             library.active_playlist_name(), next);
             if (const auto asked = now_playing.take_shuffle_request()) {
                 library.keep_active_playlist(*asked, state);
             }

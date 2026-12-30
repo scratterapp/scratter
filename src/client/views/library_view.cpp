@@ -2,6 +2,7 @@
 
 #include "client/now_playing_text.hpp"
 #include "client/song_filter.hpp"
+#include "client/views/auth_chip.hpp"
 #include "client/views/cover_art.hpp"
 #include "client/views/drawing.hpp"
 #include "client/views/volume_input.hpp"
@@ -127,7 +128,8 @@ void LibraryView::go_to(Section section, LibraryState& lib) {
         }
         break;
     case Section::Songs:
-        if (!songs_open() || home_open_ || search_open_ || albums_open_ || settings_open_) {
+        if (!songs_open() || grid_open() || home_open_ || search_open_ || albums_open_ ||
+            settings_open_) {
             open_songs_of(kLibrarySongsId, lib);
         }
         break;
@@ -315,6 +317,7 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
             library_.clear();
             open_ = 0;
             open_id_.clear();
+            playlist_grid_ = true;
             picked_.reset();
             clear_asked_queue();
             clear_active_playlist();
@@ -349,7 +352,8 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         }
         // Not for songs that aren't shown, as when the window opens on another
         // screen (#684).
-        const bool shown = !home_open_ && !search_open_ && !albums_open_ && !settings_open_;
+        const bool shown =
+            !home_open_ && !search_open_ && !albums_open_ && !settings_open_ && !grid_open();
         const bool need_tracks =
             shown && (lib.open_playlist_id != open_id_ || lib.tracks_status == TracksStatus::Idle);
         if (need_tracks) {
@@ -385,44 +389,78 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     const float em = ImGui::GetFontSize();
     const ImVec2 size = ImGui::GetWindowSize();
     const float gap = em * kGapEms;
-    const float side_width = std::clamp(size.x * 0.24f, em * 10.0f, em * 15.0f);
-    // Above the player bar, with a gap over, under and beside it.
-    const float upper_height = std::max(0.0f, size.y - em * kBarEms - gap * 3.0f);
-
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, em * 0.8f);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {em * 0.6f, em * 0.25f});
+    float note_bottom = 0.0f; // in the window
+    if (layout() == Layout::Sleeve) {
+        note_bottom = draw_sleeve(fonts, state, lib, link);
+    } else {
+        const float side_width = std::clamp(size.x * 0.24f, em * 10.0f, em * 15.0f);
+        // Above the player bar, with a gap over, under and beside it.
+        const float upper_height = std::max(0.0f, size.y - em * kBarEms - gap * 3.0f);
 
-    // Side bar, a rounded panel in the raised surface color (ImGuiCol_ChildBg).
-    ImGui::SetCursorPos({gap, gap});
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 0.8f, em * 1.5f});
-    ImGui::BeginChild("##side", {side_width - gap, upper_height},
-                      ImGuiChildFlags_AlwaysUseWindowPadding);
-    draw_side_bar(fonts, state, lib);
-    if (!settings_open_) {
-        remembered_ = home_open_     ? LibraryScreen::Home
-                      : search_open_ ? LibraryScreen::Search
-                      : albums_open_ ? LibraryScreen::Albums
-                                     : LibraryScreen::Playlists;
-    }
-    ImGui::EndChild();
-    ImGui::PopStyleVar();
+        // Side bar, a rounded panel in the raised surface color (ImGuiCol_ChildBg).
+        ImGui::SetCursorPos({gap, gap});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 0.8f, em * 1.5f});
+        ImGui::BeginChild("##side", {side_width - gap, upper_height},
+                          ImGuiChildFlags_AlwaysUseWindowPadding);
+        draw_side_bar(fonts, state, lib);
+        remember_screen();
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
 
-    // The open playlist (or search), on the plain background, scrolling on its own.
-    ImGui::SameLine(0.0f, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 2.2f, em * 2.0f});
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, palette::kBackground);
-    if (scroll_to_top_) {
-        ImGui::SetNextWindowScroll({0.0f, 0.0f});
-        scroll_to_top_ = false;
+        // The open playlist (or search), on the plain background, scrolling on its own.
+        ImGui::SameLine(0.0f, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 2.2f, em * 2.0f});
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, palette::kBackground);
+        if (scroll_to_top_) {
+            ImGui::SetNextWindowScroll({0.0f, 0.0f});
+            scroll_to_top_ = false;
+        }
+        // With the queue panel open, the middle gives up its right-hand side to it.
+        const bool queue_panel = queue_open_ && queue_ != nullptr;
+        // Never most of a narrow window, however large the text (#683).
+        const float queue_width =
+            queue_panel
+                ? std::min(std::clamp(size.x * 0.30f, em * 16.0f, em * 24.0f), size.x * 0.45f)
+                : 0.0f;
+        ImGui::BeginChild("##playlist", {-queue_width, upper_height},
+                          ImGuiChildFlags_AlwaysUseWindowPadding);
+        draw_middle(fonts, state, lib, link);
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+
+        if (queue_panel) {
+            ImGui::SameLine(0.0f, 0.0f);
+            draw_queue_panel(fonts, state, link, {queue_width - gap, upper_height});
+        }
+        note_bottom = gap + upper_height;
     }
-    // With the queue panel open, the middle gives up its right-hand side to it.
-    const bool queue_panel = queue_open_ && queue_ != nullptr;
-    // Never most of a narrow window, however large the text (#683).
-    const float queue_width =
-        queue_panel ? std::min(std::clamp(size.x * 0.30f, em * 16.0f, em * 24.0f), size.x * 0.45f)
-                    : 0.0f;
-    ImGui::BeginChild("##playlist", {-queue_width, upper_height},
-                      ImGuiChildFlags_AlwaysUseWindowPadding);
+
+    ImGui::PopStyleVar(2);
+
+    // A song added to the end leaves the playlist that plays the one playing.
+    if (const std::optional<RequestId> added = song_menu_.take_added()) {
+        keep_active_playlist(*added, state);
+    }
+
+    if (layout() == Layout::Sleeve) {
+        draw_dock(state, daemon_position, link, screen, note_bottom);
+    } else {
+        draw_player_bar(fonts, state, daemon_position, link, screen);
+    }
+    song_menu_.draw_dialog();
+    const ImVec2 window_at = ImGui::GetWindowPos();
+    song_menu_.draw_note(window_at.x + size.x * 0.5f, window_at.y + note_bottom - em * 0.6f,
+                         size.x - gap * 4.0f);
+    ImGui::EndDisabled();
+    ImGui::End();
+}
+
+// What the middle's window shows.
+void LibraryView::draw_middle(const Fonts& fonts, const DaemonState& state, LibraryState& lib,
+                              DaemonLink& link) {
     const bool signed_in = state.has_auth && state.auth == AuthState::SignedIn;
     // Why the last thing played as a whole didn't start, for where it was
     // clicked; empty when it did, or was something else.
@@ -439,6 +477,9 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     if (home_open_ && !item_page_ && home_ != nullptr && signed_in) {
         home_->draw(fonts, refused(home_->asked_id()), song_menu_);
     } else if ((albums_open_ || item_page_) && albums_ != nullptr && signed_in) {
+        if (layout() == Layout::Sleeve && !item_page_ && !page_was_open) {
+            draw_library_chips(state, lib);
+        }
         if (const auto play = albums_->draw(fonts, state, link, song_menu_, active_playlist_id_,
                                             refused(albums_->open_id()), asked_label_)) {
             if (play->shuffled) {
@@ -462,6 +503,8 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
         }
     } else if (settings_open_ && settings_ != nullptr) {
         settings_->draw(fonts, state, link);
+    } else if (layout() == Layout::Sleeve) {
+        draw_sleeve_library(fonts, state, lib, link);
     } else {
         draw_playlist(fonts, state, lib, link);
     }
@@ -472,67 +515,68 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
     }
     follow_artist();
     follow_item_page(signed_in);
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
+}
 
-    // The queue, a rounded panel like the side bar, down the right. Its name and buttons stay
-    // while the rest scrolls.
-    if (queue_panel) {
-        ImGui::SameLine(0.0f, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
-        ImGui::BeginChild("##queue", {queue_width - gap, upper_height},
-                          ImGuiChildFlags_AlwaysUseWindowPadding);
-        ImGui::PopStyleVar(); // or the tooltips in it have none either
-        ImGui::SetCursorPos({em * 1.2f, em * 1.5f});
-        small_caps(fonts, "PLAY QUEUE", palette::kTextDim);
-        autoplay_.follow(state);
-        if (autoplay_.offered()) {
-            const float radius = em * 1.05f;
-            ImGui::SetCursorPos({queue_width - gap - em * 1.2f - radius * 2.0f, em * 0.8f});
-            autoplay_.draw("##autoplay", radius, link);
-            // A daemon from before autoplay doesn't know QueueClearReq either.
-            if (state.queue_list && state.queue_list->items.size() > 1) {
-                const float width = ImGui::CalcTextSize("Clear").x + em * 1.8f; // chip()'s
-                ImGui::SetCursorPos({queue_width - gap - em * 1.8f - radius * 2.0f - width,
-                                     em * 0.8f + radius - ImGui::GetFrameHeight() * 0.5f});
-                if (chip("Clear", false)) {
-                    send_queue_edit({.kind = QueueEdit::Kind::Clear}, state, link);
-                }
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Take out every song but the one that plays");
-                }
+// The queue, a rounded panel like the side bar, down the right. Its name and buttons stay
+// while the rest scrolls.
+void LibraryView::draw_queue_panel(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
+                                   ImVec2 size) {
+    const float em = ImGui::GetFontSize();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
+    ImGui::BeginChild("##queue", size, ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar(); // or the tooltips in it have none either
+    ImGui::SetCursorPos({em * 1.2f, em * 1.5f});
+    small_caps(fonts, "PLAY QUEUE", palette::kTextDim);
+    autoplay_.follow(state);
+    if (autoplay_.offered()) {
+        const float radius = em * 1.05f;
+        ImGui::SetCursorPos({size.x - em * 1.2f - radius * 2.0f, em * 0.8f});
+        autoplay_.draw("##autoplay", radius, link);
+        // A daemon from before autoplay doesn't know QueueClearReq either.
+        if (state.queue_list && state.queue_list->items.size() > 1) {
+            const float width = ImGui::CalcTextSize("Clear").x + em * 1.8f; // chip()'s
+            ImGui::SetCursorPos({size.x - em * 1.8f - radius * 2.0f - width,
+                                 em * 0.8f + radius - ImGui::GetFrameHeight() * 0.5f});
+            if (chip("Clear", false)) {
+                send_queue_edit({.kind = QueueEdit::Kind::Clear}, state, link);
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Take out every song but the one that plays");
             }
         }
-        ImGui::SetCursorPos({0.0f, em * 3.1f});
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 1.2f, 0.0f});
-        ImGui::BeginChild("##rows", {0.0f, 0.0f}, ImGuiChildFlags_AlwaysUseWindowPadding);
-        ImGui::PopStyleVar();
-        if (const std::optional<QueueEdit> edit = queue_->draw(fonts, state)) {
-            send_queue_edit(*edit, state, link);
-        }
-        if (const std::optional<QueueView::Linked> song = queue_->take_linked()) {
-            song_menu_.picked_elsewhere();
-            song_menu_.copy_link(song->catalog_id, song->title);
-        }
-        ImGui::EndChild();
-        ImGui::EndChild();
     }
-
-    ImGui::PopStyleVar(2);
-
-    // A song added to the end leaves the playlist that plays the one playing.
-    if (const std::optional<RequestId> added = song_menu_.take_added()) {
-        keep_active_playlist(*added, state);
+    ImGui::SetCursorPos({0.0f, em * 3.1f});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 1.2f, 0.0f});
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4{}); // the panel's is there already
+    ImGui::BeginChild("##rows", {0.0f, 0.0f}, ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    if (const std::optional<QueueEdit> edit = queue_->draw(fonts, state)) {
+        send_queue_edit(*edit, state, link);
     }
+    if (const std::optional<QueueView::Linked> song = queue_->take_linked()) {
+        song_menu_.picked_elsewhere();
+        song_menu_.copy_link(song->catalog_id, song->title);
+    }
+    ImGui::EndChild();
+    ImGui::EndChild();
+}
 
-    draw_player_bar(fonts, state, daemon_position, link, screen);
-    song_menu_.draw_dialog();
-    const ImVec2 window_at = ImGui::GetWindowPos();
-    song_menu_.draw_note(window_at.x + size.x * 0.5f, window_at.y + gap + upper_height - em * 0.6f,
-                         size.x - gap * 4.0f);
-    ImGui::EndDisabled();
-    ImGui::End();
+void LibraryView::remember_screen() {
+    if (!settings_open_) {
+        remembered_ = home_open_     ? LibraryScreen::Home
+                      : search_open_ ? LibraryScreen::Search
+                      : albums_open_ ? LibraryScreen::Albums
+                                     : LibraryScreen::Playlists;
+    }
+}
+
+void LibraryView::open_pressed_section(const DaemonState& state, LibraryState& lib) {
+    if (const std::optional<Section> section = section_pressed(state)) {
+        go_to(*section, lib);
+        // Or the keys pressed next stay ImGui's, not the player's.
+        ImGui::SetNavCursorVisible(false);
+    }
 }
 
 // Opens the page Go to artist asked for, in Search. In the middle's window.
@@ -572,6 +616,7 @@ void LibraryView::follow_item_page(bool signed_in) {
                                         : artist       ? "Back to the artist"
                                         : search_open_ ? "Back to Search"
                                         : albums_open_ ? "All albums"
+                                        : grid_open()  ? "All playlists"
                                         : songs_open() ? "Back to Songs"
                                                        : "Back to the playlist");
         item_page_ = true;
@@ -591,11 +636,7 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
     draw_app_label(fonts);
     ImGui::Dummy({0.0f, em * 0.8f});
 
-    if (const std::optional<Section> section = section_pressed(state)) {
-        go_to(*section, lib);
-        // Or the keys pressed next stay ImGui's, not the player's.
-        ImGui::SetNavCursorVisible(false);
-    }
+    open_pressed_section(state, lib);
     if (home_ != nullptr) {
         ImGui::PushID("home");
         if (side_bar_item("Home", home_open_)) {
@@ -705,10 +746,16 @@ void LibraryView::draw_side_bar(const Fonts& fonts, const DaemonState& state, Li
 
 const std::vector<std::size_t>&
 LibraryView::draw_playlist_tools(const std::shared_ptr<const PlaylistListPage>& page) {
-    find_box("Find a playlist", playlist_find_, flags(ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_F),
-             "Ctrl+Shift+F", -FLT_MIN);
-    sort_menu(playlist_sort_, false, -FLT_MIN);
-    ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.2f});
+    const float em = ImGui::GetFontSize();
+    // Beside each other where there's room: not in the side bar.
+    const bool wide = ImGui::GetContentRegionAvail().x > em * 27.0f;
+    find_box("Find a playlist", playlist_find_, kFindPlaylist, "Ctrl+Shift+F",
+             wide ? em * 16.0f : -FLT_MIN);
+    if (wide) {
+        ImGui::SameLine(0.0f, em * 0.8f);
+    }
+    sort_menu(playlist_sort_, false, wide ? em * 10.0f : -FLT_MIN);
+    ImGui::Dummy({0.0f, em * 0.2f});
     return playlist_order_.rows(page, playlist_find_.words(), playlist_sort_, [&] {
         std::vector<ListNames> names;
         names.reserve(page->playlists.size());
@@ -726,6 +773,7 @@ void LibraryView::open_songs_of(std::string_view playlist_id, LibraryState& lib)
         open_id_ = std::string{playlist_id};
     }
     close_panes();
+    playlist_grid_ = false;
     library_.open_playlist(open_id_);
     // Refresh this frame's snapshot so draw_playlist() doesn't flash the
     // previous playlist's track state for a frame.
@@ -745,6 +793,10 @@ void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
         return;
     }
     if (state.auth == AuthState::SigningIn) {
+        if (sign_in_page_ != nullptr) {
+            sign_in_help(*sign_in_page_, state, link);
+            return;
+        }
         ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
         ImGui::TextUnformatted("Finish signing in to Apple Music in your browser\xE2\x80\xA6");
         ImGui::PopStyleColor();

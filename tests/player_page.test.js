@@ -97,7 +97,7 @@ class FakeMusic {
         this.items = items;
         this.fire('queueItemsDidChange', items);
     }
-    get nowPlayingItem() { return this.items[this.position]; }
+    get nowPlayingItem() { return this.items[this.position] ?? this.lastOfCleared; }
     get nowPlayingItemIndex() { return this.position; }
     setQueue({ song, startTime }) {
         this.calls.push('setQueue');
@@ -116,6 +116,14 @@ class FakeMusic {
         const answer = deferred();
         this.laters.push({ song, resolve: answer.resolve, reject: answer.reject });
         return answer.promise.then(() => { this.changeItems([...this.items, itemOf(song)]); });
+    }
+    // The song that plays goes on, and stays the current one.
+    clearQueue() {
+        this.calls.push('clearQueue');
+        this.lastOfCleared = this.nowPlayingItem;
+        this.changeItems([]);
+        this.position = -1;
+        return Promise.resolve();
     }
     changeToMediaAtIndex(index) {
         this.calls.push(`change ${index}`);
@@ -906,6 +914,8 @@ test('a token in MusicKit\'s message never reaches a line', async () => {
     const jwt = 'eyJhbGc.eyJzdWI.c2ln';
     music.queues[0].reject({ errorCode: 'UNAUTHORIZED', description: `Bad ${jwt} token` });
     await settle();
+    refuseToken(p.asks[0]);
+    await settle();
     assert.deepEqual(p.events(), ['am:ready', 'am:error 1 token UNAUTHORIZED: Bad [token] token']);
 });
 
@@ -1060,6 +1070,202 @@ test('a load that fails with a good developer token keeps its own error', async 
         answer(p.asks[0]);
         await settle();
         assert.deepEqual(p.events(), ['am:ready', 'am:error 1 other Something broke']);
+    }
+});
+
+// MusicKit's codes that can be about either token.
+const kRefusals = ['AUTHORIZATION_ERROR', 'TOKEN_EXPIRED', 'UNAUTHORIZED_ERROR', 'ACCESS_DENIED'];
+const lastKind = (p) => p.events().at(-1).split(' ')[2];
+
+test('a refused song is blamed on the sign-in only if Apple takes the developer token (#300, #828)',
+     async () => {
+    const cases = [
+        ['user-token', (ask) => ask.resolve({ status: 200 }), 'sign-in'],
+        ['user-token', refuseToken, 'token'],
+        ['user-token', (ask) => ask.reject(new Error('The operation timed out.')), 'network'],
+        ['user-token', (ask) => ask.resolve({ status: 429 }), 'too-many-requests'],
+        ['user-token', (ask) => ask.resolve({ status: 500 }), 'other'],
+        ['', (ask) => ask.resolve({ status: 200 }), 'other'],
+        ['', refuseToken, 'token'],
+    ];
+    for (const errorCode of kRefusals) {
+        for (const [signIn, answer, kind] of cases) {
+            const p = openPage();
+            p.page.amSetUserToken(signIn);
+            const music = await failLoad(p, { errorCode, description: 'No' });
+            assert.deepEqual(p.events(), ['am:ready']); // until Apple has answered
+            answer(p.asks[0]);
+            await settle();
+            assert.deepEqual(p.events(), ['am:ready', `am:error 1 ${kind} ${errorCode}: No`]);
+            assert.equal(p.asks.length, 1);
+            assert.equal(music.musicUserToken, signIn);
+            assert.ok(!music.calls.includes('unauthorize'));
+        }
+    }
+});
+
+test('a MusicKit configuration error isn\'t blamed on the sign-in', async () => {
+    for (const error of [{ errorCode: 'CONFIGURATION_ERROR' }, { code: 'CONFIGURATION_ERROR' }]) {
+        const p = openPage();
+        p.page.amSetUserToken('user-token');
+        await failLoad(p, { ...error, description: 'No' });
+        assert.equal(lastKind(p), 'token');
+        assert.deepEqual(p.asks, []);
+    }
+});
+
+test('a sign-in that changed while Apple was asked isn\'t blamed for the one before (#300)',
+     async () => {
+    const changes = [
+        (p) => p.page.amSetUserToken('token-2'),
+        (p) => p.page.amSetUserToken(''),
+        (p, music) => { // MusicKit renews it
+            music.isAuthorized = true;
+            music.musicUserToken = 'token-2';
+            music.fire('userTokenDidChange');
+        },
+    ];
+    for (const change of changes) {
+        const p = openPage();
+        p.page.amSetUserToken('token-1');
+        const music = await failLoad(p, { errorCode: 'TOKEN_EXPIRED', description: 'No' });
+        change(p, music);
+        await takeToken(p);
+        assert.equal(lastKind(p), 'other');
+    }
+});
+
+test('after MusicKit drops the sign-in the next load has it again, not a preview (#300)', async () => {
+    const cases = [
+        ['AUTHORIZATION_ERROR', 200, 'sign-in'],
+        ['AUTHORIZATION_ERROR', 401, 'token'],
+        ['AUTHORIZATION_ERROR', 429, 'too-many-requests'],
+        ['AUTHORIZATION_ERROR', 500, 'other'],
+        ['NOT_FOUND', null, 'not-found'],
+    ];
+    for (const [errorCode, status, kind] of cases) {
+        const p = openPage();
+        p.page.amSetUserToken('user-token');
+        const music = await configure(p);
+        p.page.amLoad('1', '1');
+        await settle();
+        music.musicUserToken = ''; // as MusicKit does when Apple refuses a song
+        music.queues[0].reject({ errorCode, description: 'No' });
+        await settle();
+        if (status) p.asks[0].resolve({ status });
+        await settle();
+        assert.equal(lastKind(p), kind);
+        p.page.amLoad('1', '2');
+        await settle();
+        assert.equal(music.queues[1].token, 'user-token');
+    }
+});
+
+test('a load that starts while Apple is still asked has the sign-in again too (#300)', async () => {
+    const drops = [
+        async (p, music) => { // the load fails
+            p.page.amLoad('1', '1');
+            await settle();
+            music.musicUserToken = '';
+            music.queues[0].reject({ errorCode: 'AUTHORIZATION_ERROR', description: 'No' });
+        },
+        async (p, music) => { // it goes silent
+            p.page.amLoad('1', '1');
+            await settle();
+            music.musicUserToken = '';
+            music.playbackState = S.stopped;
+            music.queues[0].resolve(queueOf());
+        },
+    ];
+    for (const drop of drops) {
+        const p = openPage();
+        p.page.amSetUserToken('user-token');
+        const music = await configure(p);
+        await drop(p, music);
+        await settle();
+        assert.equal(p.asks.length, 1); // and not answered
+        p.page.amLoad('1', '2');
+        await settle();
+        assert.equal(music.queues[1].token, 'user-token');
+        p.asks[0].resolve({ status: 200 });
+        await settle();
+        assert.deepEqual(p.events(), ['am:ready']);
+    }
+});
+
+test('a paused song that MusicKit drops the sign-in for doesn\'t ask Apple anything (#300)', async () => {
+    const p = openPage();
+    p.page.amSetUserToken('user-token');
+    const music = await configure(p);
+    p.page.amLoad('1', '1');
+    await load(music);
+    p.page.amPause();
+    music.musicUserToken = '';
+    music.fire('userTokenDidChange');
+    music.state(S.stopped);
+    await settle();
+    assert.deepEqual(p.asks, []);
+});
+
+test('a song that goes silent as MusicKit drops the sign-in is am:error sign-in (#767)', async () => {
+    const drops = [
+        async (p) => { // before play() has answered
+            p.page.amLoad('1', '1');
+            await settle();
+        },
+        async (p, music) => { // while it plays, as Apple refuses the next song
+            music.playbackState = S.playing;
+            p.page.amLoad('1', '1');
+            await load(music);
+        },
+    ];
+    for (const [i, start] of drops.entries()) {
+        for (const [answer, kind] of [
+            [(ask) => ask.resolve({ status: 200 }), 'sign-in'],
+            [(ask) => ask.reject(new Error('The operation timed out.')), 'network'],
+            [(ask) => ask.resolve({ status: 500 }), null],
+        ]) {
+            const p = openPage();
+            p.page.amSetUserToken('user-token');
+            const music = await configure(p);
+            await start(p, music);
+            music.musicUserToken = '';
+            music.playbackState = S.stopped;
+            if (i === 0) {
+                music.queues[0].resolve(queueOf());
+            } else {
+                music.fire('userTokenDidChange');
+            }
+            await settle();
+            for (const ask of p.asks) answer(ask);
+            await settle();
+            const errors = p.events().filter((line) => line.startsWith('am:error'));
+            assert.deepEqual(errors, kind ?
+                [`am:error 1 ${kind} NOT_STARTED: MusicKit did not start the song`] : []);
+        }
+    }
+});
+
+test('MusicKit dropping the sign-in is no error while the song plays, or after a sign-out', async () => {
+    for (const signOut of [false, true]) {
+        const p = openPage();
+        p.page.amSetUserToken('user-token');
+        const music = await configure(p);
+        music.playbackState = S.playing;
+        p.page.amLoad('1', '1');
+        await load(music);
+        if (signOut) {
+            p.page.amSetUserToken('');
+            await settle();
+            music.playbackState = S.stopped;
+        }
+        music.musicUserToken = '';
+        music.fire('userTokenDidChange');
+        await settle();
+        assert.equal(p.asks.length, signOut ? 0 : 1);
+        for (const ask of p.asks) ask.resolve({ status: 200 });
+        await settle();
+        assert.deepEqual(p.events().filter((line) => line.startsWith('am:error')), []);
     }
 });
 
@@ -1996,6 +2202,186 @@ test('amNext without a song leaves nothing for MusicKit to move on to', async ()
     assert.equal(music.items.length, 1);
     p.page.amNext('2'); // and back
     assert.equal(music.calls.at(-1), 'playLater');
+});
+
+// A 200-second song with song 2 queued and its first part joined on, `left` seconds before its end.
+// `start` is where the song begins on the element.
+async function nearEnd(left, start = 0) {
+    const p = openPage();
+    const music = await configure(p);
+    music.isAuthorized = true;
+    await loadWithNext(p, music, '1', '1', '2');
+    const buffer = { currentTimestampOffset: start, currentItem: { id: '2' } };
+    music._playbackController = { _mediaItemPlayback: { _currentPlayer: { _buffer: buffer } } };
+    const element = {
+        readyState: 4, duration: Infinity, buffered: loadedRanges([0, start + 210]),
+        dispatchEvent() {},
+    };
+    p.elements.push(element);
+    const at = (seconds) => {
+        element.currentTime = start + 200 - seconds;
+        music.currentPlaybackTime = Math.floor(200 - seconds);
+        music.fire('playbackTimeDidChange', {});
+    };
+    music.state(S.playing);
+    at(left);
+    music.calls.length = 0;
+    return { p, music, at };
+}
+
+test('MusicKit waiting at the end of a song ends it (#815)', async () => {
+    for (const start of [0, 300]) {
+        const { p, music, at } = await nearEnd(1, start);
+        music.state(S.waiting); // a slow connection
+        assert.deepEqual(endings(p), []);
+        music.state(S.playing);
+        at(-0.05);
+        music.state(S.waiting);
+        assert.deepEqual(endings(p), ['am:ended 1']);
+    }
+});
+
+test('the queued song\'s amLoad starts it while MusicKit still waits at the end (#815)', async () => {
+    for (const start of [0, 300]) {
+        const { p, music, at } = await nearEnd(1, start);
+        const played = music.played;
+        at(-0.05);
+        music.state(S.waiting);
+        p.page.amLoad('2', '2'); // all the daemon sends after am:ended: it stays at Playing
+        await settle();
+        assert.deepEqual([music.position, music.playbackState], [0, S.waiting]); // still stuck
+        assert.deepEqual(music.calls, ['change 1']);
+
+        music.position = 1;
+        music.fire('nowPlayingItemDidChange', {});
+        music.changes[0].resolve();
+        await settle();
+        music.currentPlaybackTime = 0;
+        music.state(S.playing);
+        heard(music);
+        await settle();
+        assert.deepEqual(music.calls, ['change 1']);
+        assert.equal(music.played, played); // changing to it plays it
+        assert.equal(music.paused + music.stopped, 0);
+        assert.deepEqual(p.tracks().map((t) => [t.load, t.id]), [['1', '1'], ['2', '2']]);
+        assert.deepEqual(p.events().slice(-3), ['am:state buffering', 'am:ended 1', 'am:state playing']);
+        assert.equal(endings(p).length, 1);
+    }
+});
+
+test('MusicKit waiting at the end for the next song to load does not end it (#815)', async () => {
+    for (const start of [0, 300]) {
+        const { p, music, at } = await nearEnd(1, start);
+        p.elements[0].buffered = loadedRanges([0, start + 200.05]);
+        at(-0.05);
+        music.state(S.waiting);
+        assert.deepEqual(endings(p), []);
+    }
+});
+
+test('MusicKit waiting at the end while paused or stopped does not end it (#815)', async () => {
+    for (const cmd of ['amPause', 'amStop']) {
+        const { p, music, at } = await nearEnd(1);
+        at(-0.05);
+        p.page[cmd]();
+        music.state(S.waiting);
+        assert.deepEqual(endings(p), []);
+    }
+});
+
+test('a removed next song is taken out with its audio 4 seconds before the end (#706)', async () => {
+    for (const start of [0, 300]) {
+        const { p, music, at } = await nearEnd(8, start);
+        p.page.amNext();
+        at(4.1);
+        assert.deepEqual(music.calls, []);
+        at(4);
+        at(3.8);
+        assert.deepEqual(music.calls, ['clearQueue']);
+        assert.deepEqual(p.events().filter((line) => line.startsWith('am:ended')), []);
+        music.state(S.ended);
+        assert.equal(p.events().at(-1), 'am:ended 1');
+    }
+});
+
+test('a next song that comes back before that was never taken out (#706)', async () => {
+    const { p, music, at } = await nearEnd(8);
+    p.page.amNext();
+    p.page.amNext('2');
+    at(3);
+    assert.deepEqual(music.calls, []);
+    p.page.amNext('3'); // another song: MusicKit takes the audio out itself
+    assert.deepEqual(music.calls, ['remove 1', 'playLater']);
+});
+
+test('a next song removed in the last 4 seconds only leaves the queue (#706)', async () => {
+    const { p, music, at } = await nearEnd(3.9);
+    p.page.amNext();
+    at(3.6);
+    assert.deepEqual(music.calls, ['remove 1']);
+});
+
+test('a removed next song whose first part is still loading only leaves the queue (#706)', async () => {
+    for (const start of [0, 300]) {
+        const { p, music, at } = await nearEnd(8, start);
+        p.elements[0].buffered = loadedRanges([0, start + 200.05]);
+        p.page.amNext();
+        at(3.9);
+        assert.deepEqual(music.calls, ['remove 1']);
+    }
+});
+
+test('a removed next song only leaves the queue while an older one is still joined on (#706)', async () => {
+    const { p, music, at } = await nearEnd(8);
+    p.page.amNext('3');
+    music.laters.at(-1).resolve();
+    await settle();
+    p.page.amNext();
+    at(3.9);
+    assert.deepEqual(music.calls, ['remove 1', 'playLater', 'remove 1']);
+});
+
+test('nothing is queued behind a song once the queue was cleared, and the next one loads (#706)', async () => {
+    const { p, music, at } = await nearEnd(8);
+    p.page.amNext();
+    at(3.9);
+    p.page.amNext('2');
+    at(3);
+    assert.deepEqual(music.calls, ['clearQueue']);
+    music.state(S.ended);
+    p.page.amLoad('2', '2', '3');
+    p.page.amPlay();
+    await load(music);
+    assert.deepEqual(music.calls, ['clearQueue', 'setQueue', 'playLater']);
+});
+
+test('Play after Stop, and a seek, load a song again whose queue was cleared (#706)', async () => {
+    for (const press of [
+        (page) => { page.amStop(); page.amPlay(); },
+        (page) => page.amSeek(20),
+    ]) {
+        const { p, music, at } = await nearEnd(8);
+        p.elements[0].buffered = loadedRanges([150, 210]);
+        p.page.amNext();
+        at(3.9);
+        press(p.page);
+        await settle();
+        assert.deepEqual(music.calls, ['clearQueue', 'setQueue']);
+    }
+});
+
+test('a seek to a loaded spot near the end still moves the element after clearQueue (#706)', async () => {
+    const { p, music, at } = await nearEnd(8);
+    const events = [];
+    p.elements[0].dispatchEvent = (e) => events.push(e.type);
+    p.page.amNext();
+    at(3.9);
+    p.page.amSeek(199.6);
+    await settle();
+    assert.deepEqual(music.calls, ['clearQueue']);
+    assert.deepEqual(music.seeks, []);
+    assert.equal(p.elements[0].currentTime, 199.6);
+    assert.deepEqual(events, ['timeupdate']);
 });
 
 test('amNext while the song loads is queued after it', async () => {
@@ -3622,6 +4008,13 @@ test('amSimilar says which songs MusicKit\'s autoplay adds, and takes them out a
     p.page.amNext('21'); // what the daemon makes of it
     await settle();
     assert.equal(music.laters.at(-1).song, '21');
+});
+
+test('a removed next song leaves the queue before similar songs are asked for (#706)', async () => {
+    const { p, music } = await nearEnd(8);
+    p.page.amNext();
+    p.page.amSimilar('1');
+    assert.deepEqual(music.calls, ['remove 1', 'autoplay on']);
 });
 
 test('amSimilar before the song is heard waits for it', async () => {

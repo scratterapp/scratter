@@ -394,7 +394,8 @@ TEST_CASE("sign-in says why it was refused, and each state has a label", "[now_p
     }
     CHECK(std::string(auth_label(AuthState::SignedIn, AuthProblem::None)) == "Signed in");
     CHECK(std::string(auth_explanation(AuthState::SigningIn, AuthProblem::None)) ==
-          "The sign-in page is open in your browser.");
+          "The sign-in page should be open in your browser. If it isn't, Settings can copy its "
+          "address.");
     // No keyring at all, and one that wouldn't open, read differently.
     CHECK(std::string(auth_label(AuthState::Unavailable, AuthProblem::None)) == "No keyring");
     CHECK(std::string(auth_label(AuthState::Unavailable, AuthProblem::VaultRefused)) ==

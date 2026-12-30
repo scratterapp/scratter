@@ -8,6 +8,8 @@
 
 #include <windows.h>
 
+#include "loopback_peer.hpp"
+
 #include <iphlpapi.h>
 
 #include <cstdint>
@@ -20,9 +22,10 @@ namespace am::pal::win32_tcp {
                                                     std::uint16_t local_port,
                                                     std::uint16_t remote_port);
 
-// Matches IPv4-mapped IPv6 loopback (::ffff:127.0.0.1).
+// IPv4 matches ::ffff:127.0.0.1, IPv6 ::1.
 [[nodiscard]] std::optional<DWORD> connection_owner(std::span<const MIB_TCP6ROW_OWNER_PID> rows,
                                                     std::uint16_t local_port,
-                                                    std::uint16_t remote_port);
+                                                    std::uint16_t remote_port,
+                                                    LoopbackFamily family);
 
 } // namespace am::pal::win32_tcp
