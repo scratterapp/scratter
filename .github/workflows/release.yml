@@ -124,7 +124,7 @@ jobs:
         run: |
           (cd dist && sha256sum -c SHA256SUMS.txt)
           cat > notes.md <<'EOF'
-          An unofficial Apple Music player, not made or endorsed by Apple. You need an Apple Music subscription to play whole songs.
+          An unofficial Apple Music player, not affiliated with or endorsed by Apple. You need an Apple Music subscription to play whole songs.
 
           **Windows:** download the installer below and run it. It isn't signed, so Windows warns about it first. `SHA256SUMS.txt` has its checksum.
 
