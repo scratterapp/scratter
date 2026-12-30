@@ -59,11 +59,20 @@ in_build_container() {
     fi
 
     step "Check binary hardening"
-    local daemon=pkg/scratter/usr/bin/scratterd
-    readelf -hW "$daemon" | grep -q 'Position-Independent Executable' || fail "scratterd is not PIE"
-    readelf -lW "$daemon" | grep -q GNU_RELRO || fail "scratterd lacks GNU_RELRO"
-    readelf -dW "$daemon" | grep -q BIND_NOW || fail "scratterd lacks BIND_NOW"
-    readelf -lW "$daemon" | grep -qE 'GNU_STACK.*RW ' || fail "scratterd has executable stack"
+    local program binary
+    for program in scratterd am-ui amctl; do
+        binary=pkg/scratter/usr/bin/$program
+        # Not grep -q: it leaves at the first match, and a tool with more to say then fails.
+        readelf -hW "$binary" | grep 'Position-Independent Executable' > /dev/null ||
+            fail "$program is not PIE"
+        readelf -lW "$binary" | grep GNU_RELRO > /dev/null || fail "$program lacks GNU_RELRO"
+        readelf -dW "$binary" | grep BIND_NOW > /dev/null || fail "$program lacks BIND_NOW"
+        readelf -lW "$binary" | grep -E 'GNU_STACK.*RW ' > /dev/null ||
+            fail "$program has executable stack"
+        nm -D "$binary" | grep __stack_chk_fail > /dev/null ||
+            fail "$program lacks the stack protector"
+        nm -D "$binary" | grep '_chk@' > /dev/null || fail "$program lacks _FORTIFY_SOURCE"
+    done
 
     step "Check its dependencies"
     pacman -S --noconfirm --noprogressbar --needed namcap desktop-file-utils
