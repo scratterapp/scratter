@@ -853,6 +853,10 @@ endforeach()
 add_executable(seek_driver seek_driver.cpp)
 target_link_libraries(seek_driver PRIVATE am_playback)
 am_enable_warnings(seek_driver)
+# The app's check of a downloaded token, for the token service's tests (tools/token_service/).
+add_executable(take_token take_token.cpp)
+target_link_libraries(take_token PRIVATE am_net)
+am_enable_warnings(take_token)
 if(AM_NODE_EXECUTABLE AND NOT EXISTS "${AM_NODE_EXECUTABLE}")
     unset(AM_NODE_EXECUTABLE CACHE)
 endif()
@@ -870,12 +874,12 @@ if(AM_NODE_EXECUTABLE)
     string(REGEX REPLACE "^v" "" am_node_version "${am_node_version}")
 endif()
 if(NOT AM_NODE_EXECUTABLE)
-    message(STATUS "Node.js not found: the page script tests (player_page_js, seek_pauses_js, sign_in_page_js, web_audio_bridge_js) "
-                   "are left out")
+    message(STATUS "Node.js not found: the page script tests (player_page_js, seek_pauses_js, sign_in_page_js, web_audio_bridge_js, "
+                   "token_service_js) are left out")
 elseif(NOT am_node_version MATCHES "^[0-9]+\\." OR am_node_version VERSION_LESS 18)
     message(STATUS "Node.js at ${am_node_path} is version '${am_node_version}', older than 18 "
-                   "or unreadable: the page script tests (player_page_js, seek_pauses_js, sign_in_page_js, web_audio_bridge_js) are "
-                   "left out")
+                   "or unreadable: the page script tests (player_page_js, seek_pauses_js, sign_in_page_js, web_audio_bridge_js, "
+                   "token_service_js) are left out")
 else()
     add_test(NAME player_page_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/player_page.test.js"
@@ -889,6 +893,9 @@ else()
     add_test(NAME sign_in_page_js
              COMMAND "${am_node_path}" "${CMAKE_CURRENT_SOURCE_DIR}/sign_in_page.test.js"
                      "$<TARGET_FILE:dump_sign_in_page>")
+    add_test(NAME token_service_js
+             COMMAND "${am_node_path}" "${PROJECT_SOURCE_DIR}/tools/token_service/worker.test.mjs"
+                     "$<TARGET_FILE:take_token>")
 endif()
 
 # On Windows a debug build's failed REQUIRE (Catch2 runs without exceptions, so
