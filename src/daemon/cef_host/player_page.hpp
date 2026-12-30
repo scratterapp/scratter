@@ -129,6 +129,7 @@ let item = null;          // MusicKit's item for songId, once it has loaded
 let seekTo = null;        // an amSeek() from before the song had loaded
 let moving = null;        // the amSeek() MusicKit hasn't finished yet, which play waits for
 let starting = null;      // MusicKit's answer to the last play()
+let lastPlay = null;      // the same, kept when another song loads
 let answered = false;     // MusicKit has answered it, so this load's song has started
 let loadedAt = null;      // the amSeek() spot this load started from, if there was one
 let correctedLoad = null; // the amLoad number that MusicKit played another song for (#813)
@@ -698,6 +699,13 @@ async function load() {
   const change = turn.then(() => mine === loads && limited(async () => {
     if (await changeToNext(mine, next, wentOn, playAfterStop)) return true;
     if (mine !== loads) return false;
+    // A play() that MusicKit hasn't begun goes on past setQueue(), and would start the
+    // song from 0 and not the seek's spot (#799).
+    if (seekTo && lastPlay) {
+      const limit = new Promise((done) => setTimeout(done, kSeekLimitMillis));
+      await Promise.race([lastPlay.catch(() => {}), limit]);
+      if (mine !== loads) return false;
+    }
     // As in queueNext(). Here MusicKit goes silent without an error.
     if (tokenRanOut()) {
       await music.stop(); // the song before may still play
@@ -830,6 +838,7 @@ async function play() {
   watchSilence();
   const start = music.play();
   starting = start;
+  lastPlay = start;
   answered = false;
   try {
     await start;
@@ -996,6 +1005,7 @@ window.amConfigure = async (developerToken) => {
   appliedToken = '';
   unconfigured = null;
   starting = null;
+  lastPlay = null;
   ready = false;
   ++loads;
   if (!(await musicKitLoaded())) {
