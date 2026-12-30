@@ -8,9 +8,11 @@ the first three items are open questions, not chores. None of this is legal advi
 
 ## Making the draft
 
-Set the version in the root `CMakeLists.txt` and in `packaging/linux/PKGBUILD` and merge
-that. Run the "Arch package" workflow by hand on `main` and wait for it to pass. Then tag
-that commit with a signed tag and push the tag:
+Set the version in the root `CMakeLists.txt` and `pkgver` in `packaging/linux/PKGBUILD`, and
+merge that. For a beta, CMake keeps the plain version and only `pkgver` names the beta:
+`0.1.0beta1` goes with the tag `v0.1.0-beta.1`, since Arch allows no hyphen there. The
+PKGBUILD works out its tag from `pkgver`. Run the "Arch package" workflow by hand on `main`
+and wait for it to pass. Then tag that commit with a signed tag and push the tag:
 
 ```sh
 git tag -s v0.1.0 -m "Scratter 0.1.0"
@@ -87,7 +89,8 @@ These have to be settled before the first public binary.
 ## What we say about it
 
 - [ ] **The release notes carry this:** the text about old copies of the sign-in, in
-  [`old-sign-in-copies.md`](old-sign-in-copies.md). For the first release.
+  [`old-sign-in-copies.md`](old-sign-in-copies.md). For the betas and 0.1.0. `release.yml`
+  adds it to the draft from that file, so take that out of `release.yml` after 0.1.0.
 - [ ] **No claim that Apple makes or endorses it.** The README, release notes,
   AUR description and app's About text say Scratter is unofficial and not
   affiliated with Apple (as `LEGAL.md` already does). Use "Apple Music" only to
@@ -126,8 +129,8 @@ These have to be settled before the first public binary.
 The October 2026 security audit found these.
 
 - [ ] **The browser gets security updates.** WebView2 updates itself, and on Linux the
-  distribution updates QtWebEngine. Say in the release notes that Linux users get
-  browser fixes only as fast as their distribution ships them.
+  distribution updates QtWebEngine. The notes that `release.yml` writes say that Linux
+  users get browser fixes only as fast as their distribution ships them.
 - [x] **The GPU decision is made.** We keep what each browser does. Robbie and Kero both
   agreed on 2026-12-25.
   - **Windows:** WebView2 runs its GPU and audio code in processes of its own, never in ours.
