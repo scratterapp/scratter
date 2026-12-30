@@ -733,11 +733,11 @@ TEST_CASE("WebView asks allows() about where a redirect goes too") {
 }
 
 // People set these for every Qt browser they have, and Qt puts them before what
-// we ask for. ctest runs this case and the next with all three set
+// we ask for. ctest runs this case and the next with all of them set
 // (tests/CMakeLists.txt); the next needs our switches to have arrived.
 TEST_CASE("the environment can't change the browser's switches") {
     for (const char* name : {"QTWEBENGINE_CHROMIUM_FLAGS", "QTWEBENGINE_DISABLE_SANDBOX",
-                             "QTWEBENGINE_REMOTE_DEBUGGING"}) {
+                             "QTWEBENGINE_REMOTE_DEBUGGING", "QT_QPA_PLATFORMTHEME"}) {
         CAPTURE(name);
         CHECK(std::getenv(name) == nullptr);
     }
