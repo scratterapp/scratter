@@ -914,7 +914,7 @@ test('a token in MusicKit\'s message never reaches a line', async () => {
     const jwt = 'eyJhbGc.eyJzdWI.c2ln';
     music.queues[0].reject({ errorCode: 'UNAUTHORIZED', description: `Bad ${jwt} token` });
     await settle();
-    refuseToken(p.asks[0]);
+    await refuseToken(p.asks[0], p);
     await settle();
     assert.deepEqual(p.events(), ['am:ready', 'am:error 1 token UNAUTHORIZED: Bad [token] token']);
 });
@@ -946,8 +946,17 @@ const kMusicKitWidevine = {
 
 // Answers as Apple does when the developer token is refused: 401 from the address in Apple's
 // guide to these tokens, and 200 from its cache for others, whoever asks (/v1/storefronts/us, say).
-function refuseToken(ask) {
+function answerRefused(ask) {
     ask.resolve({ status: ask.url === 'https://api.music.apple.com/v1/test' ? 401 : 200 });
+}
+
+// Apple refuses the token both times: the page only believes a second 401 (#406).
+async function refuseToken(ask, p) {
+    answerRefused(ask);
+    await settle();
+    p.runTimers(1000);
+    await settle();
+    answerRefused(p.asks.at(-1));
 }
 
 // What MusicKit's setQueue() fails with when Apple answers 401, with a JSON body and with an empty
@@ -973,7 +982,7 @@ test('a load Apple refuses the developer token for is am:error token', async () 
         assert.deepEqual(p.events(), ['am:ready']); // until Apple has answered
         assert.equal(p.asks.length, 1);
         assert.equal(p.asks[0].options.headers.Authorization, 'Bearer developer-token');
-        refuseToken(p.asks[0]);
+        await refuseToken(p.asks[0], p);
         await settle();
         assert.equal(p.asks[0].options.cache, 'no-store');
         assert.equal(p.events().length, 2);
@@ -990,7 +999,7 @@ test('two errors for one load are one am:error and one question', async () => {
     music.fire('mediaPlaybackError', { errorCode: 'MEDIA_LICENSE', description: 'No' });
     await settle();
     assert.equal(p.asks.length, 1);
-    refuseToken(p.asks[0]);
+    await refuseToken(p.asks[0], p);
     await settle();
     assert.deepEqual(p.events(), ['am:ready', 'am:error 1 token MEDIA_LICENSE: No']);
 });
@@ -998,7 +1007,7 @@ test('two errors for one load are one am:error and one question', async () => {
 test('after a refused developer token, a new one plays and is the one asked about', async () => {
     const p = openPage();
     const music = await failLoad(p, refusedLoads()[0]);
-    refuseToken(p.asks[0]);
+    await refuseToken(p.asks[0], p);
     await settle();
     p.page.amConfigure('new-developer-token');
     p.page.amLoad('1', '2');
@@ -1008,8 +1017,8 @@ test('after a refused developer token, a new one plays and is the one asked abou
     assert.equal(music.played, 1);
     music.fire('mediaPlaybackError', new Error('Something broke'));
     await settle();
-    assert.equal(p.asks[1].options.headers.Authorization, 'Bearer new-developer-token');
-    p.asks[1].resolve({ status: 200 });
+    assert.equal(p.asks[2].options.headers.Authorization, 'Bearer new-developer-token');
+    p.asks[2].resolve({ status: 200 });
     await settle();
     assert.equal(p.events().at(-1), 'am:error 2 other Something broke');
 });
@@ -1033,7 +1042,7 @@ test('a licence or a part of the song that didn\'t arrive is a network error (#8
             await load(music);
             music.fire('mediaPlaybackError', error);
             await settle();
-            answer(p.asks[0]);
+            await answer(p.asks[0], p);
             await settle();
             assert.equal(p.events().at(-1), `am:error 1 ${kind} MEDIA_SESSION: ${error.message}`);
         }
@@ -1094,10 +1103,10 @@ test('a refused song is blamed on the sign-in only if Apple takes the developer 
             p.page.amSetUserToken(signIn);
             const music = await failLoad(p, { errorCode, description: 'No' });
             assert.deepEqual(p.events(), ['am:ready']); // until Apple has answered
-            answer(p.asks[0]);
+            await answer(p.asks[0], p);
             await settle();
             assert.deepEqual(p.events(), ['am:ready', `am:error 1 ${kind} ${errorCode}: No`]);
-            assert.equal(p.asks.length, 1);
+            assert.equal(p.asks.length, answer === refuseToken ? 2 : 1);
             assert.equal(music.musicUserToken, signIn);
             assert.ok(!music.calls.includes('unauthorize'));
         }
@@ -1152,7 +1161,8 @@ test('after MusicKit drops the sign-in the next load has it again, not a preview
         music.musicUserToken = ''; // as MusicKit does when Apple refuses a song
         music.queues[0].reject({ errorCode, description: 'No' });
         await settle();
-        if (status) p.asks[0].resolve({ status });
+        if (status === 401) await refuseToken(p.asks[0], p);
+        else if (status) p.asks[0].resolve({ status });
         await settle();
         assert.equal(lastKind(p), kind);
         p.page.amLoad('1', '2');
@@ -1288,7 +1298,7 @@ test('a song that silently doesn\'t start with a refused developer token is am:e
         const p = openPage();
         const music = await loadSilently(p);
         music.playbackState = state;
-        refuseToken(p.asks[0]);
+        await refuseToken(p.asks[0], p);
         await settle();
         assert.equal(p.events().at(-1),
                      'am:error 1 token NOT_STARTED: MusicKit did not start the song');
@@ -1366,7 +1376,7 @@ test('a song loaded while stopped needs Apple\'s answer, not only the cache\'s (
         [takeToken, 1, 'am:state stopped'],
         [(p) => p.asks[0].reject(new TypeError('Failed to fetch')), 0,
          'am:error 1 network no answer from Apple Music'],
-        [(p) => refuseToken(p.asks[0]), 0,
+        [(p) => refuseToken(p.asks[0], p), 0,
          'am:error 1 token Apple refused the developer token'],
         [(p) => p.asks[0].resolve({ status: 429 }), 0,
          'am:error 1 too-many-requests Apple Music said too many requests'],
@@ -1403,7 +1413,7 @@ test('a song that starts, or is paused or replaced, while Apple is asked is no e
     for (const change of changes) {
         const p = openPage();
         change(p, await loadSilently(p));
-        refuseToken(p.asks[0]);
+        await refuseToken(p.asks[0], p);
         await settle();
         assert.deepEqual(p.events().filter((line) => line.startsWith('am:error')), []);
     }
@@ -1521,7 +1531,7 @@ test('an answer about the developer token after the next amLoad is ignored', asy
     await failLoad(p, refusedLoads()[0]);
     p.page.amLoad('2', '2');
     await settle();
-    refuseToken(p.asks[0]);
+    await refuseToken(p.asks[0], p);
     await settle();
     assert.deepEqual(p.events(), ['am:ready']);
 });
@@ -1531,6 +1541,76 @@ function tokenEnding(seconds) {
     const claims = { iss: '???>>>', exp: Math.floor(Date.now() / 1000) + seconds };
     return `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.c2ln`;
 }
+
+test('a 401 is asked about again after a second, and only a second one is believed (#406)',
+     async () => {
+    const seconds = [
+        [(ask) => ask.resolve({ status: 200 }), 'sign-in'],
+        [answerRefused, 'token'],
+        [(ask) => ask.reject(new TypeError('Failed to fetch')), 'network'],
+    ];
+    for (const [second, kind] of seconds) {
+        const p = openPage();
+        p.page.amSetUserToken('user-token');
+        await failLoad(p, { errorCode: 'UNAUTHORIZED_ERROR', description: 'No' });
+        answerRefused(p.asks[0]);
+        await settle();
+        assert.equal(p.asks.length, 1); // not at once
+        assert.deepEqual(p.events(), ['am:ready']);
+        p.runTimers(1000);
+        await settle();
+        assert.equal(p.asks.length, 2);
+        assert.equal(p.asks[1].url, p.asks[0].url);
+        second(p.asks[1]);
+        await settle();
+        assert.equal(p.pending(1000), 0);
+        assert.equal(p.asks.length, 2);
+        assert.deepEqual(p.events(), ['am:ready', `am:error 1 ${kind} UNAUTHORIZED_ERROR: No`]);
+    }
+});
+
+test('a developer token that has run out meanwhile isn\'t asked about again (#406)', async () => {
+    const p = openPage();
+    const music = await failLoad(p, new Error('Something broke'));
+    answerRefused(p.asks[0]);
+    await settle();
+    music.developerToken = tokenEnding(-1);
+    p.runTimers(1000);
+    await settle();
+    assert.equal(p.asks.length, 1);
+    assert.equal(p.events().at(-1), 'am:error 1 token Something broke');
+});
+
+test('a new load, a stop or a new token during the wait to ask again wins (#406)', async () => {
+    const changes = [
+        (p) => p.page.amLoad('2', '2'),
+        (p) => p.page.amStop(),
+        (p) => p.page.amConfigure('new-developer-token'),
+    ];
+    for (const change of changes) {
+        const p = openPage();
+        await loadSilently(p);
+        answerRefused(p.asks[0]);
+        await settle();
+        change(p);
+        await settle();
+        p.runTimers(1000);
+        await settle();
+        for (const ask of p.asks.slice(1)) answerRefused(ask);
+        await settle();
+        assert.deepEqual(p.events().filter((line) => line.startsWith('am:error')), []);
+    }
+    // A new sign-in isn't blamed for what was refused with the one before.
+    const p = openPage();
+    p.page.amSetUserToken('token-1');
+    await failLoad(p, { errorCode: 'UNAUTHORIZED_ERROR', description: 'No' });
+    answerRefused(p.asks[0]);
+    await settle();
+    p.page.amSetUserToken('token-2');
+    p.runTimers(1000);
+    await takeToken(p);
+    assert.equal(lastKind(p), 'other');
+});
 
 test('a song isn\'t loaded with a developer token that has run out', async () => {
     const p = openPage();
@@ -2687,7 +2767,7 @@ test('a queued song that silently doesn\'t start with a refused token is am:erro
     music.playbackState = S.stopped;
     music.changes[0].resolve();
     await settle();
-    refuseToken(p.asks[0]);
+    await refuseToken(p.asks[0], p);
     await settle();
     assert.equal(p.events().at(-1), 'am:error 2 token NOT_STARTED: MusicKit did not start the song');
 });
@@ -2713,7 +2793,7 @@ test('a playing song that MusicKit stops as Apple refuses the next is am:error t
         await settle();
         assert.deepEqual(errors(p), []); // not before Apple has answered
         assert.equal(p.asks.length, 1);
-        refuseToken(p.asks[0]);
+        await refuseToken(p.asks[0], p);
         await settle();
         assert.deepEqual(errors(p), ['am:error 1 token STOPPED: MusicKit stopped the song']);
     }
@@ -2731,7 +2811,7 @@ test('the song Next went to is am:error token too, when the one after it is refu
     assert.equal(music.laters.at(-1).song, '3');
     music.state(S.stopped);
     await settle();
-    refuseToken(p.asks[0]);
+    await refuseToken(p.asks[0], p);
     await settle();
     assert.deepEqual(errors(p), ['am:error 2 token STOPPED: MusicKit stopped the song']);
 });
@@ -2771,7 +2851,7 @@ test('a stop that is over, or that was asked for, by Apple\'s answer is no error
         music.state(S.stopped);
         await settle();
         change(p, music);
-        refuseToken(p.asks[0]);
+        await refuseToken(p.asks[0], p);
         await settle();
         assert.deepEqual(errors(p), []);
     }
