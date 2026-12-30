@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -113,6 +114,9 @@ struct Fixture {
     std::vector<microseconds> page_seeks;
     std::vector<std::uint64_t> next_songs;
     std::vector<std::uint64_t> similar_asked;
+    std::vector<std::pair<std::string, std::uint64_t>> stations_asked;
+    std::vector<std::uint64_t> stations_dropped;
+    std::vector<CommandStatus> stations_done;
     std::vector<PlaybackProblem> problems;
     PlaybackState state_when_done = PlaybackState::Stopped;
     // Only given to Playback when `timed`, so other tests see every press load at once.
@@ -156,6 +160,12 @@ struct Fixture {
                 },
             .next_song_changed = [this](std::uint64_t id) { next_songs.push_back(id); },
             .find_similar = [this](std::uint64_t load) { similar_asked.push_back(load); },
+            .ask_station =
+                [this](std::string_view id, std::uint64_t number) {
+                    stations_asked.emplace_back(id, number);
+                },
+            .drop_station = [this](std::uint64_t number) { stations_dropped.push_back(number); },
+            .station_done = [this](CommandStatus status) { stations_done.push_back(status); },
             .seek_page =
                 [this](microseconds to) {
                     calls.emplace_back("seek_page");
@@ -3431,6 +3441,40 @@ TEST_CASE("a client's songs are the user's, whoever it says added them", "[playb
 
 namespace {
 
+struct StationFixture : Fixture {
+    explicit StationFixture(std::vector<QueueItem> items = {song(1), song(2)}, bool timed_ = false)
+        : Fixture(PlaybackSetup{.first = TrackSource::Tone, .tone_length = 0s, .has_output = false},
+                  timed_) {
+        const QueueList list = list_of(std::move(items), 0);
+        REQUIRE(playback->replace(list) == CommandStatus::Ok);
+        playback->tick();
+    }
+
+    // The page's answer to the newest question.
+    std::size_t answer(std::vector<std::uint64_t> songs) {
+        REQUIRE_FALSE(stations_asked.empty());
+        const PageEvent event = answer_to(stations_asked.back().second, std::move(songs));
+        CHECK(playback->judge(event) == PageVerdict::TakeStation);
+        return playback->take_station(event.songs);
+    }
+
+    static PageEvent answer_to(std::uint64_t number, std::vector<std::uint64_t> songs) {
+        PageEvent event = event_of(PageEventKind::Station);
+        event.load = number;
+        event.songs = std::move(songs);
+        return event;
+    }
+
+    // Plays station ra.1 with `songs`.
+    void start(std::vector<std::uint64_t> songs) {
+        REQUIRE(playback->play_station("ra.1") == CommandStatus::Ok);
+        const std::size_t count = songs.size();
+        const std::size_t taken = answer(std::move(songs));
+        CHECK(taken == count);
+        playback->tick();
+    }
+};
+
 // Song 7 has played to 1:45 when the connection goes, and has failed twice.
 struct OutageFixture : SongFixture {
     static constexpr microseconds kSpot = 105s;
@@ -3466,6 +3510,9 @@ struct OutageFixture : SongFixture {
             return;
         case PageVerdict::PlayNext:
             playback->song_ended();
+            return;
+        case PageVerdict::TakeStation:
+            (void)playback->take_station(event.songs);
             return;
         case PageVerdict::Ignore:
         case PageVerdict::AddSimilar:
@@ -3505,6 +3552,228 @@ struct OutageFixture : SongFixture {
 };
 
 } // namespace
+
+TEST_CASE("a station replaces the queue once its songs are there (#484)", "[playback][station]") {
+    StationFixture f;
+    const std::uint32_t before = revision(f);
+    REQUIRE(f.playback->play_station("ra.1") == CommandStatus::Ok);
+    REQUIRE(f.stations_asked.size() == 1);
+    CHECK(f.stations_asked[0].first == "ra.1");
+    f.playback->tick();
+    CHECK(revision(f) == before); // nothing changes until then
+    CHECK(f.playback->song_id() == 1);
+    CHECK(f.stations_done.empty());
+
+    CHECK(f.answer({7, 8, 9, 10}) == 4);
+    CHECK(f.stations_done == std::vector{CommandStatus::Ok});
+    CHECK(ids(*f.playback) == Ids{7, 8, 9, 10});
+    CHECK(revision(f) == before + 1);
+    CHECK(std::ranges::all_of(f.playback->queue().items(), [](const QueueItem& item) {
+        return item.added_by == am::common::AddedBy::Station;
+    }));
+    CHECK(f.playback->switching());
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 7);
+    CHECK(f.stations_asked.size() == 1); // three to go
+}
+
+TEST_CASE("a station with no songs changes nothing (#484)", "[playback][station]") {
+    StationFixture f;
+    CHECK(f.playback->take_station(Ids{7}) == 0); // nobody asked
+    REQUIRE(f.playback->play_station("ra.1") == CommandStatus::Ok);
+    CHECK(f.answer({}) == 0);
+    CHECK(f.stations_done == std::vector{CommandStatus::Failed});
+    CHECK(ids(*f.playback) == Ids{1, 2});
+    CHECK_FALSE(f.playback->switching());
+    f.playback->tick();
+    CHECK(f.stations_asked.size() == 1);
+}
+
+TEST_CASE("a station can't start without the browser (#484)", "[playback][station]") {
+    SECTION("no browser") {
+        StationFixture f;
+        f.page_answer = CommandStatus::NotSupported;
+        CHECK(f.playback->play_station("ra.1") == CommandStatus::NotSupported);
+        CHECK(f.stations_asked.empty());
+    }
+    SECTION("nothing loaded") {
+        Fixture f(PlaybackSetup{.first = TrackSource::None});
+        REQUIRE(f.playback->play_station("ra.1") == CommandStatus::Ok);
+        CHECK(f.playback->take_station(Ids{7, 8}) == 2);
+        f.finish();
+        CHECK(f.playback->song_id() == 7);
+        CHECK(f.playback->state() == PlaybackState::Playing);
+    }
+}
+
+TEST_CASE("a station adds more songs before it runs out (#484)", "[playback][station]") {
+    StationFixture f;
+    REQUIRE(f.playback->set_repeat(RepeatMode::All)); // whatever the repeat mode
+    f.start({7, 8, 9, 10});
+    CHECK(f.stations_asked.size() == 1);
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    f.playback->tick();
+    REQUIRE(f.stations_asked.size() == 2);
+    CHECK(f.stations_asked[1].first == "ra.1");
+    f.playback->tick();
+    CHECK(f.stations_asked.size() == 2); // one question at a time
+
+    CHECK(f.playback->judge(StationFixture::answer_to(f.stations_asked[0].second, {5})) ==
+          PageVerdict::Ignore);
+    CHECK(f.answer({9, 11, 7}) == 2); // 9 is still to come
+    CHECK(ids(*f.playback) == Ids{7, 8, 9, 10, 11, 7});
+    CHECK(f.stations_done.size() == 1); // only the first songs are reported
+    f.playback->tick();
+    CHECK(f.stations_asked.size() == 2);
+
+    // It has no more: asked again only once another song loads.
+    REQUIRE(f.playback->play_from_queue(4, revision(f)) == CommandStatus::Ok);
+    f.playback->tick();
+    REQUIRE(f.stations_asked.size() == 3);
+    CHECK(f.answer({}) == 0);
+    f.playback->tick();
+    CHECK(f.stations_asked.size() == 3);
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.stations_asked.size() == 4);
+}
+
+TEST_CASE("a station gets no more songs while it's paused or its song is gone (#484)",
+          "[playback][station]") {
+    StationFixture f;
+    f.start({7, 8, 9, 10});
+    REQUIRE(f.stations_asked.size() == 1);
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    SECTION("paused") { f.command(PlaybackState::Paused); }
+    SECTION("stopped") { f.command(PlaybackState::Stopped); }
+    f.playback->tick();
+    f.playback->tick();
+    REQUIRE(f.playback->state() != PlaybackState::Playing);
+    CHECK(f.stations_asked.size() == 1);
+    f.command(PlaybackState::Playing);
+    f.playback->tick();
+    f.playback->tick();
+    CHECK(f.stations_asked.size() == 2);
+}
+
+TEST_CASE("a question about a station is dropped when something ends it (#484)",
+          "[playback][station]") {
+    StationFixture f;
+    REQUIRE(f.playback->play_station("ra.1") == CommandStatus::Ok);
+    const std::uint64_t number = f.stations_asked.back().second;
+    CHECK(f.playback->asks_station(number));
+    CHECK_FALSE(f.playback->asks_station(number + 1));
+    SECTION("a sign-out") {
+        (void)f.playback->on_signed_out();
+        CHECK(f.stations_dropped == std::vector{number});
+    }
+    SECTION("a new queue") {
+        CHECK(f.playback->replace(list_of({song(3)}, 0)) == CommandStatus::Ok);
+        CHECK(f.stations_dropped == std::vector{number});
+    }
+    SECTION("a newer station") { // which takes its place in the page by itself
+        REQUIRE(f.playback->play_station("ra.2") == CommandStatus::Ok);
+        CHECK(f.playback->asks_station(f.stations_asked.back().second));
+    }
+    CHECK_FALSE(f.playback->asks_station(number));
+}
+
+TEST_CASE("what ends a station (#484)", "[playback][station]") {
+    StationFixture f;
+    f.start({7, 8});
+    REQUIRE(f.stations_asked.size() == 2); // it wants more at once
+    const PageEvent late = StationFixture::answer_to(f.stations_asked[1].second, {9});
+    SECTION("a new queue") {
+        CHECK(f.playback->replace(list_of({song(1)}, 0)) == CommandStatus::Ok);
+    }
+    SECTION("another song") { CHECK(f.playback->load(song(1)) == CommandStatus::Ok); }
+    SECTION("clearing the queue") {
+        CHECK(f.playback->append(std::vector{song(1)}) == CommandStatus::Ok);
+        f.playback->clear_queue();
+    }
+    SECTION("a sign-out") { (void)f.playback->on_signed_out(); }
+    SECTION("removing every song") {
+        CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+        CHECK(f.playback->remove(0, revision(f)) == CommandStatus::Ok);
+    }
+    CHECK(f.stations_dropped == std::vector{f.stations_asked[1].second});
+    CHECK(f.playback->judge(late) == PageVerdict::Ignore);
+    f.playback->tick();
+    f.playback->tick();
+    CHECK(f.stations_asked.size() == 2);
+    CHECK(f.stations_done == std::vector{CommandStatus::Ok});
+}
+
+TEST_CASE("something newer takes the place of a station being asked for (#484)",
+          "[playback][station]") {
+    StationFixture f;
+    REQUIRE(f.playback->play_station("ra.1") == CommandStatus::Ok);
+    const PageEvent late = StationFixture::answer_to(f.stations_asked[0].second, {7});
+    SECTION("a newer station") {
+        REQUIRE(f.playback->play_station("ra.2") == CommandStatus::Ok);
+        CHECK(f.stations_done == std::vector{CommandStatus::Failed});
+        CHECK(f.playback->judge(late) == PageVerdict::Ignore);
+        CHECK(f.answer({8}) == 1);
+        CHECK(f.stations_done == std::vector{CommandStatus::Failed, CommandStatus::Ok});
+        CHECK(ids(*f.playback) == Ids{8});
+    }
+    SECTION("a new queue") {
+        CHECK(f.playback->replace(list_of({song(3)}, 0)) == CommandStatus::Ok);
+        CHECK(f.stations_done == std::vector{CommandStatus::Failed});
+        CHECK(f.playback->judge(late) == PageVerdict::Ignore);
+    }
+    SECTION("clearing or editing the queue doesn't") {
+        f.playback->clear_queue();
+        CHECK(f.playback->append(std::vector{song(5)}) == CommandStatus::Ok);
+        CHECK(f.stations_done.empty());
+        CHECK(f.playback->judge(late) == PageVerdict::TakeStation);
+    }
+}
+
+TEST_CASE("the station that plays goes on when another one fails (#484)", "[playback][station]") {
+    StationFixture f;
+    f.start({7, 8, 9, 10});
+    REQUIRE(f.playback->play_station("ra.2") == CommandStatus::Ok);
+    CHECK(f.answer({}) == 0);
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    f.playback->tick();
+    CHECK(f.stations_asked.back().first == "ra.1");
+}
+
+TEST_CASE("a page that never answers about a station fails it (#484)", "[playback][station]") {
+    StationFixture f({song(1), song(2)}, true);
+    REQUIRE(f.playback->play_station("ra.1") == CommandStatus::Ok);
+    f.advance(am::daemon::kStationWait - 1s);
+    f.playback->tick();
+    CHECK(f.stations_done.empty());
+    CHECK(f.stations_dropped.empty());
+    f.advance(1s);
+    f.playback->tick();
+    CHECK(f.stations_done == std::vector{CommandStatus::Failed});
+    CHECK(f.stations_dropped == std::vector{f.stations_asked[0].second});
+}
+
+TEST_CASE("an answer about a station is heard during a switch (#484)", "[playback][station]") {
+    StationFixture f;
+    REQUIRE(f.playback->play_station("ra.1") == CommandStatus::Ok);
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    REQUIRE(f.playback->switching());
+    CHECK(f.answer({7, 8}) == 2);
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 7);
+}
+
+TEST_CASE("autoplay adds nothing to a station (#469, #484)", "[playback][station]") {
+    StationFixture f;
+    CHECK(f.playback->set_autoplay(true));
+    f.start({7});
+    PageEvent track = track_of(7, f.playback->song_load());
+    f.playback->take_song(track.track);
+    f.playback->tick();
+    CHECK(f.answer({}) == 0);
+    f.playback->tick();
+    CHECK(f.similar_asked.empty());
+}
 
 TEST_CASE("a song the connection stopped goes on from where it was (#810)", "[playback][outage]") {
     OutageFixture f;
@@ -3638,6 +3907,43 @@ TEST_CASE("what the user does meanwhile keeps a song from starting by itself (#8
         f.playback->tick();
         CHECK(f.stays_stopped());
     }
+}
+
+TEST_CASE("a station picked while there's no connection plays, not the song before (#484, #810)",
+          "[playback][station][outage]") {
+    OutageFixture f;
+    REQUIRE(f.playback->play_station("ra.1") == CommandStatus::Ok);
+    f.wait(kReconnectEvery); // still trying the song until the station answers
+    REQUIRE(f.stations_asked.size() == 1);
+    f.hear(StationFixture::answer_to(f.stations_asked[0].second, {11, 12}));
+    f.playback->tick();
+    CHECK(f.playback->song_id() == 11);
+    f.command(PlaybackState::Stopped);
+    CHECK(f.stays_stopped());
+    CHECK(f.playback->song_id() == 11);
+}
+
+TEST_CASE("a station goes on after a lost connection (#484, #810)", "[playback][station][outage]") {
+    OutageFixture f;
+    REQUIRE(f.playback->play_station("ra.1") == CommandStatus::Ok);
+    f.hear(StationFixture::answer_to(f.stations_asked[0].second, {11, 12}));
+    f.playback->tick();
+    f.advance(1s);
+    f.load_works();
+    f.move_to(OutageFixture::kSpot);
+    f.fail();
+    f.fail();
+    REQUIRE(f.playback->state() == PlaybackState::Stopped);
+    REQUIRE(f.stations_asked.size() == 2); // for more songs, before the connection went
+    f.connection_returns();
+    f.wait(1s);
+    CHECK(f.playback->song_id() == 11);
+    CHECK(f.playback->state() == PlaybackState::Playing);
+    f.hear(StationFixture::answer_to(f.stations_asked[1].second, {13}));
+    CHECK(f.playback->queue().size() == 3);
+    f.wait(1s);
+    CHECK(f.stations_asked.size() == 3); // and for more after those
+    CHECK(f.stations_asked.back().first == "ra.1");
 }
 
 TEST_CASE("a pause before the song failed for good keeps it from starting (#810)",
