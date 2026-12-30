@@ -62,15 +62,9 @@ Later, by module:
 | Real-time thread priority (runtime daemon) | `rtkit` |
 | Tooling | `lldb` (debugger), `playerctl` (testing MPRIS) |
 
-SDL3, Dear ImGui and CEF aren't installed from pacman: CMake fetches SDL3 and
-ImGui itself (versions in `cmake/Dependencies.cmake`). CEF is built from source with AAC turned on (the prebuilt
-downloads can't decode Apple Music's audio) and unpacked into `third_party/cef/`
-(git-ignored). [`CEF.md`](CEF.md) has the build recipe (spec section 3.1.1 says
-why). Once it's there, the `linux-cef` preset builds the daemon with it, and CEF needs a Widevine CDM that a browser installed
-(`chromium` plus `chromium-widevine` from the AUR, or `google-chrome`). Keep it
-updated: Google revokes old Widevine versions every few months, and a revoked
-one gets no licenses (4.10.2934.0 was refused in October 2026; 4.10.3050.0
-works).
+SDL3 and Dear ImGui aren't installed from pacman: CMake fetches them (versions in
+`cmake/Dependencies.cmake`). Playing songs needs QtWebEngine too, see
+[below](#playing-songs-on-linux).
 
 Build:
 
@@ -101,14 +95,13 @@ cmake --install build/linux-debug --prefix ~/.local
 
 That puts `scratterd`, `am-ui` and `amctl` in `~/.local/bin`, `scratter.desktop` in
 `~/.local/share/applications` and the icon under `~/.local/share/icons/hicolor`
-(`packaging/linux/`). Delete those to uninstall. A daemon built with CEF needs its
-CEF files next to it, which the install doesn't copy yet, so install a build
-without CEF, or run the CEF one from its build folder.
+(`packaging/linux/`). Delete those to uninstall.
 
 On Arch, `packaging/linux/PKGBUILD` makes a package instead, with playback through the
-system's QtWebEngine. It builds the release tag it names (`pkgver`), so it works once that
-tag is on GitHub. Whole songs also need Widevine, from `chromium-widevine` in the AUR; without
-it only previews play. Run it from a copy, since makepkg writes its files next to it:
+system's QtWebEngine. It builds the release tag that `pkgver` stands for (`0.1.0` is `v0.1.0`,
+`0.1.0beta1` is `v0.1.0-beta.1`), so it works once that tag is on GitHub. Whole songs also need
+Widevine, from `chromium-widevine` in the AUR; without it only previews play. Run it from a copy,
+since makepkg writes its files next to it:
 
 ```sh
 mkdir -p build/arch && cp packaging/linux/PKGBUILD build/arch/ && cd build/arch
@@ -129,12 +122,13 @@ clang 18, which can't compile `std::expected`, so add
 there (CI does). Set the C compiler too whenever you pick a C++ one: SDL3 is C, and
 under a sanitizer its code and ours must come from the same compiler.
 
-## Playing without CEF on Linux
+## Playing songs on Linux
 
-`AM_WITH_QTWEBENGINE` builds the daemon on the system's QtWebEngine (6.7 or newer)
-instead of CEF, so there's no browser to build (#426). It's new, so it's off by
-default. It uses the system's FFmpeg for AAC and the Widevine already installed on
-the system; without Widevine only previews play. On Arch:
+`AM_WITH_QTWEBENGINE` builds the daemon on the system's QtWebEngine (6.7 or newer, #426).
+It's off by default, and without it the daemon only plays its test tone. It uses the system's FFmpeg for AAC and the Widevine already installed on
+the system; without Widevine only previews play. Keep Widevine
+updated: Google revokes old versions every few months, and a revoked one gets no
+licenses. On Arch:
 
 ```sh
 sudo pacman -S --needed qt6-webengine
@@ -142,8 +136,6 @@ cmake --preset linux-release -B build/qt -DAM_WITH_QTWEBENGINE=ON
 cmake --build build/qt
 build/qt/scratterd
 ```
-
-The Widevine test films still need CEF.
 
 ## The Apple Music developer token
 
@@ -171,8 +163,12 @@ too. When it does, sign a new one and import it again; `amapi token remove`
 deletes it. The token lives under the `developer-token` name of our
 `CredentialVault` (Seahorse shows it as "scratter developer-token").
 
-A build can also download its token by itself (#406), given the address of a
-public file that holds one and the Apple team ID the token has to name:
+A build can also download its token by itself (#406), given an address that
+answers with one and the Apple team ID the token has to name.
+[`tools/token_service/`](../tools/token_service/README.md) is the service for
+that address: it signs a new token for each request. The app downloads one only when
+the saved one won't do: there's none, it has 5 days or less left, or Apple
+doesn't confirm it.
 
 ```sh
 cmake --preset linux-debug -DAM_TOKEN_URL=https://example.org/token -DAM_TOKEN_TEAM=ABCDE12345
@@ -205,9 +201,7 @@ Windows SDK. CMake fetches SDL3 and ImGui itself, as on Linux, and libcurl too
 (`src/net/CMakeLists.txt`): Windows has no system copy, so it's built with Schannel,
 Windows' own TLS, and uses the Windows certificate store. nghttp2 is built with it, for HTTP/2. CMake also
 downloads the WebView2 SDK from NuGet (`cmake/WebView2.cmake`); the WebView2 runtime
-itself is the one Windows already has. Only to debug with CEF (`AM_WITH_CEF`; Windows
-plays full songs through WebView2, #200), CEF needs its own Windows build with AAC turned on, unpacked into
-`third_party/cef/` (spec section 3.1.1).
+itself is the one Windows already has.
 
 Build, from **Developer PowerShell for VS 2022** (so `cl.exe` is on the path):
 
@@ -237,8 +231,7 @@ shortcut with the app icon in your Start Menu (`packaging/windows/`). The shortc
 carries the app's AppUserModelID, which is how the media flyout shows "Scratter" and its
 icon; install again to refresh a shortcut made before that. Set
 `AM_START_MENU_DIR` to another folder for the shortcut, or to nothing for none.
-Delete the folder and the shortcut to uninstall. As on Linux, the install doesn't
-copy CEF's files yet, and opening the window starts
+Delete the folder and the shortcut to uninstall. Opening the window starts
 `scratterd` if it isn't running, with its log in `%LOCALAPPDATA%\scratter\scratterd.log`.
 
 To make an installer for someone else's PC, get Inno Setup 6 (`winget install

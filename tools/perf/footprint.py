@@ -8,11 +8,11 @@
 
 Start the daemon first (in another terminal window), let it play for a minute,
 then run this. It finds the daemon and every process the daemon started (with
-CEF on, that's Chromium's renderer, GPU, utility and zygote processes) and
+QtWebEngine, that's Chromium's renderer, GPU, utility and zygote processes) and
 prints, for each one:
 
   - RSS: everything of the process that sits in RAM, shared libraries included.
-    libcef.so is mapped by every CEF process, so adding RSS up counts it
+    Chromium's library is mapped by every one of them, so adding RSS up counts it
     several times over.
   - PSS: the same, but a page shared by N processes counts 1/N in each. The
     PSS column adds up to what the whole thing really costs the machine.
@@ -32,7 +32,7 @@ own code uses (the reactor, and render() on PipeWire's audio thread) from
 Chromium's.
 
 On a PC that's short of memory, no total here can be compared with another
-run's: the kernel also drops code from files such as libcef.so out of RAM, and
+run's: the kernel also drops code from files such as libraries out of RAM, and
 that shows up nowhere, not even under swap. So once more than a few MB are
 swapped out, the script says so instead of judging the memory goal.
 

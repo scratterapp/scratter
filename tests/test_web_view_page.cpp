@@ -123,7 +123,6 @@ TEST_CASE("the web view serves only the player page, and keeps to page_policy.hp
                       std::string(am::daemon::kPlayerSitesPolicy) + "\">\n");
 #endif
     CHECK(am::daemon::web_view_page(kPlayerUrl) == player);
-    CHECK(!am::daemon::web_view_page("https://player.invalid/test-film.html"));
     CHECK(!am::daemon::web_view_page("https://player.invalid/other.html"));
 
     using am::daemon::web_view_allows;
@@ -135,7 +134,7 @@ TEST_CASE("the web view serves only the player page, and keeps to page_policy.hp
     };
     CHECK(page(UrlUse::Navigate, kPlayerUrl));
     CHECK(page(UrlUse::Fetch, "https://js-cdn.music.apple.com/musickit/v3/musickit.js"));
-    CHECK(!page(UrlUse::Fetch, "https://cdn.jsdelivr.net/x.js")); // the films' hosts
+    CHECK(!page(UrlUse::Fetch, "https://cdn.jsdelivr.net/x.js"));
     CHECK(!page(UrlUse::Navigate, "about:blank"));
     CHECK(!page(UrlUse::Fetch, "https://evil.example/"));
     // The page never gets a popup, so nothing may load in one, not even
@@ -227,7 +226,7 @@ TEST_CASE("the web view's options: our pages, the switches and the callbacks") {
     CHECK(offline.browser_arguments == switches);
 }
 
-TEST_CASE("the web view's audio goes into the audio path, as CEF's does") {
+TEST_CASE("the web view's audio goes into the audio path") {
     Host host;
     const am::daemon::SignOutGuard sign_out;
     const BrowserHostOptions options;

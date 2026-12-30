@@ -31,7 +31,6 @@ install(CODE "
 # THIRD_PARTY_NOTICES.txt: the license of everything built into the programs,
 # for a package to ship (PKGBUILD). A new library needs a line here; a license
 # that moved stops the configure. licenses/ has the texts the sources only name.
-# CEF and Chromium aren't in it, so it isn't enough for a build with CEF.
 include(FetchContent)
 set(notices_file "${CMAKE_CURRENT_BINARY_DIR}/THIRD_PARTY_NOTICES.txt")
 file(WRITE "${notices_file}" "${AM_DISPLAY_NAME} is built with the software and fonts below.\n")
@@ -118,7 +117,9 @@ your own build. The LGPL 3 and the GPL 3, which it builds on, follow.
     am_add_notice("GNU General Public License, version 3" "${licenses}/GPL-3.0.txt")
 endif()
 
+# The PKGBUILD's version is the project's, or a beta of it (0.1.0beta1).
 file(STRINGS PKGBUILD pkgver REGEX "^pkgver=")
-if(NOT pkgver STREQUAL "pkgver=${PROJECT_VERSION}")
+string(REGEX REPLACE "beta[0-9]+$" "" release "${pkgver}")
+if(NOT release STREQUAL "pkgver=${PROJECT_VERSION}")
     message(FATAL_ERROR "packaging/linux/PKGBUILD has ${pkgver}, but the version is ${PROJECT_VERSION}")
 endif()

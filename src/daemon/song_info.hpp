@@ -4,7 +4,7 @@
 // at 30 s so seeks can't pass what plays.
 
 #include "common/ipc_messages.hpp"
-#include "daemon/cef_host/page_events.hpp"
+#include "daemon/browser_host/page_events.hpp"
 #include "media_controls.hpp"
 
 #include <algorithm>

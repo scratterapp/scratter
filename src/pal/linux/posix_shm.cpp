@@ -58,7 +58,7 @@ std::expected<ShmMapping, std::error_code> ShmMapping::create(std::string_view n
     }
     std::string path = posix_name(name);
 
-    // Reuses a crashed daemon's object. O_CLOEXEC because CEF spawns processes.
+    // Reuses a crashed daemon's object. O_CLOEXEC because the browser spawns processes.
     const int fd = ::shm_open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
     if (fd < 0) {
         return std::unexpected(os_error(errno));

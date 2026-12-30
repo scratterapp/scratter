@@ -27,17 +27,16 @@
 //     is loaded in it.
 //   - No windows: allow_popup is left unset, so the web view refuses every
 //     popup the page asks for.
-//   - No test films: they need CEF (BrowserHost::plays_films()).
 //
 // `View` is pal::WebView, or a test's fake with the same two calls:
 // navigate(url) and run_script(load, script).
 
 #include "daemon/browser_host.hpp"
-#include "daemon/cef_host/page_events.hpp"
-#include "daemon/cef_host/page_log.hpp"
-#include "daemon/cef_host/page_policy.hpp"
-#include "daemon/cef_host/page_session.hpp"
-#include "daemon/cef_host/player_page.hpp"
+#include "daemon/browser_host/page_events.hpp"
+#include "daemon/browser_host/page_log.hpp"
+#include "daemon/browser_host/page_policy.hpp"
+#include "daemon/browser_host/page_session.hpp"
+#include "daemon/browser_host/player_page.hpp"
 #include "net/developer_token.hpp"
 #include "web_view.hpp"
 
@@ -102,8 +101,7 @@ inline constexpr std::string_view kOfflineSwitch = "--proxy-server=http://127.0.
     return list;
 }
 
-// The page the web view serves at `url`: the player page, or nothing. The
-// test films need CEF.
+// The page the web view serves at `url`: the player page, or nothing.
 [[nodiscard]] inline std::optional<std::string> web_view_page(std::string_view url) {
     if (url == kPlayerUrl) {
         std::string page(kPlayerPage);
@@ -118,8 +116,8 @@ inline constexpr std::string_view kOfflineSwitch = "--proxy-server=http://127.0.
 }
 
 // Whether the web view may load `request`'s address (page_policy.hpp): the
-// player page's sites for the page, as in CEF's host. The page never gets a
-// popup, so nothing is allowed in one.
+// player page's sites for the page. The page never gets a popup, so nothing is
+// allowed in one.
 [[nodiscard]] constexpr bool web_view_allows(const pal::UrlRequest& request) noexcept {
     return request.window == pal::WebViewWindow::Page &&
            is_allowed_url(request.url, PageSites::Player);
@@ -223,9 +221,9 @@ class WebViewInbox {
         inbox.post(std::move(news));
     };
     // The page's audio, on the web view's audio thread, straight into the
-    // ring buffer to the sink, as CEF's OnAudioStreamPacket does. Only one web
-    // view exists at a time (WebViewPage), so the ring keeps one producer;
-    // write_planar() drops it while paused or shut out (AudioPath).
+    // ring buffer to the sink. Only one web view exists at a time (WebViewPage),
+    // so the ring keeps one producer; write_planar() drops it while paused or
+    // shut out (AudioPath).
     options.on_audio = [&audio](std::span<const float* const> channels,
                                 std::size_t frames) noexcept {
         audio.write_planar(channels, frames);

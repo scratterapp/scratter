@@ -1,4 +1,4 @@
-# Words from the player page's am: lines (docs/CEF.md), for fuzz_page_events.
+# Words from the player page's am: lines (docs/PLAYER.md), for fuzz_page_events.
 "am:"
 "ready"
 "ended"

@@ -7,7 +7,7 @@
 #include "common/ipc_messages.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/browser_host/web_view_page.hpp"
-#include "daemon/cef_host/player_page.hpp"
+#include "daemon/browser_host/player_page.hpp"
 #include "loopback_listener.hpp"
 #include "web_view.hpp"
 
@@ -85,16 +85,7 @@ struct Wakes {
 
 } // namespace
 
-TEST_CASE("the WebView2 host refuses the test films") {
-    am::audio::AudioPath audio(48000);
-    BrowserHostOptions options;
-    options.page = BrowserHostOptions::Page::ClearFilm;
-    auto host = BrowserHost::start(options, audio);
-    REQUIRE(!host);
-    CHECK(host.error().find("CEF") != std::string::npos);
-    CHECK(BrowserHost::built_in());
-    CHECK(!BrowserHost::plays_films());
-}
+TEST_CASE("the WebView2 host is built in") { CHECK(BrowserHost::built_in()); }
 
 TEST_CASE("the WebView2 host asks for a deeper audio target") {
     // 170 ms, to ride out the 90 to 135 ms holes in WebView2's audio at any rate (#316, #340).
@@ -107,7 +98,6 @@ TEST_CASE("the WebView2 host runs the player page offline, and hears it") {
     const TempProfile profile;
     Wakes wakes;
     BrowserHostOptions options;
-    options.page = BrowserHostOptions::Page::Player;
     options.profile_dir = profile.path();
     options.offline = true;
     options.on_page_event = [&wakes] { wakes.wake(); };

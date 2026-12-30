@@ -1,6 +1,6 @@
 #pragma once
 
-// Events from the player page's "am:" console lines (docs/CEF.md). The page runs Apple's
+// Events from the player page's "am:" console lines (docs/PLAYER.md). The page runs Apple's
 // JavaScript, so it's untrusted: a line that isn't exactly right is refused whole. am:token carries
 // a secret: never print it, wipe it once parsed.
 

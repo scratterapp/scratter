@@ -1,7 +1,7 @@
 #pragma once
 
-// A hidden browser page whose decoded audio comes back to us (#200). Windows only (WebView2); Linux
-// keeps the CEF host. The samples only ever go to our own output: never recorded, saved or
+// A hidden browser page whose decoded audio comes back to us (#200). WebView2 on Windows,
+// QtWebEngine on Linux. The samples only ever go to our own output: never recorded, saved or
 // exported.
 // Call everything from the reactor thread. Callbacks run on the web view's threads, on_audio() on
 // its audio thread, and page() and allows() may run concurrently. None may block, and none runs
@@ -71,7 +71,7 @@ class WebView {
         // Asked for every address before it loads, our own pages included.
         std::move_only_function<bool(const UrlRequest& request) const> allows;
 
-        // Not CEF's profile folder: two browsers can't share one.
+        // Its own folder: two browsers can't share one.
         std::filesystem::path user_data_dir;
 
         // Each switch whole, e.g. "--disable-renderer-backgrounding" (#200).

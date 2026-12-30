@@ -4,7 +4,7 @@
 // what happens when the keyring has none. Playback and the browser stay with main_daemon.cpp.
 
 #include "common/ipc_messages.hpp"
-#include "daemon/cef_host/page_events.hpp"
+#include "daemon/browser_host/page_events.hpp"
 #include "daemon/token_reader.hpp"
 #include "daemon/token_swap.hpp"
 #include "daemon/token_updater.hpp"
