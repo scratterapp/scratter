@@ -365,6 +365,32 @@ TEST_CASE("the window's link plays a station and hears how it ended (#484)", "[d
     CHECK(ended(l.play_station("ra.good")) == CommandOutcome::NotConnected);
 }
 
+TEST_CASE("a station the daemon never says anything about is given up on (#484)", "[daemon_link]") {
+    const RuntimeDir dir;
+    const std::string name = unique_name();
+    auto daemon = SlowDaemon::start(name, 0ms, false);
+    auto link = DaemonLink::start({.name = name,
+                                   .retry_interval = 100ms,
+                                   .reply_timeout = 5s,
+                                   .first_reply_timeout = 20s,
+                                   .station_timeout = 300ms},
+                                  {});
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(wait_for(l, connected));
+
+    const auto sent = Clock::now();
+    const RequestId id = l.play_station("ra.silent");
+    REQUIRE(wait_for(
+        l, [id](const DaemonState& s) { return s.station_result && s.station_result->id == id; }));
+    CHECK(Clock::now() - sent >= 300ms);
+    CHECK(l.state().station_result->outcome == CommandOutcome::TimedOut);
+    CHECK_FALSE(l.state().station_refused);
+    // The connection is fine.
+    CHECK(outcome_of(l, l.pause()) == CommandOutcome::Ok);
+    CHECK(l.state().connection_count == 1);
+}
+
 TEST_CASE("an older station's end never hides a newer one's (#484)", "[daemon_link]") {
     const RuntimeDir dir;
     const std::string name = unique_name();

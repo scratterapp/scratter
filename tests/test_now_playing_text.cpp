@@ -133,7 +133,7 @@ TEST_CASE("a refused switch says why, and each source has a label", "[now_playin
     // A station (#484).
     CHECK(command_failure_text(
               {.id = 12, .command = Command::PlayStation, .outcome = CommandOutcome::Failed}) ==
-          "Couldn't play the station: a film plays, or the daemon couldn't start its browser.");
+          "Couldn't play the station: the daemon couldn't start its browser.");
     CHECK(
         command_failure_text(
             {.id = 13, .command = Command::PlayStation, .outcome = CommandOutcome::NotSupported}) ==
@@ -307,6 +307,10 @@ TEST_CASE("a song that can't play without WebView2 says what to do", "[now_playi
     CHECK(command_failure_text(failed(Command::Next), kWebView2) == "Couldn't skip ahead: " + help);
     CHECK(command_failure_text(failed(Command::Previous), kWebView2) ==
           "Couldn't go back: " + help);
+    CHECK(command_failure_text(failed(Command::PlayStation), kWebView2) ==
+          "Couldn't play the station: " + help);
+    CHECK(command_failure_text(failed(Command::PlayStation), SongBrowser::QtWebEngine) ==
+          "Couldn't play the station: " + std::string{am::client::kQtWebEngineHelp});
     CHECK(song_answer_line(CommandOutcome::Failed, kWebView2) == help);
 
     // A sign-in while signed out fails only for that; in any other state the

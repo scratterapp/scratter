@@ -63,7 +63,7 @@ void HomeView::follow_station(const DaemonState& state) {
     }
     player_.refuse(player_.name(),
                    result.outcome == CommandOutcome::Failed && !state.station_refused
-                       ? "it has no songs to play right now"
+                       ? "couldn't load its songs right now"
                        : command_failure_text(result));
 }
 
@@ -73,7 +73,8 @@ void HomeView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& li
     follow_station(state);
     library_.load_home();
     const HomeState home = library_.state().home;
-    // A daemon from before autoplay hangs up on a PlayStationReq.
+    // A daemon from before autoplay hangs up on a PlayStationReq. So does one with autoplay but
+    // without stations, which isn't looked for: the two programs are installed together.
     const bool plays_stations = state.autoplay != common::AutoplayState::Unsupported;
     if (layout() == Layout::Sleeve) {
         draw_sleeve(fonts, home, plays_stations, link, problem, menu);

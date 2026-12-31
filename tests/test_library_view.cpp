@@ -3443,15 +3443,31 @@ TEST_CASE("Home plays a station, once at a time (#484)", "[library][home]") {
     constexpr std::string_view kProblem = "\xE2\x80\x9CSample Mood\xE2\x80\x9D: ";
     SECTION("no songs are said to be missing") {
         fails(CommandOutcome::Failed, false);
-        CHECK(says(std::string{kProblem} + "it has no songs to play right now"));
+        CHECK(says(std::string{kProblem} + "couldn't load its songs right now"));
     }
     SECTION("the daemon can't ask") {
         fails(CommandOutcome::Failed, true);
-        CHECK(says(std::string{kProblem} + "Couldn't play the station: a film plays"));
+        CHECK(says(std::string{kProblem} + "Couldn't play the station: "));
     }
     SECTION("a daemon that can't play songs") {
         fails(CommandOutcome::NotSupported, true);
         CHECK(says(std::string{kProblem} + "Couldn't play the station: this daemon was built"));
+    }
+    SECTION("the daemon never says") {
+        fails(CommandOutcome::TimedOut, false);
+        CHECK(says("Couldn't play the station: the daemon didn't answer in time"));
+    }
+    SECTION("signing out takes the message away") {
+        fails(CommandOutcome::Failed, false);
+        CHECK(says(kProblem));
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        scene.state.auth = am::common::AuthState::SignedIn;
+        for (int i = 0; i < 500 && !scene.library.state().home.page; ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK_FALSE(says(kProblem));
     }
     SECTION("the daemon goes away meanwhile") {
         fails(CommandOutcome::ConnectionLost, false);

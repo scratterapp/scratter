@@ -64,6 +64,9 @@ struct DaemonLinkOptions {
     // A command sent after the HelloAck isn't given up on before this long
     // has passed since the HelloAck. After that, reply_timeout alone.
     std::chrono::milliseconds first_reply_timeout{10000};
+    // How long a station's songs may take. The daemon gives up after 60 seconds and says so, so
+    // this only ends the wait for one that never does.
+    std::chrono::milliseconds station_timeout{75000};
 };
 
 class DaemonLink {

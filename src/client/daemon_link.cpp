@@ -105,6 +105,7 @@ struct DaemonLink::Impl {
     Clock::time_point settled_at{};                  // HelloAck + first_reply_timeout (#530)
     std::vector<Pending> pending;
     std::optional<RequestId> station; // Acked, and its StationResultEvent still to come
+    Clock::time_point station_deadline{};
     Clock::time_point next_connect_at{};
     QueueFetch queue_fetch; // when to send the link's own QueueGetReq (#359)
 
@@ -274,9 +275,9 @@ struct DaemonLink::Impl {
 
     // ---- The one reactor timer ----
     //
-    // The reactor has one timer, and the link needs three kinds of deadline:
-    // the next connection attempt, the hello's answer, and each command's
-    // answer. So the timer is always set for the earliest of whichever apply.
+    // The reactor has one timer, and the link needs four kinds of deadline:
+    // the next connection attempt, the hello's answer, each command's answer,
+    // and a station's songs. So the timer is always set for the earliest of whichever apply.
 
     void arm_timer() {
         std::optional<Clock::time_point> next;
@@ -288,6 +289,9 @@ struct DaemonLink::Impl {
                 if (!next || p.deadline < *next) {
                     next = p.deadline;
                 }
+            }
+            if (station && (!next || station_deadline < *next)) {
+                next = station_deadline;
             }
         }
         if (!next) {
@@ -318,6 +322,10 @@ struct DaemonLink::Impl {
         if (hello_late || answer_late) {
             hang_up(LinkStatus::Failed, std::make_error_code(std::errc::timed_out));
             return;
+        }
+        if (station && now >= station_deadline) {
+            // The daemon answers everything else, so the connection stays.
+            finish_station(*std::exchange(station, std::nullopt), CommandOutcome::TimedOut);
         }
         arm_timer();
     }
@@ -556,6 +564,7 @@ struct DaemonLink::Impl {
                 }
                 if (done.command == Command::PlayStation && outcome == CommandOutcome::Ok) {
                     station = done.id; // a StationResultEvent follows
+                    station_deadline = Clock::now() + options.station_timeout;
                 }
                 if (done.play_if_paused && outcome == CommandOutcome::Ok && channel) {
                     play_unless_playing();

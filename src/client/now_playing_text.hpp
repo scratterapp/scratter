@@ -287,7 +287,8 @@ inline std::string command_failure_text(const CommandResult& result,
         if (const std::string_view help = browser_help(browser);
             !help.empty() &&
             (result.command == Command::LoadTrack || result.command == Command::ReplaceQueue ||
-             result.command == Command::Next || result.command == Command::Previous)) {
+             result.command == Command::Next || result.command == Command::Previous ||
+             result.command == Command::PlayStation)) {
             return std::string{"Couldn't "} + verb + ": " + std::string{help};
         }
         why =
@@ -300,8 +301,6 @@ inline std::string command_failure_text(const CommandResult& result,
                       ? "the queue had just changed"
                   : result.command == Command::PlayFromQueue
                       ? "the queue had just changed, or the song couldn't start"
-                  : result.command == Command::PlayStation
-                      ? "a film plays, or the daemon couldn't start its browser"
                   : result.command == Command::SignIn && browser == SongBrowser::WebView2
                       ? "the daemon is still reading the keyring, there's no keyring, or WebView2 "
                         "didn't start"
@@ -315,7 +314,8 @@ inline std::string command_failure_text(const CommandResult& result,
                       ? "the daemon is still reading the keyring, or there's no keyring"
                   : result.command == Command::LoadTrack ||
                           result.command == Command::ReplaceQueue ||
-                          result.command == Command::Next || result.command == Command::Previous
+                          result.command == Command::Next || result.command == Command::Previous ||
+                          result.command == Command::PlayStation
                       ? "the daemon couldn't start its browser"
                       : "the daemon tried and it went wrong";
         break;
