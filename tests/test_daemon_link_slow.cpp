@@ -20,6 +20,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <latch>
 #include <memory>
 #include <optional>
 #include <span>
@@ -100,6 +101,10 @@ struct SlowDaemon {
     std::atomic<int> pauses = 0;                 // PauseReqs received, over every connection
     std::atomic<int> plays = 0;
     std::atomic<bool> sends_address = true; // for a sign-in, which otherwise ends without one
+    // When set, the next hello is answered with a QuitEvent and a close. `closed` says it's done.
+    enum class Leaves : std::uint8_t { No, HelloRead, HelloUnread };
+    std::atomic<Leaves> leaves = Leaves::No;
+    std::latch closed{1};
 
     SlowDaemon(Reactor r, std::chrono::milliseconds s, bool h)
         : reactor(std::move(r)), stall(s), hung(h) {}
@@ -138,7 +143,29 @@ struct SlowDaemon {
         }
     }
 
+    void quit_and_close(IpcChannel* channel, Leaves how) {
+        if (how == Leaves::HelloRead) {
+            (void)channel->receive(buffer);
+        }
+        (void)channel->send(am::common::encode_message(
+            header(Opcode::HelloAck),
+            am::common::HelloBody{.name = am::common::make_peer_name("fake")}));
+        if (how == Leaves::HelloRead) {
+            // The window asks for the queue, and so sends to a daemon that's gone.
+            (void)channel->send(am::common::encode_message(
+                header(Opcode::QueueChangedEvent),
+                am::common::QueueStatusBody{.count = 0, .revision = 5, .reserved = {}}));
+        }
+        (void)channel->send(am::common::encode_header(header(Opcode::QuitEvent)));
+        std::erase_if(clients, [&](const auto& c) { return c.get() == channel; });
+        closed.count_down();
+    }
+
     void read(IpcChannel* channel) {
+        if (const Leaves how = leaves.exchange(Leaves::No); how != Leaves::No) {
+            quit_and_close(channel, how);
+            return;
+        }
         for (;;) {
             auto r = channel->receive(buffer);
             if (!r || r->status == IoStatus::PeerClosed) {
@@ -488,6 +515,27 @@ TEST_CASE("a QuitEvent before the hello is answered changes nothing (#803)", "[d
     REQUIRE(
         wait_for(l, [](const DaemonState& s) { return connected(s) && s.connection_count == 2; }));
     CHECK(l.state().daemon_quits == told);
+}
+
+TEST_CASE("a QuitEvent from a daemon that has already closed still counts", "[daemon_link]") {
+    const RuntimeDir dir;
+    const std::string name = unique_name();
+    auto daemon = SlowDaemon::start(name, 0ms, false);
+    SECTION("the window finds out by a send") { daemon->leaves = SlowDaemon::Leaves::HelloRead; }
+    SECTION("the daemon left the hello unread") {
+        daemon->leaves = SlowDaemon::Leaves::HelloUnread;
+    }
+    // The first change is reported right after the hello went out, on the link's own thread.
+    // Holding it there means the daemon has closed before the link reads anything.
+    auto link = DaemonLink::start(
+        {.name = name, .retry_interval = 1h, .reply_timeout = 2s, .first_reply_timeout = 2s},
+        [&] { daemon->closed.wait(); });
+    REQUIRE(link.has_value());
+
+    REQUIRE(wait_for(**link, [](const DaemonState& s) {
+        return s.looked && s.status == LinkStatus::NotRunning; // hung up, all read
+    }));
+    CHECK((*link)->state().daemon_quits);
 }
 
 TEST_CASE("once the connection has settled, a command gets reply_timeout", "[daemon_link]") {

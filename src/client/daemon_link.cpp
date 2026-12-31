@@ -255,15 +255,13 @@ struct DaemonLink::Impl {
     }
 
     // Sends one frame. A full socket means the daemon has stopped reading
-    // (it reads everything as it arrives), so that counts as stuck.
+    // (it reads everything as it arrives), so that counts as stuck. A closed one
+    // counts as sent: read_messages() still takes what the daemon said first, a
+    // QuitEvent perhaps, then hangs up, which fails whatever waits for an answer.
     bool send_frame(std::span<const std::byte> frame) {
         auto sent = channel->send(frame);
         if (!sent) {
             hang_up(LinkStatus::Failed, sent.error());
-            return false;
-        }
-        if (*sent == pal::IoStatus::PeerClosed) {
-            hang_up(LinkStatus::NotRunning);
             return false;
         }
         if (*sent == pal::IoStatus::WouldBlock) {
