@@ -366,7 +366,7 @@ TEST_CASE("the page's drops on a real ring reach the report, and its next ring c
     CHECK(report.total() == 192);
 }
 
-TEST_CASE("the web audio ring pokes once until it's drained") {
+TEST_CASE("the web audio ring pokes once until the reader asks for a poke (#861)") {
     const Memory memory;
     auto reader = RingReader::create(memory.span(), 1, 48000);
     REQUIRE(reader);
@@ -380,12 +380,15 @@ TEST_CASE("the web audio ring pokes once until it's drained") {
     CHECK(memory.word(web_audio::kPokeWord) == 1);
 
     CHECK(reader->drain(got.deliver()) == 256);
-    CHECK(memory.word(web_audio::kPokeWord) == 0);
     CHECK(writer.write(128, 256));
+    CHECK(writer.pokes == 1);
+    reader->ask_for_poke();
+    CHECK(reader->drain(got.deliver()) == 128); // what came just before isn't left behind
+    CHECK(writer.write(128, 384));
     CHECK(writer.pokes == 2);
 
     // Over half full, every block pokes in case an earlier poke was missed.
-    std::uint32_t at = 384;
+    std::uint32_t at = 512;
     auto fill = [&] {
         return memory.word(web_audio::kWriteWord) - memory.word(web_audio::kReadWord);
     };

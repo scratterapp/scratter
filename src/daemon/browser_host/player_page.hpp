@@ -101,10 +101,10 @@ const kWidevineConfigs = [{
   audioCapabilities: [{ contentType: 'audio/mp4;codecs="mp4a.40.2"' }],
 }];
 let warmKeys = null; // the warm-up's MediaKeys, kept so the CDM stays up
-const warmUp = (async () => {
+(async () => {
   if (typeof globalThis.navigator?.requestMediaKeySystemAccess !== 'function') {
     note('widevine warm-up: this browser has no EME');
-    return false;
+    return;
   }
   try {
     const access =
@@ -112,10 +112,9 @@ const warmUp = (async () => {
     warmKeys = await access.createMediaKeys();
   } catch (e) {
     note(`widevine warm-up failed: ${clean(e?.message ?? e)}`);
-    return false;
+    return;
   }
   note('widevine warm-up: ready');
-  return true;
 })();
 
 let music = null;         // the MusicKit instance, once amConfigure has worked
@@ -159,8 +158,7 @@ let held = false;         // amPause() or amStop() came while a load was under w
 let ready = false;        // the song has loaded and can play, pause and seek
 let loads = 0;            // counts loads, so a superseded one gives up
 let lastState = null;     // the last am:state line, so each is printed once
-let trackSent = false;    // am:track has been printed for this load
-let trackDone = false;    // ...with the length that actually plays
+let trackDone = false;    // am:track has been printed with the length that actually plays
 let errorSent = 0;        // the load an am:error was last printed for
 let stopLoad = 0;         // the load amStop() began, which says nothing when it fails...
 let stopLoadFailed = false; // ...as amPlay() then loads the song once more
@@ -234,7 +232,9 @@ async function songError(mine, error, kind = songErrorKind(error)) {
 // guide to developer tokens uses. Others, like /v1/storefronts/us, can be
 // answered from a cache, with 200 for any token. Not through music.api, which
 // keeps the token it had before a second amConfigure().
-async function askApple() {
+// Some of Apple's servers answer 401 for a good token, so a first 401 is asked again (#406). A new
+// load or token can come during that second, so a caller checks `loads` afterwards.
+async function askApple(again = true) {
   if (!music) return 0; // no token to ask with
   if (tokenRanOut()) return 401;
   try {
@@ -243,10 +243,12 @@ async function askApple() {
       cache: 'no-store',
       signal: AbortSignal.timeout(5000),
     });
-    return answer.status;
+    if (answer.status !== 401 || !again) return answer.status;
   } catch {
     return null;
   }
+  await new Promise((resolve) => { setTimeout(resolve, 1000); });
+  return askApple(false);
 }
 
 const kNotStarted = { errorCode: 'NOT_STARTED', message: 'MusicKit did not start the song' };
@@ -327,10 +329,9 @@ function sendTrack(fallback = false) {
   const playing = before ? 0 : Math.round(playingSeconds() * 1000);
   // A preview's length has arrived once it's clearly shorter than the song.
   const known = !preview || (playing > 0 && (full <= 0 || playing < full - 1000));
-  if (!known && (!fallback || trackSent)) return;
+  if (!known && !fallback) return;
   const art = a.artwork?.url ?? item.artwork?.url ?? item.artworkURL ?? '';
   const length = playing > 0 ? playing : full;
-  trackSent = true;
   trackDone = known;
   // The daemon counts at most 30 seconds of a preview (song_length()).
   songEnd = preview ? Math.min(length, 30000) : length;
@@ -669,7 +670,6 @@ async function load() {
   answered = false;
   element = null;
   item = null;
-  trackSent = false;
   trackDone = false;
   lastState = null;
   const wentOn = endSent && !stopped;

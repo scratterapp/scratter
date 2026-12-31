@@ -203,7 +203,7 @@ if(AM_WITH_QTWEBENGINE)
     add_test(NAME qt_web_view_ignores_environment
              COMMAND test_qt_web_view "the environment can't change the browser's switches,the browser gets the switches it was asked for")
     set_tests_properties(qt_web_view_ignores_environment PROPERTIES
-        ENVIRONMENT "QTWEBENGINE_CHROMIUM_FLAGS=--mute-audio;QTWEBENGINE_DISABLE_SANDBOX=1;QTWEBENGINE_REMOTE_DEBUGGING=0"
+        ENVIRONMENT "QTWEBENGINE_CHROMIUM_FLAGS=--mute-audio;QTWEBENGINE_DISABLE_SANDBOX=1;QTWEBENGINE_REMOTE_DEBUGGING=0;QT_QPA_PLATFORMTHEME=gtk3"
         SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
 endif()
 
