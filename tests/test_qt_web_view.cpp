@@ -20,6 +20,7 @@
 
 #include <arpa/inet.h>
 #include <ifaddrs.h>
+#include <malloc.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -887,6 +888,9 @@ TEST_CASE("WebView shows a page of any size") {
 }
 
 TEST_CASE("WebView keeps a song's worth of what a page downloads, and no more") {
+    // Freed pieces go back to the system at once. Otherwise glibc keeps some of them,
+    // a different number each run, and the memory measured below moves by megabytes.
+    ::mallopt(M_MMAP_THRESHOLD, 128 * 1024);
     Seen seen;
     const RedirectServer server;
     REQUIRE(server.ready());
@@ -917,7 +921,7 @@ TEST_CASE("WebView keeps a song's worth of what a page downloads, and no more") 
     const int before = own_megabytes();
     REQUIRE(load_page(*view, seen, "downloads.html"));
     REQUIRE(seen.wait_line("am:downloaded 60000000"));
-    CHECK(own_megabytes() - before < 35); // 59 without a limit
+    CHECK(own_megabytes() - before < 30); // about 15, and 50 or more without a limit
     REQUIRE(seen.wait_line("am:again"));
     CHECK(server.pieces() == 60); // the last 8 MB came from memory
 }
