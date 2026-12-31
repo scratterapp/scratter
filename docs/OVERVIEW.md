@@ -4,7 +4,7 @@
 
 - **Plays Protected Apple Music Streams Natively:** Authenticates with an Apple Music account, decrypts DRM-protected audio streams (up to the 256 kbps AAC-LC web ceiling), and plays them directly through the operating system’s native low-latency audio engine (PipeWire on Linux, WASAPI on Windows).
     
-- **Survives Closing the Window:** Because the audio engine runs as an invisible background daemon (`scratterd`), closing the graphical window (`am-ui`) on Windows does not stop the music. It simply frees all graphical memory while playback continues in the background, with a tray icon to bring the window back. On Linux, which has no tray icon yet, closing the last window quits the daemon too; only a window that crashes leaves the music playing.
+- **Survives Closing the Window:** Because the audio engine runs as an invisible background daemon (`scratterd`), closing the graphical window (`am-ui`) does not stop the music. It simply frees all graphical memory while playback continues in the background, with a tray icon to bring the window back. On a Linux desktop with no tray, closing the last window quits the daemon too; only a window that crashes leaves the music playing.
     
 - **Opens and Attaches in Under 100 Milliseconds:** Launching the graphical interface (`am-ui`) does not boot a browser or reload a web page. It opens a native GPU-accelerated window that attaches to the running background daemon almost instantly.
     
@@ -65,4 +65,4 @@ As the audio plays, the real-time audio thread continuously writes the current s
 
 - While `am-ui` is open, it reads that shared memory page at 120 FPS to animate the progress bar and spectrum visualizer smoothly without ever interrupting the audio thread.
     
-- If the user closes `am-ui` to save workspace clutter, the window process exits completely. On Windows `scratterd` keeps playing the queue in the background, updating the Windows media controls until the user reopens `am-ui`. On Linux it quits with the last window.
+- If the user closes `am-ui` to save workspace clutter, the window process exits completely. `scratterd` keeps playing the queue in the background, updating the desktop's media controls until the user reopens `am-ui`. On a Linux desktop with no tray it quits with the last window.

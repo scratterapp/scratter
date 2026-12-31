@@ -1,6 +1,6 @@
 #pragma once
 
-// Template parameters so tests can use fakes; the real tray only opens on Windows.
+// Template parameters so tests can use fakes instead of a real tray.
 
 #include "common/ipc_messages.hpp"
 #include "common/telemetry_shm.hpp"
@@ -77,14 +77,14 @@ void show_track_on(std::optional<Media>& media, std::optional<Tray>& tray,
     }
 }
 
-// Linux has no tray yet, so that one error stays quiet.
+// Nowhere to put an icon (on Linux, no session bus) is no fault, so that one error stays quiet.
 [[nodiscard]] inline bool says_why_no_tray(const std::error_code& error) {
     return error != std::errc::function_not_supported;
 }
 
 template <class Tray, class Playback>
 void keep_tray(std::optional<Tray>& tray, std::expected<Tray, std::error_code> opened,
-               const Playback& playback, common::PlaybackState state) {
+               const Playback& playback) {
     if (!opened) {
         if (says_why_no_tray(opened.error())) {
             std::fprintf(stderr, "no tray icon: %s\n", opened.error().message().c_str());
@@ -95,7 +95,7 @@ void keep_tray(std::optional<Tray>& tray, std::expected<Tray, std::error_code> o
     if (playback.source() != common::TrackSource::None) {
         tray->set_track(playback.media_track());
     }
-    tray->set_playback_state(state);
+    tray->set_playback_state(playback.state());
 }
 
 } // namespace am::daemon

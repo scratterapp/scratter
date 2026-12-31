@@ -150,6 +150,7 @@ TEST_CASE("the icon comes and goes, and a click on it is Open", "[notify_icon]")
             return;
         }
         REQUIRE(tray);
+        CHECK(tray->available()); // even before Explorer shows the icon
 
         window = find_our_window();
         REQUIRE(window != nullptr);

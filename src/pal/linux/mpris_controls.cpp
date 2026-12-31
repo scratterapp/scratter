@@ -1,17 +1,15 @@
-// MPRIS v2 over sd-bus (spec 3.4.1, #56). The bus fd is watched by the reactor, so every handler
-// runs on the reactor thread.
+// MPRIS v2 over sd-bus (spec 3.4.1, #56). The reactor serves the bus (reactor_bus.hpp), so every
+// handler runs on the reactor thread.
 
 #include "media_controls.hpp"
 
-#include "pal/linux/flag_bits.hpp"
-#include "reactor.hpp"
+#include "pal/linux/reactor_bus.hpp"
 
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <expected>
 #include <limits>
 #include <memory>
@@ -21,7 +19,6 @@
 #include <system_error>
 #include <utility>
 
-#include <poll.h>
 #include <systemd/sd-bus.h>
 
 namespace am::pal {
@@ -38,8 +35,6 @@ constexpr const char* kTrackId = "/CurrentTrack";
 constexpr const char* kNoTrack = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
 
 std::error_code make_error(std::errc code) noexcept { return std::make_error_code(code); }
-
-std::error_code from_sd_bus(int result) noexcept { return {-result, std::system_category()}; }
 
 // MPRIS has no "buffering".
 const char* status_name(common::PlaybackState state) noexcept {
@@ -62,65 +57,10 @@ std::uint8_t to_percent(double volume) noexcept {
     return static_cast<std::uint8_t>(std::lround(std::min(volume, 1.0) * 100.0));
 }
 
-struct Mpris {
+struct Mpris : ReactorBus {
     Mpris(Reactor& r, MediaControls::Callback callback, std::string name)
-        : reactor(r), on_request(std::move(callback)), bus_name("org.mpris.MediaPlayer2." + name),
+        : ReactorBus(r, "media keys", "them"), on_request(std::move(callback)),
           identity(std::move(name)) {}
-
-    ~Mpris() { close(); }
-
-    Mpris(const Mpris&) = delete;
-    Mpris& operator=(const Mpris&) = delete;
-
-    void pump() {
-        if (bus == nullptr) {
-            return;
-        }
-        for (;;) {
-            const int r = sd_bus_process(bus, nullptr);
-            if (r < 0) {
-                std::fprintf(
-                    stderr,
-                    "media keys: lost the D-Bus connection (%s), carrying on without them\n",
-                    from_sd_bus(r).message().c_str());
-                close();
-                return;
-            }
-            if (r == 0) {
-                break;
-            }
-        }
-        update_interest();
-    }
-
-    // Ask for "writable" only while output is queued, or the reactor wakes constantly.
-    void update_interest() {
-        if (bus == nullptr) {
-            return;
-        }
-        const int events = sd_bus_get_events(bus);
-        const bool writable = events > 0 && has_any_flag(events, POLLOUT);
-        if (writable != want_writable) {
-            want_writable = writable;
-            (void)reactor.modify(NativeHandle{fd}, {.readable = true, .writable = writable});
-        }
-    }
-
-    // Releases the name first so the next open() can take it. Safe to call twice.
-    void close() {
-        if (bus == nullptr) {
-            return;
-        }
-        if (watching) {
-            (void)reactor.unwatch(NativeHandle{fd});
-            watching = false;
-        }
-        if (named) {
-            (void)sd_bus_release_name(bus, bus_name.c_str());
-            named = false;
-        }
-        bus = sd_bus_flush_close_unref(bus);
-    }
 
     template <typename... Names> void properties_changed(Names... names) {
         if (bus == nullptr) {
@@ -132,16 +72,8 @@ struct Mpris {
 
     void request(const MediaRequest& r) { on_request(r); }
 
-    Reactor& reactor;
     MediaControls::Callback on_request;
-    std::string bus_name;
     std::string identity;
-
-    sd_bus* bus = nullptr;
-    int fd = -1;
-    bool watching = false;
-    bool named = false;
-    bool want_writable = false;
 
     std::optional<TrackInfo> track;
     common::PlaybackState state = common::PlaybackState::Stopped;
@@ -365,8 +297,7 @@ MediaControls::open(Reactor& reactor, Callback on_request, std::string_view name
     auto impl = std::make_unique<Impl>(reactor, std::move(on_request), std::string(name));
     Mpris& mpris = impl->mpris;
 
-    if (sd_bus_open_user(&mpris.bus) < 0) {
-        mpris.bus = nullptr;
+    if (!mpris.open()) {
         return std::unexpected(make_error(std::errc::function_not_supported));
     }
 
@@ -381,8 +312,8 @@ MediaControls::open(Reactor& reactor, Callback on_request, std::string_view name
         return std::unexpected(from_sd_bus(r));
     }
 
-    // Claim the name last, once ready. Flags 0: fail if taken rather than queue.
-    r = sd_bus_request_name(mpris.bus, mpris.bus_name.c_str(), 0);
+    // Claim the name last, once ready.
+    r = mpris.request_name("org.mpris.MediaPlayer2." + mpris.identity);
     if (r == -EINVAL) {
         return std::unexpected(make_error(std::errc::invalid_argument));
     }
@@ -392,23 +323,9 @@ MediaControls::open(Reactor& reactor, Callback on_request, std::string_view name
     if (r < 0) {
         return std::unexpected(from_sd_bus(r));
     }
-    mpris.named = true;
-
-    r = sd_bus_get_fd(mpris.bus);
-    if (r < 0) {
-        return std::unexpected(from_sd_bus(r));
-    }
-    mpris.fd = r;
-    Mpris* raw = &mpris;
-    if (auto watched = reactor.watch(NativeHandle{mpris.fd}, {.readable = true},
-                                     [raw](const IoEvent&) { raw->pump(); });
-        !watched) {
+    if (auto watched = mpris.watch(); !watched) {
         return std::unexpected(watched.error());
     }
-    mpris.watching = true;
-
-    // Requesting the name may have read other messages; the fd won't signal those.
-    mpris.pump();
     return MediaControls(std::move(impl));
 }
 
