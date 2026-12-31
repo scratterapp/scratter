@@ -124,7 +124,7 @@ under a sanitizer its code and ours must come from the same compiler.
 
 ## Playing songs on Linux
 
-`AM_WITH_QTWEBENGINE` builds the daemon on the system's QtWebEngine (6.7 or newer, #426).
+`AM_WITH_QTWEBENGINE` builds the daemon on the system's QtWebEngine (6.8 or newer, #426).
 It's off by default, and without it the daemon only plays its test tone. It uses the system's FFmpeg for AAC and the Widevine already installed on
 the system; without Widevine only previews play. Keep Widevine
 updated: Google revokes old versions every few months, and a revoked one gets no
