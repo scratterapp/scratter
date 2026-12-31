@@ -295,8 +295,10 @@ Pages test_pages() {
 WebView::Options options_for(Seen& seen, const Pages& pages) {
     WebView::Options options;
     options.page_origin = std::string(kOrigin);
+    // Without a GPU, as in the daemon: Chromium would load the graphics driver, and
+    // NVIDIA's can crash if a process starts while it's being unloaded.
     options.browser_arguments = {"--disable-background-timer-throttling",
-                                 "--disable-renderer-backgrounding"};
+                                 "--disable-renderer-backgrounding", "--disable-gpu"};
     options.page = [&pages](std::string_view url) -> std::optional<std::string> {
         const auto page = pages.find(url);
         return page == pages.end() ? std::nullopt : std::optional(page->second);
