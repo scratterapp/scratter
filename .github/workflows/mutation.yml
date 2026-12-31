@@ -15,9 +15,13 @@ permissions:
 
 jobs:
   mutation:
-    name: Mutation testing
+    name: Mutation testing (part ${{ matrix.part }} of 3)
     runs-on: ubuntu-latest
     timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     env:
       MULL_VERSION: "0.39.1"
       MULL_CONFIG: ${{ github.workspace }}/tools/mutation/mull.yml
@@ -50,7 +54,8 @@ jobs:
       - name: Build
         run: cmake --build --preset linux-debug
       - name: Run the mutants
-        # About two hours. If it times out, the report covers the binaries that finished.
+        # An hour to an hour and a half for each part: the slowest binaries have parts 1 and 2 to
+        # themselves. If one times out, the report covers the binaries that finished.
         timeout-minutes: 200
         # "~[slow]" skips slow cases that quicker tests also cover. Each mutant gets ten times the
         # binary's own time.
@@ -59,19 +64,41 @@ jobs:
           for test in build/linux-debug/tests/test_*; do
             [ -x "$test" ] || continue
             name=$(basename "$test")
+            case "$name" in
+              test_library_view) part=1 ;;
+              test_audio_path | test_now_playing_view) part=2 ;;
+              *) part=3 ;;
+            esac
+            [ "$part" = "${{ matrix.part }}" ] || continue
             echo "::group::$name"
             dbus-run-session -- mull-runner-20 --timeout 600000 --allow-surviving --no-output \
               --reporters SQLite --report-dir mutation --report-name "$name" "$test" "~[slow]" \
               || echo "::warning::mull-runner couldn't test $name, so its mutants aren't in the report"
             echo "::endgroup::"
           done
-      - name: Report
-        if: always()
-        run: python3 -I tools/mutation/mutation_report.py mutation --summary "$GITHUB_STEP_SUMMARY"
-      - name: Keep the reports
+      - name: Keep the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutation-reports
+          name: mutation-part-${{ matrix.part }}
           path: mutation/*.sqlite
           if-no-files-found: ignore
+
+  # One report for all parts: a header's mutant counts as caught when any part's tests noticed it.
+  report:
+    name: Mutation report
+    needs: mutation
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutation-part-*
+          path: mutation
+          merge-multiple: true
+      - name: Report
+        run: python3 -I tools/mutation/mutation_report.py mutation --summary "$GITHUB_STEP_SUMMARY"
