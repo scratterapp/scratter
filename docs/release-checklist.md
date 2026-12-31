@@ -152,6 +152,10 @@ The October 2026 security audit found these.
   hosts (no `file://`), popups are blocked or limited to Apple's sign-in,
   permission requests are refused except what Widevine needs, there are no
   downloads, no remote debugging port and no `--ignore-certificate-errors`.
+  (Linux, checked 2026-12-31 for permissions and downloads: each permission request that
+  reaches the app is refused, Widevine needs none, and a download writes no file. A request
+  for the location gets no answer and no position, because the page is hidden.
+  `tests/test_qt_web_view.cpp` covers the rest. Windows is still to do.)
 - [ ] **No secrets in logs.** Only expected lines from the page's console reach
   the daemon's log, and a full session's log doesn't contain
   the Music-User-Token or the developer token.

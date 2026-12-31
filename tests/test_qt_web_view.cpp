@@ -407,7 +407,8 @@ int kill_renderers() {
 }
 
 // A web server on 127.0.0.1 that sends /start on to /end and notes what it was
-// asked for. Any /piece... is a download of kPieceBytes.
+// asked for. Any /piece... is a download of kPieceBytes, and /file is one to
+// keep as am-download-file.txt.
 class RedirectServer {
   public:
     static constexpr std::size_t kPieceBytes = 1'000'000;
@@ -442,6 +443,7 @@ class RedirectServer {
     [[nodiscard]] int starts() const { return starts_; }
     [[nodiscard]] int ends() const { return ends_; }
     [[nodiscard]] int pieces() const { return pieces_; }
+    [[nodiscard]] int files() const { return files_; }
 
   private:
     void serve() {
@@ -460,9 +462,14 @@ class RedirectServer {
             // A download a browser may keep for a day.
             const bool piece = request.starts_with("GET /piece");
             pieces_ += piece ? 1 : 0;
+            const bool file = request.starts_with("GET /file");
+            files_ += file ? 1 : 0;
             const std::string answer =
                 (piece   ? "HTTP/1.1 200 OK\r\nCache-Control: max-age=86400\r\n"
                  : start ? "HTTP/1.1 302 Found\r\nLocation: " + end_ + "\r\n"
+                 : file  ? std::string("HTTP/1.1 200 OK\r\n"
+                                       "Content-Disposition: attachment; "
+                                       "filename=am-download-file.txt\r\n")
                          : std::string("HTTP/1.1 200 OK\r\n")) +
                 "Access-Control-Allow-Origin: *\r\nContent-Length: " +
                 std::to_string(piece ? kPieceBytes : 0) + "\r\nConnection: close\r\n\r\n" +
@@ -486,6 +493,7 @@ class RedirectServer {
     std::atomic<int> starts_ = 0;
     std::atomic<int> ends_ = 0;
     std::atomic<int> pieces_ = 0;
+    std::atomic<int> files_ = 0;
     std::thread thread_;
 };
 
@@ -586,6 +594,15 @@ void check_tone(const Heard& heard, std::size_t start, std::uint32_t rate, doubl
     CHECK(right.rms == left.rms);
     CHECK(heard.not_two_channels.load() == 0);
 }
+
+// A home folder of the test's own, so what the browser writes to disk is there.
+struct TempHome {
+    explicit TempHome(std::string_view test) : dir(test) {}
+    am::test::TempDir dir;
+    am::test::ScopedEnv home{"HOME", dir.path().string()};
+    am::test::ScopedEnv config{"XDG_CONFIG_HOME", std::nullopt};
+    am::test::ScopedEnv data{"XDG_DATA_HOME", std::nullopt};
+};
 
 } // namespace
 
@@ -869,6 +886,75 @@ TEST_CASE("WebView stays on its page and opens no window") {
     CHECK(seen.wait_line("am:stayed"));
     const std::lock_guard guard(seen.lock);
     CHECK(seen.starts.size() == 1);
+}
+
+// Qt refuses screen capture and the clipboard by itself. Location isn't here:
+// Chromium holds a hidden page's request for it without asking Qt, so the page
+// gets no answer and no position.
+TEST_CASE("WebView refuses the permissions a page asks for, and saves nothing") {
+    const TempHome home("qt-permissions");
+    Seen seen;
+    Pages pages = test_pages();
+    pages[url("asks.html")] = page_with(
+        "const ask = (what, request) => request.then("
+        "  (got) => say(`am:${what} ${got}`), (e) => say(`am:${what} ${e.name}`));"
+        "ask('microphone', navigator.mediaDevices.getUserMedia({ audio: true }));"
+        "ask('camera', navigator.mediaDevices.getUserMedia({ video: true }));"
+        "ask('screen', navigator.mediaDevices.getDisplayMedia());"
+        "ask('notifications', Notification.requestPermission());"
+        "say(`am:clipboard ${document.execCommand('copy')} ${document.execCommand('paste')}`);");
+    WebView::Options options = options_for(seen, pages);
+    // No real microphone or camera opens if a request is let through.
+    options.browser_arguments.emplace_back("--use-fake-device-for-media-stream");
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "asks.html"));
+    // AbortError is Qt's refusal: a missing device would be NotFoundError.
+    CHECK(seen.wait_line("am:microphone AbortError"));
+    CHECK(seen.wait_line("am:camera AbortError"));
+    CHECK(seen.wait_line("am:screen AbortError"));
+    CHECK(seen.wait_line("am:notifications denied"));
+    CHECK(seen.wait_line("am:clipboard false false"));
+
+    view.reset(); // a profile on disk has saved its answers by now
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(home.dir.path())) {
+        if (entry.is_regular_file()) {
+            CAPTURE(entry.path());
+            CHECK_FALSE(read_file(entry.path()).contains("player.invalid"));
+        }
+    }
+}
+
+TEST_CASE("WebView writes no file for a download") {
+    const TempHome home("qt-downloads");
+    const RedirectServer server;
+    REQUIRE(server.ready());
+    Seen seen;
+    Pages pages = test_pages();
+    pages[url("download.html")] = page_with("const link = document.createElement('a');"
+                                            "link.href = URL.createObjectURL(new Blob(['x']));"
+                                            "link.download = 'am-download-link.txt';"
+                                            "link.click();"
+                                            "const frame = document.createElement('iframe');"
+                                            "frame.src = '" +
+                                            server.origin() +
+                                            "/file';"
+                                            "document.documentElement.append(frame);");
+    WebView::Options options = options_for(seen, pages);
+    options.allows = [](const UrlRequest&) { return true; };
+    auto view = start(std::move(options));
+    if (!view) {
+        return;
+    }
+    REQUIRE(load_page(*view, seen, "download.html"));
+    std::this_thread::sleep_for(1s); // nothing says when a download was refused
+    CHECK(server.files() == 1);
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(home.dir.path())) {
+        CAPTURE(entry.path());
+        CHECK_FALSE(entry.path().filename().string().starts_with("am-download"));
+    }
 }
 
 // A page's size doesn't count in its address, which goes along with everything
