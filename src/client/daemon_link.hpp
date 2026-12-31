@@ -129,8 +129,9 @@ class DaemonLink {
     // drops the connection.
     RequestId set_autoplay(bool on);
     // Plays an Apple Music station, "ra.1441164595" (#484). Ok once the daemon is asking for its
-    // songs; DaemonState::station_result says whether they came, and then it plays. Until then the
-    // queue stays. Not while DaemonState::autoplay is Unsupported, as for set_autoplay().
+    // songs; DaemonState::station_result says how that ended: Ok once it plays, or once something
+    // pressed later called it off. Until then the queue stays. Not while DaemonState::autoplay is
+    // Unsupported, as for set_autoplay().
     RequestId play_station(std::string_view station_id);
     // Sets all of the equalizer (#422). Ok once the daemon has it;
     // DaemonState::equalizer follows. Only when has_equalizer: a daemon from
