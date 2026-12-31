@@ -476,16 +476,39 @@ function onTimeChanged() {
     askForSimilar();
   }
   takeOutNext();
-  askForNextLicence();
   onItemChanged();
+  askForNextLicence();
 }
 
 // MusicKit asks for the next song's licence once, when its clock moves with less than 15 seconds
 // left. Right after a change of the next song it can still know only the old one: it asks for that
-// one's, and never for the new one's (#815). Its own check again at every move finds the new one,
-// and skips a licence it has asked for.
+// one's, and never for the new one's (#815): it stops listening to the audio element's timeupdate
+// then, so its own later moves don't check again. The check called here does nothing but ask for
+// that licence, and skips one it has asked for. It has no public name, so it may change or go.
+const kLicenceMillis = 16000; // its 15 seconds, and one for its clock
+let checking = false;         // in the check now, which may move the clock
+
 function askForNextLicence() {
-  if (queued && ready && !endSent) songPlayer()?.onTimeUpdate?.();
+  if (checking || !queued || queued.id !== nextId || queued.unchecked || !ready || endSent ||
+      wanted !== 'play' || stopped || stops > 0 || !(songEnd > 0) ||
+      millisLeft() > kLicenceMillis) {
+    return;
+  }
+  const next = queued;
+  const player = songPlayer();
+  if (typeof player?.onTimeUpdate !== 'function') return;
+  const failed = (e) => {
+    next.unchecked = true; // it would fail again at every move
+    console.log(`licence of ${next.id}: ${clean(e?.message ?? e)}`);
+  };
+  checking = true;
+  try {
+    Promise.resolve(player.onTimeUpdate()).catch(failed);
+  } catch (e) {
+    failed(e);
+  } finally {
+    checking = false;
+  }
 }
 
 // Takes the queued song out of MusicKit's queue, or MusicKit would move on to it

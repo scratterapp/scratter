@@ -2510,12 +2510,61 @@ test('MusicKit is not asked about a licence without a next song in its queue (#8
     assert.deepEqual(asked, []);
 });
 
-test('a MusicKit without that check plays on as before (#815)', async () => {
-    const { p, music, at } = await nearEnd(12);
+test('MusicKit\'s licence check is only used near the end of a song that plays (#815)', async () => {
+    const { p, music, at } = await nearEnd(30);
+    let checks = 0;
+    music._playbackController._mediaItemPlayback._currentPlayer.onTimeUpdate = () => { ++checks; };
+    at(17);
+    assert.equal(checks, 0);
+    at(15);
+    assert.equal(checks, 1);
+    p.page.amPause();
+    at(14);
+    assert.equal(checks, 1);
+    p.page.amPlay();
+    p.page.amNext(); // the queued song stays for now, but isn't next
+    at(13);
+    assert.equal(checks, 1);
+    p.page.amNext('2');
+    at(12);
+    assert.equal(checks, 2);
+    p.page.amStop();
     at(11);
-    delete music._playbackController;
+    assert.equal(checks, 2);
+});
+
+test('a MusicKit whose licence check is gone or fails ends the song as before (#815)', async () => {
+    let checks = 0;
+    const broken = [
+        [undefined, 0],
+        [true, 0],
+        [() => { ++checks; throw new TypeError('no event'); }, 1],
+        [() => { ++checks; return Promise.reject(new Error('later')); }, 1],
+    ];
+    for (const [check, expected] of broken) {
+        checks = 0;
+        const { p, music, at } = await nearEnd(12);
+        music._playbackController._mediaItemPlayback._currentPlayer.onTimeUpdate = check;
+        for (const left of [11, 10, 1, -0.05]) {
+            at(left);
+            await settle();
+        }
+        music.state(S.waiting);
+        assert.deepEqual(endings(p), ['am:ended 1']);
+        assert.equal(checks, expected); // not again after it failed
+    }
+});
+
+test('a licence check that moves the clock is not started again inside itself (#815)', async () => {
+    const { music, at } = await nearEnd(12);
+    let checks = 0;
+    music._playbackController._mediaItemPlayback._currentPlayer.onTimeUpdate = () => {
+        ++checks;
+        music.fire('playbackTimeDidChange', {});
+    };
+    at(11);
     at(10);
-    assert.deepEqual(p.events().filter((line) => line.startsWith('am:error')), []);
+    assert.equal(checks, 2);
 });
 
 test('a removed next song is taken out with its audio 4 seconds before the end (#706)', async () => {

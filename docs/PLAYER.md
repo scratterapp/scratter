@@ -126,11 +126,13 @@ ever holds the songs the daemon named, in order:
   4 seconds, and while MusicKit loads the queued song: up to 0.7 s of the
   removed song can be heard, or this one's end is cut.
 - MusicKit asks for the next song's licence once, in the last 15 seconds. If the
-  next song has just changed, that can be the old one's, so the page has MusicKit
-  check again each time its clock moves; it skips a licence it has asked for
-  (#815). If it still waits at the end of this song and the next one's first part
-  has loaded, the page says `am:ended`, and that song's `amLoad` starts it. If
-  the part hasn't loaded, MusicKit continues when it arrives.
+  next song has just changed, that can be the old one's, and MusicKit has stopped
+  listening to `timeupdate` by then. So in that time the page calls MusicKit's
+  check itself (`onTimeUpdate()`, not public) each time the clock moves. The check
+  only asks for that licence, and skips one it has asked for (#815). If MusicKit
+  still waits at the end of this song and the next one's first part has loaded,
+  the page says `am:ended`, and that song's `amLoad` starts it. If the part hasn't
+  loaded, MusicKit continues when it arrives.
 - A `playLater` that fails is only logged; the song's own `amLoad` reports
   the error.
 - `changeToMediaAtIndex` plays the song at once, so a song that should stay
