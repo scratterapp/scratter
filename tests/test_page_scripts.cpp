@@ -34,6 +34,13 @@ TEST_CASE("amNext gets the next song's catalog id, or nothing", "[page]") {
     CHECK(am::daemon::next_song_script(0) == "amNext()");
 }
 
+TEST_CASE("amStation gets a station's id and a number (#484)", "[page]") {
+    CHECK(am::daemon::station_script("ra.pl-1_a", 7) == "amStation(\"ra.pl-1_a\", \"7\")");
+    CHECK(am::daemon::drop_station_script(7) == "amDropStation(\"7\")");
+    CHECK_FALSE(am::daemon::station_script("ra.1\")", 7).has_value());
+    CHECK_FALSE(am::daemon::station_script("", 7).has_value());
+}
+
 TEST_CASE("amSimilar gets the load's number", "[page]") {
     CHECK(am::daemon::similar_script(12) == "amSimilar(\"12\")");
 }

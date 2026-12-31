@@ -164,8 +164,9 @@ TEST_CASE("every request amctl claims to send has a command that parses", "[amct
                       : c.command == "queue remove" || c.command == "queue play"
                           ? parse({"queue", c.command.substr(6), "1"})
                       : c.command == "shuffle" || c.command == "autoplay" ? parse({c.command, "on"})
-                      : c.command == "repeat" ? parse({c.command, "all"})
-                                              : parse({c.command});
+                      : c.command == "station" ? parse({c.command, "ra.1"})
+                      : c.command == "repeat"  ? parse({c.command, "all"})
+                                               : parse({c.command});
         CHECK(parsed.has_value());
     }
 }
@@ -368,6 +369,15 @@ TEST_CASE("shuffle takes on or off (#468)", "[amctl]") {
     CHECK_FALSE(parse({"shuffle"}).has_value());
     CHECK_FALSE(parse({"shuffle", "yes"}).has_value());
     CHECK_FALSE(parse({"shuffle", "on", "off"}).has_value());
+}
+
+TEST_CASE("station takes a station's id (#484)", "[amctl]") {
+    CHECK(parse({"station", "ra.1441164595"})->command == Command::Station);
+    CHECK(parse({"station", "ra.1441164595"})->station_id == "ra.1441164595");
+    CHECK_FALSE(parse({"station"}).has_value());
+    CHECK_FALSE(parse({"station", "1441164595"}).has_value());
+    CHECK_FALSE(parse({"station", "ra.1\")"}).has_value());
+    CHECK_FALSE(parse({"station", "ra.1", "ra.2"}).has_value());
 }
 
 TEST_CASE("autoplay takes on or off (#469)", "[amctl]") {

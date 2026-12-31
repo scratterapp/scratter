@@ -1,11 +1,12 @@
-// Each test uses its own service name, so it never touches real logins. Secrets are removed at the
-// start too, because a failed REQUIRE skips the cleanup at the end.
+// Each test uses its own service name, new in every run, so it never touches real logins and two
+// runs don't meet (#883).
 
 #include "credential_vault.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -21,8 +22,9 @@ void remove_test_secrets(CredentialVault& vault) {
 }
 
 std::optional<CredentialVault> open_or_skip(std::string_view test_name) {
-    const std::string service =
-        std::string(am::pal::kVaultService) + "-test-" + std::string(test_name);
+    const std::string service = std::string(am::pal::kVaultService) + "-test-" +
+                                std::string(test_name) + "-" +
+                                std::to_string(std::random_device{}());
     auto vault = CredentialVault::open(service);
     if (!vault) {
         CHECK(vault.error() == std::errc::function_not_supported);
@@ -30,7 +32,6 @@ std::optional<CredentialVault> open_or_skip(std::string_view test_name) {
         return std::nullopt;
     }
     CHECK(vault->service() == service);
-    remove_test_secrets(*vault);
     return std::move(*vault);
 }
 

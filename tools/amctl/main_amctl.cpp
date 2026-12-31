@@ -6,6 +6,7 @@
 //   amctl pause          sends PauseReq and prints the daemon's answer
 //   amctl volume 30      sends SetVolumeReq (volume +5 changes it from what it is)
 //   amctl load tone      sends LoadTrackReq
+//   amctl station ra.1   sends PlayStationReq and waits for the StationResultEvent
 //   amctl seek 1:23      sends SeekReq (seek +10 jumps from where it is)
 //   amctl next           sends NextTrackReq (previous: PreviousTrackReq)
 //   amctl repeat all     sends SetRepeatModeReq (off, all or one)
@@ -76,6 +77,8 @@ constexpr auto kReplyTimeout = 2s;
 // How long `amctl auth sign-out` waits for the keyring once the daemon has
 // started: a locked one asks for its password first, which takes a person.
 constexpr std::chrono::seconds kKeyringTimeout = 2min;
+// A little longer than the daemon waits for its page (kStationWait).
+constexpr std::chrono::seconds kStationTimeout = 70s;
 
 enum ExitCode : int {
     kExitOk = 0,
@@ -282,6 +285,29 @@ std::optional<Frame> wait_for(Connection& c, Opcode opcode,
         }
         if (frame->header.opcode == opcode) {
             return *frame;
+        }
+    }
+}
+
+// Waits for how the station of PlayStationReq `seq_id` ended.
+std::optional<CommandResultBody> wait_for_station(Connection& c, std::uint64_t seq_id) {
+    const auto deadline = Clock::now() + kStationTimeout;
+    for (;;) {
+        const auto event = next_frame(c, deadline);
+        if (!event) {
+            report(event.error());
+            return std::nullopt;
+        }
+        if (event->header.opcode != Opcode::StationResultEvent) {
+            continue;
+        }
+        const auto body = decode_body<CommandResultBody>(event->payload);
+        if (!body) {
+            std::fprintf(stderr, "the daemon sent an answer amctl can't read\n");
+            return std::nullopt;
+        }
+        if (body->request_seq_id == seq_id && body->request_opcode == Opcode::PlayStationReq) {
+            return *body;
         }
     }
 }
@@ -994,6 +1020,16 @@ int send_request(Connection& c, const Arguments& args) {
                                                                 .source = args.source,
                                                                 .reserved = {}}));
         break;
+    case Command::Station: {
+        what = "station " + args.station_id;
+        const auto body = make_play_station(args.station_id);
+        if (!body) {
+            return kExitFailed; // parse_arguments() checked it
+        }
+        sent = send_frame(
+            *c.channel, encode_message(make_header(Opcode::PlayStationReq, kRequestSeqId), *body));
+        break;
+    }
     case Command::Seek: {
         const auto target = seek_target(c, args);
         if (!target) {
@@ -1063,9 +1099,16 @@ int send_request(Connection& c, const Arguments& args) {
         return kExitFailed;
     }
 
-    const auto answer = wait_for_answer(c, kRequestSeqId);
+    auto answer = wait_for_answer(c, kRequestSeqId);
     if (!answer) {
         return kExitFailed;
+    }
+    // The Ack only says that Apple is being asked.
+    if (command == Command::Station && answer->status == CommandStatus::Ok) {
+        answer = wait_for_station(c, kRequestSeqId);
+        if (!answer) {
+            return kExitFailed;
+        }
     }
     // A seek, or a switch to another item, is done when its
     // PlaybackStateEvent arrives, a moment after the ack. Wait for it, so
