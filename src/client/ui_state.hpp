@@ -48,6 +48,7 @@ enum class Command : std::uint8_t {
     SetShuffle,
     SetAutoplay,
     SetEqualizer,
+    PlayStation,
     Quit,
     WindowClosing,
     GetQueue,
@@ -122,6 +123,10 @@ struct DaemonState {
 
     // Only the newest: don't count on seeing every id.
     std::optional<CommandResult> last_result;
+    // How the newest finished DaemonLink::play_station() ended. Its Ok in last_result only means
+    // the daemon is asking for the songs.
+    std::optional<CommandResult> station_result;
+    bool station_refused = false; // it failed before Apple was asked
 
     // A count, not a flag, so clicks between frames aren't lost.
     std::uint64_t raise_count = 0;

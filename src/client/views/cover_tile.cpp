@@ -55,7 +55,15 @@ std::string_view item_name(const net::HomeItem& item) {
     if (!item.name.empty()) {
         return item.name;
     }
-    return item.kind == net::HomeItemKind::Album ? "Untitled album" : "Untitled playlist";
+    switch (item.kind) {
+    case net::HomeItemKind::Album:
+        return "Untitled album";
+    case net::HomeItemKind::Station:
+        return "Untitled station";
+    case net::HomeItemKind::Playlist:
+        break;
+    }
+    return "Untitled playlist";
 }
 
 bool cover_tile(const net::HomeItem& item, std::size_t which, const CoverGrid& grid, bool busy,
@@ -69,7 +77,9 @@ bool cover_tile(const net::HomeItem& item, std::size_t which, const CoverGrid& g
         ImGui::InvisibleButton("##item", {side, side + em * 3.0f}, ImGuiButtonFlags_EnableNav);
     // Before the early return below: on Home an open menu stays while its cover
     // is scrolled out of view. Albums doesn't draw those rows at all.
-    const bool menu_open = menu.draw_item(item, name, signed_in, library);
+    // A station's songs aren't known before it plays, so it has none.
+    const bool menu_open =
+        item.kind != net::HomeItemKind::Station && menu.draw_item(item, name, signed_in, library);
     ImGui::PopID();
     if (!ImGui::IsItemVisible()) {
         return clicked; // its cover isn't needed until it's scrolled to

@@ -59,6 +59,7 @@ struct Request {
     bool shuffle = false;                     // SetShuffle only
     bool autoplay = false;                    // SetAutoplay only
     EqualizerBody equalizer{};                // SetEqualizer only
+    PlayStationBody station{};                // PlayStation only
     TrackSource source = TrackSource::Tone;   // LoadTrack only
     std::uint64_t position_micros = 0;        // Seek only
     std::uint64_t catalog_id = 0;             // LoadTrack of TrackSource::Catalog only
@@ -103,6 +104,8 @@ struct DaemonLink::Impl {
     std::optional<Clock::time_point> hello_deadline; // set until the HelloAck arrives
     Clock::time_point settled_at{};                  // HelloAck + first_reply_timeout (#530)
     std::vector<Pending> pending;
+    std::optional<RequestId> station; // Acked, and its StationResultEvent still to come
+    Clock::time_point station_deadline{};
     Clock::time_point next_connect_at{};
     QueueFetch queue_fetch; // when to send the link's own QueueGetReq (#359)
 
@@ -145,6 +148,9 @@ struct DaemonLink::Impl {
     void finish(RequestId id, Command command, CommandOutcome outcome) {
         publish([&](DaemonState& s) {
             s.last_result = CommandResult{id, command, outcome};
+            if (command == Command::PlayStation && outcome != CommandOutcome::Ok) {
+                set_station_result(s, id, outcome, true); // no StationResultEvent follows
+            }
             if (command == Command::SignIn && outcome != CommandOutcome::Ok) {
                 s.sign_in_page_due = false; // no address follows
             }
@@ -199,6 +205,10 @@ struct DaemonLink::Impl {
         queue_fetch.reset();
         const CommandOutcome lost = error == std::errc::timed_out ? CommandOutcome::TimedOut
                                                                   : CommandOutcome::ConnectionLost;
+        // The station before what's pending, which can be a newer one.
+        if (const auto asked = std::exchange(station, std::nullopt)) {
+            finish_station(*asked, lost);
+        }
         for (const Pending& p : pending) {
             if (!p.silent) {
                 finish(p.id, p.command, lost);
@@ -208,6 +218,40 @@ struct DaemonLink::Impl {
         set_status(status, error);
         next_connect_at = Clock::now() + options.retry_interval;
         arm_timer();
+    }
+
+    void finish_station(RequestId id, CommandOutcome outcome) {
+        publish([&](DaemonState& s) { set_station_result(s, id, outcome, false); });
+    }
+
+    // Never replaces a newer station's: the window waits for that one, and only the last is kept.
+    static void set_station_result(DaemonState& s, RequestId id, CommandOutcome outcome,
+                                   bool refused) {
+        if (s.station_result && s.station_result->id > id) {
+            return;
+        }
+        s.station_result = CommandResult{id, Command::PlayStation, outcome};
+        s.station_refused = refused;
+    }
+
+    // For what a click started, when it leaves the player paused or stopped.
+    void play_unless_playing() {
+        PlaybackState current = PlaybackState::Stopped;
+        {
+            std::lock_guard lock(mutex);
+            current = state.playback;
+        }
+        if (current == PlaybackState::Playing || current == PlaybackState::Buffering) {
+            return;
+        }
+        const RequestId play_id = take_seq_id();
+        if (send_frame(encode_header(make_header(Opcode::PlayReq, play_id)))) {
+            pending.push_back({.id = play_id,
+                               .command = Command::Play,
+                               .deadline = answer_deadline(),
+                               .play_if_paused = false,
+                               .silent = true});
+        }
     }
 
     // Sends one frame. A full socket means the daemon has stopped reading
@@ -231,9 +275,9 @@ struct DaemonLink::Impl {
 
     // ---- The one reactor timer ----
     //
-    // The reactor has one timer, and the link needs three kinds of deadline:
-    // the next connection attempt, the hello's answer, and each command's
-    // answer. So the timer is always set for the earliest of whichever apply.
+    // The reactor has one timer, and the link needs four kinds of deadline:
+    // the next connection attempt, the hello's answer, each command's answer,
+    // and a station's songs. So the timer is always set for the earliest of whichever apply.
 
     void arm_timer() {
         std::optional<Clock::time_point> next;
@@ -245,6 +289,9 @@ struct DaemonLink::Impl {
                 if (!next || p.deadline < *next) {
                     next = p.deadline;
                 }
+            }
+            if (station && (!next || station_deadline < *next)) {
+                next = station_deadline;
             }
         }
         if (!next) {
@@ -275,6 +322,10 @@ struct DaemonLink::Impl {
         if (hello_late || answer_late) {
             hang_up(LinkStatus::Failed, std::make_error_code(std::errc::timed_out));
             return;
+        }
+        if (station && now >= station_deadline) {
+            // The daemon answers everything else, so the connection stays.
+            finish_station(*std::exchange(station, std::nullopt), CommandOutcome::TimedOut);
         }
         arm_timer();
     }
@@ -454,6 +505,25 @@ struct DaemonLink::Impl {
             });
             return true;
         }
+        case Opcode::StationResultEvent: {
+            auto body = decode_body<CommandResultBody>(payload);
+            if (!body) {
+                return false;
+            }
+            if (body->request_opcode != Opcode::PlayStationReq) {
+                return true;
+            }
+            if (station == body->request_seq_id) {
+                station.reset();
+            }
+            const CommandOutcome outcome = outcome_of(body->status);
+            finish_station(body->request_seq_id, outcome);
+            if (outcome == CommandOutcome::Ok && channel) {
+                play_unless_playing();
+                arm_timer();
+            }
+            return true;
+        }
         case Opcode::RaiseWindowEvent: {
             if (!expect_no_body(payload)) {
                 return false;
@@ -492,22 +562,12 @@ struct DaemonLink::Impl {
                 if (done.command == Command::GetQueue && outcome != CommandOutcome::Ok) {
                     queue_fetch.refused(); // no list is coming
                 }
+                if (done.command == Command::PlayStation && outcome == CommandOutcome::Ok) {
+                    station = done.id; // a StationResultEvent follows
+                    station_deadline = Clock::now() + options.station_timeout;
+                }
                 if (done.play_if_paused && outcome == CommandOutcome::Ok && channel) {
-                    PlaybackState current = PlaybackState::Stopped;
-                    {
-                        std::lock_guard lock(mutex);
-                        current = state.playback;
-                    }
-                    if (current != PlaybackState::Playing && current != PlaybackState::Buffering) {
-                        const RequestId play_id = take_seq_id();
-                        if (send_frame(encode_header(make_header(Opcode::PlayReq, play_id)))) {
-                            pending.push_back({.id = play_id,
-                                               .command = Command::Play,
-                                               .deadline = answer_deadline(),
-                                               .play_if_paused = false,
-                                               .silent = true});
-                        }
-                    }
+                    play_unless_playing();
                 }
                 arm_timer();
             }
@@ -606,6 +666,11 @@ struct DaemonLink::Impl {
         case Command::SetAutoplay:
             return transmit(encode_message(make_header(Opcode::SetAutoplayReq, r.id),
                                            SetAutoplayBody{.on = std::uint8_t{r.autoplay}}));
+        case Command::PlayStation:
+            if (!is_valid(r.station)) {
+                return SendResult::BadRequest;
+            }
+            return transmit(encode_message(make_header(Opcode::PlayStationReq, r.id), r.station));
         case Command::SetEqualizer:
             return transmit(
                 encode_message(make_header(Opcode::SetEqualizerReq, r.id), r.equalizer));
@@ -764,6 +829,13 @@ RequestId DaemonLink::set_autoplay(bool on) {
     Request request;
     request.command = Command::SetAutoplay;
     request.autoplay = on;
+    return impl_->enqueue(std::move(request));
+}
+RequestId DaemonLink::play_station(std::string_view station_id) {
+    Request request;
+    request.command = Command::PlayStation;
+    // An id that isn't one stays empty, which send_request() refuses.
+    request.station = common::make_play_station(station_id).value_or(PlayStationBody{});
     return impl_->enqueue(std::move(request));
 }
 RequestId DaemonLink::set_equalizer(const EqualizerBody& wanted) {

@@ -130,6 +130,16 @@ TEST_CASE("a refused switch says why, and each source has a label", "[now_playin
               {.id = 11, .command = Command::PlayFromQueue, .outcome = CommandOutcome::Failed}) ==
           "Couldn't play it: the queue had just changed, or the song couldn't start.");
 
+    // A station (#484).
+    CHECK(command_failure_text(
+              {.id = 12, .command = Command::PlayStation, .outcome = CommandOutcome::Failed}) ==
+          "Couldn't play the station: the daemon couldn't start its browser.");
+    CHECK(
+        command_failure_text(
+            {.id = 13, .command = Command::PlayStation, .outcome = CommandOutcome::NotSupported}) ==
+        "Couldn't play the station: this daemon was built without a web view, so it can't play "
+        "Apple Music songs.");
+
     CHECK(std::string(source_label(am::common::TrackSource::Tone)) == "Tone");
     CHECK(std::string(source_label(am::common::TrackSource::Catalog)) == "Apple Music");
     CHECK(std::string(source_label(am::common::TrackSource::None)) == "Nothing");
@@ -297,6 +307,10 @@ TEST_CASE("a song that can't play without WebView2 says what to do", "[now_playi
     CHECK(command_failure_text(failed(Command::Next), kWebView2) == "Couldn't skip ahead: " + help);
     CHECK(command_failure_text(failed(Command::Previous), kWebView2) ==
           "Couldn't go back: " + help);
+    CHECK(command_failure_text(failed(Command::PlayStation), kWebView2) ==
+          "Couldn't play the station: " + help);
+    CHECK(command_failure_text(failed(Command::PlayStation), SongBrowser::QtWebEngine) ==
+          "Couldn't play the station: " + std::string{am::client::kQtWebEngineHelp});
     CHECK(song_answer_line(CommandOutcome::Failed, kWebView2) == help);
 
     // A sign-in while signed out fails only for that; in any other state the
