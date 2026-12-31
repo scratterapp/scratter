@@ -152,7 +152,7 @@ let asking = false;       // MusicKit's autoplay is on, to hear which songs it a
 let clearing = false;     // ...and is being turned off, which takes them out again
 let hadQueued = 0;        // how many songs MusicKit's queue had before them
 let endSent = false;      // am:ended has been printed for this load
-let stopped = false;      // amStop(), or an error after the end, has come since the last load
+let stopped = false;      // amStop(), or an error after the end, came, and nothing played or loaded since
 let wasPlaying = false;   // wanted was 'play' before the last amStop()
 let held = false;         // amPause() or amStop() came while a load was under way
 let ready = false;        // the song has loaded and can play, pause and seek
@@ -1221,6 +1221,9 @@ window.amPlay = () => {
     load();
     return;
   }
+  // It plays again, so MusicKit goes on to the next song by itself as before. After the end
+  // it's that next song that was stopped.
+  if (ready && !endSent) stopped = false;
   if (music && ready && !moving) play();
 };
 

@@ -3399,6 +3399,37 @@ test('a song that failed right after MusicKit went on to it is started again (#6
     assert.equal(music.calls.at(-1), 'change 1');
 });
 
+test('after Stop and Play, the song MusicKit goes on to by itself isn\'t started again (#904)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    music.state(S.playing);
+    p.page.amStop();
+    await settle();
+    p.page.amPlay();
+    await settle();
+    music.state(S.playing);
+    music.calls.length = 0;
+    const played = music.played;
+    await goOn(p, music, '2', '2');
+    assert.deepEqual(music.calls, []);
+    assert.equal(music.played, played);
+});
+
+test('a song stopped and played again after MusicKit went on to it is started again (#904)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    await loadWithNext(p, music, '1', '1', '2');
+    music.position = 1;
+    music.fire('nowPlayingItemDidChange', {});
+    p.page.amStop();
+    p.page.amPlay();
+    p.page.amLoad('2', '2');
+    p.page.amPlay();
+    await settle();
+    assert.equal(music.calls.at(-1), 'change 1');
+});
+
 test('a song stopped after MusicKit went on to it is started again (#652)', async () => {
     const p = openPage();
     const music = await configure(p);
