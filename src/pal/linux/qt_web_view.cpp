@@ -102,14 +102,16 @@ bool same_origin(const QUrl& a, const QUrl& b) {
     return a.scheme() == b.scheme() && a.host() == b.host() && a.port() == b.port();
 }
 
-// Settings people make for all their Qt browsers, which Qt puts before what we
-// ask for: the first replaces our switches (Widevine's among them), the second
-// turns the sandbox off and the third opens a port onto the page, which holds
-// the tokens. Forgotten before main(), as the environment can't be changed once
-// other threads may be reading it.
+// Settings people make for all their Qt browsers (the first three) or all their
+// Qt apps (the fourth), which Qt puts before what we ask for: the first replaces
+// our switches (Widevine's among them), the second turns the sandbox off, the
+// third opens a port onto the page, which holds the tokens, and the fourth can
+// load the GTK theme, which connects to the desktop and ends the program when
+// that goes away at logout (#649). Forgotten before main(), as the environment
+// can't be changed once other threads may be reading it.
 [[maybe_unused]] const bool forgot_settings = [] {
     for (const char* name : {"QTWEBENGINE_CHROMIUM_FLAGS", "QTWEBENGINE_DISABLE_SANDBOX",
-                             "QTWEBENGINE_REMOTE_DEBUGGING"}) {
+                             "QTWEBENGINE_REMOTE_DEBUGGING", "QT_QPA_PLATFORMTHEME"}) {
         ::unsetenv(name);
     }
     // Qt's offscreen plugin still opens an X11 GLX display if $DISPLAY is set;

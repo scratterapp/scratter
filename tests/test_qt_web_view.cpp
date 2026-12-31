@@ -733,11 +733,11 @@ TEST_CASE("WebView asks allows() about where a redirect goes too") {
 }
 
 // People set these for every Qt browser they have, and Qt puts them before what
-// we ask for. ctest runs this case and the next with all three set
+// we ask for. ctest runs this case and the next with all of them set
 // (tests/CMakeLists.txt); the next needs our switches to have arrived.
 TEST_CASE("the environment can't change the browser's switches") {
     for (const char* name : {"QTWEBENGINE_CHROMIUM_FLAGS", "QTWEBENGINE_DISABLE_SANDBOX",
-                             "QTWEBENGINE_REMOTE_DEBUGGING"}) {
+                             "QTWEBENGINE_REMOTE_DEBUGGING", "QT_QPA_PLATFORMTHEME"}) {
         CAPTURE(name);
         CHECK(std::getenv(name) == nullptr);
     }
@@ -1207,13 +1207,17 @@ TEST_CASE("a song that starts loud is let in whole after a switch") {
 }
 
 // Chromium still has a little of the old song when the page says it stopped,
-// and as the next song goes in the page says so once more.
+// and as the next song goes in the page says so once more. A page that is slow to
+// stop plays on until AudioPath's wait runs out, and what comes in then is let in
+// on purpose, so it is not counted.
 TEST_CASE("the last bit of a song isn't let in after a switch") {
     Seen seen;
     const auto audio = std::make_unique<am::audio::AudioPath>(48000);
     std::vector<float> out(2048);
     std::atomic<std::size_t> sound = 0; // slices with sound in them
-    std::atomic<int> leaked = 0;
+    constexpr std::size_t kWaitFrames = 48000 * am::audio::AudioPath::kSilenceWaitMillis / 1000;
+    std::atomic<std::size_t> offered = 0; // frames with sound since the switch
+    std::atomic<std::size_t> leaked = 0;  // frames
     std::atomic<bool> switched = false;
     const Pages pages = test_pages();
     WebView::Options options = options_for(seen, pages);
@@ -1222,7 +1226,9 @@ TEST_CASE("the last bit of a song isn't let in after a switch") {
             return std::abs(sample) >= am::audio::AudioPath::kSilentPeak;
         });
         sound += loud ? 1 : 0;
-        leaked += audio->write_planar(channels, frames) > 0 && loud && switched ? 1 : 0;
+        offered += loud ? frames : 0;
+        const std::size_t let_in = audio->write_planar(channels, frames);
+        leaked += loud && switched && offered < kWaitFrames ? let_in : 0;
     };
     auto view = start(std::move(options));
     if (!view) {
@@ -1231,6 +1237,7 @@ TEST_CASE("the last bit of a song isn't let in after a switch") {
     const auto page = load_page(*view, seen, "element.html");
     REQUIRE(page);
     REQUIRE(seen.wait_line("am:playing"));
+    int judged = 0; // rounds where the page stopped before the wait ran out
     for (int i = 0; i < 20; ++i) {
         const std::size_t before = sound;
         const auto until = std::chrono::steady_clock::now() + kWait;
@@ -1245,16 +1252,19 @@ TEST_CASE("the last bit of a song isn't let in after a switch") {
         while (!audio->quiet()) {
             audio->render(out);
         }
+        offered = 0;
         audio->let_page_write_after_silence();
         audio->set_state(am::common::PlaybackState::Playing);
         switched = true;
         view->run_script(page->load,
                          "player.pause(); setTimeout(() => { player.src = url; }, 20);");
         std::this_thread::sleep_for(200ms);
+        judged += offered < kWaitFrames ? 1 : 0;
         switched = false;
         view->run_script(page->load, "player.play();");
     }
     CHECK(leaked == 0);
+    CHECK(judged > 10);
 }
 
 TEST_CASE("WebView hands over a media element's audio while it plays, and nothing once paused") {

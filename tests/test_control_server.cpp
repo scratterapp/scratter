@@ -19,6 +19,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -76,6 +77,9 @@ struct Fixture {
         reactor.emplace(std::move(*made));
         am::daemon::PlaybackHooks playback_hooks;
         playback_hooks.switched = [this] { server->broadcast_track(); };
+        playback_hooks.station_done = [this](CommandStatus status) {
+            server->station_result(status);
+        };
         playback.emplace(*audio, sine,
                          am::daemon::PlaybackSetup{.first = TrackSource::Tone, .has_output = false},
                          std::move(playback_hooks));
@@ -128,6 +132,7 @@ struct Fixture {
             return playback->move_item(body.from, body.to, body.revision);
         };
         hooks.clear_queue = [this] { playback->clear_queue(); };
+        hooks.play_station = [this](std::string_view id) { return playback->play_station(id); };
         hooks.play_item = [this](const QueuePlayItemBody& body) {
             return playback->play_from_queue(body.index, body.revision);
         };
@@ -460,6 +465,76 @@ TEST_CASE("autoplay is told with the state (#469)", "[server][autoplay]") {
 
     CHECK(f.answer(f.send(Opcode::SetAutoplayReq, SetAutoplayBody{.on = 0})) == CommandStatus::Ok);
     CHECK(f.state_event().autoplay == AutoplayState::Off);
+}
+
+TEST_CASE("only the asker hears how its station ended, once (#484)", "[server][station]") {
+    Fixture f;
+    const auto id = make_play_station("ra.1");
+    REQUIRE(id);
+    const auto result = [&f] {
+        const auto message = f.next_message();
+        REQUIRE(message);
+        REQUIRE(message->opcode == Opcode::StationResultEvent);
+        const auto body = decode_body<CommandResultBody>(message->payload);
+        REQUIRE(body);
+        CHECK(body->request_opcode == Opcode::PlayStationReq);
+        return *body;
+    };
+
+    const auto first = f.send(Opcode::PlayStationReq, *id);
+    CHECK(f.answer(first) == CommandStatus::Ok);
+    f.nothing_more();
+
+    const auto second = f.send(Opcode::PlayStationReq, *id); // takes the first one's place
+    CHECK(result().request_seq_id == first);
+    CHECK(f.answer(second) == CommandStatus::Ok);
+    CHECK(f.playback->take_station(Ids{7, 8}) == 2);
+    const CommandResultBody played = result();
+    CHECK(played.request_seq_id == second);
+    CHECK(played.status == CommandStatus::Ok);
+    f.server->station_result(CommandStatus::Ok); // nobody is waiting
+    f.nothing_more();
+
+    CHECK(f.answer(f.send(Opcode::PlayStationReq)) == CommandStatus::BadRequest);
+    CHECK(f.answer(f.send(Opcode::PlayStationReq, PlayStationBody{})) == CommandStatus::BadRequest);
+}
+
+TEST_CASE("a station whose asker has gone still plays (#484)", "[server][station]") {
+    Fixture f;
+    const auto id = make_play_station("ra.1");
+    REQUIRE(id);
+    CHECK(f.answer(f.send(Opcode::PlayStationReq, *id)) == CommandStatus::Ok);
+    f.client.reset();
+    REQUIRE(f.reactor->run_once(10ms));
+    CHECK(f.playback->take_station(Ids{7}) == 1);
+    CHECK(f.ids() == Ids{7});
+}
+
+TEST_CASE("the sign-in page goes to the client that asked, while it's there", "[server][auth]") {
+    constexpr std::string_view kPage = "http://127.0.0.1:41917/abc/";
+    Fixture f;
+    CHECK(f.answer(f.send(Opcode::AuthEscalationReq,
+                          AuthEscalationBody{.action = AuthAction::SignIn, .reserved = {}})) ==
+          CommandStatus::Ok);
+    REQUIRE(f.auth_requests.size() == 1);
+    const auto asker = f.auth_requests[0].second;
+    CHECK(f.server->send_sign_in_page(asker, kPage));
+    const auto state = f.next_message(); // always comes first (#849)
+    REQUIRE(state);
+    CHECK(state->opcode == Opcode::AuthStatusEvent);
+    const auto message = f.next_message();
+    REQUIRE(message);
+    CHECK(message->opcode == Opcode::SignInPageEvent);
+    const auto page = decode_body<SignInPageBody>(message->payload);
+    REQUIRE(page);
+    CHECK(std::string_view(page->url.data()) == kPage);
+
+    CHECK_FALSE(f.server->send_sign_in_page(asker, "http://example.com/"));
+    CHECK_FALSE(f.server->send_sign_in_page(asker + 1, kPage));
+    f.nothing_more();
+    f.client.reset();
+    REQUIRE(f.reactor->run_once(10ms));
+    CHECK_FALSE(f.server->send_sign_in_page(asker, kPage));
 }
 
 TEST_CASE("the equalizer is set, kept while off, and told to everyone (#422)",

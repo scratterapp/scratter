@@ -19,6 +19,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -629,9 +630,10 @@ TEST_CASE("half-empty tokens, bad playlist ids, and concurrent 401 during pagina
 } // namespace
 
 TEST_CASE("the sign-in comes from the keyring entry asked for (#283)", "[library][vault]") {
-    // Entries of this test's own, so it never reads the real ones.
-    const std::string usual = std::string{am::pal::kVaultService} + "-test-library-usual";
-    const std::string other = std::string{am::pal::kVaultService} + "-test-library-other";
+    // Entries of this test's own, new in every run, so it never reads the real ones.
+    const std::string run = std::to_string(std::random_device{}());
+    const std::string usual = std::string{am::pal::kVaultService} + "-test-library-usual-" + run;
+    const std::string other = std::string{am::pal::kVaultService} + "-test-library-other-" + run;
     auto usual_vault = am::pal::CredentialVault::open(usual);
     auto other_vault = am::pal::CredentialVault::open(other);
     if (!usual_vault || !other_vault) {
@@ -649,7 +651,6 @@ TEST_CASE("the sign-in comes from the keyring entry asked for (#283)", "[library
         CHECK(usual_vault->remove(am::pal::kMusicUserTokenSecret).has_value());
         CHECK(other_vault->remove(am::pal::kMusicUserTokenSecret).has_value());
     };
-    clean_up(); // what a run that failed halfway left
     CHECK(usual_vault->store(am::pal::kDeveloperTokenSecret, developer).has_value());
     CHECK(usual_vault->store(am::pal::kMusicUserTokenSecret, "usual-sign-in").has_value());
 
