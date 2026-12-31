@@ -866,7 +866,7 @@ void LibraryView::draw_queue_head(const Fonts& fonts, const DaemonState& state, 
         std::ranges::any_of(state.queue_list->items, is_song)) {
         // One add at a time, as in a song's menu.
         ImGui::BeginDisabled(adding);
-        if (chip_before("Save", adding ? "Songs are still being added to a playlist"
+        if (chip_before("Save", adding ? "Something else is still being added"
                                        : "Make a playlist of these songs")) {
             std::vector<std::uint64_t> songs;
             songs.reserve(state.queue_list->items.size());

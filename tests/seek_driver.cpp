@@ -127,6 +127,9 @@ class Driver {
                                         am::daemon::next_song_script(next));
                 },
             .find_similar = nullptr,
+            .ask_station = nullptr,
+            .drop_station = nullptr,
+            .station_done = nullptr,
             .seek_page =
                 [this](std::chrono::microseconds to) { page_.seek(am::daemon::seek_script(to)); },
             .sync_outputs = [this] { sync_outputs(); },
@@ -184,7 +187,8 @@ class Driver {
         case PageVerdict::WaitForConnection:
             playback_->wait_for_connection();
             return;
-        case PageVerdict::AddSimilar: // nothing here turns autoplay on
+        case PageVerdict::AddSimilar: // nothing here turns autoplay on, or asks for a station
+        case PageVerdict::TakeStation:
             return;
         }
     }

@@ -152,6 +152,11 @@ class CatalogParser {
     [[nodiscard]] std::expected<std::span<const Song>, ParseError>
     parse_songs(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
 
+    // Only the catalog ids of a list of songs, which may be empty. An entry without one, and a
+    // body without the list, are NoResource.
+    [[nodiscard]] std::expected<std::span<const std::uint64_t>, ParseError>
+    parse_song_ids(std::span<const std::byte> body, common::LinearArena& arena) noexcept;
+
     [[nodiscard]] std::expected<Album, ParseError> parse_album(std::span<const std::byte> body,
                                                                common::LinearArena& arena) noexcept;
 

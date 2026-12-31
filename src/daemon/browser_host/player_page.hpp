@@ -8,7 +8,7 @@ inline constexpr std::string_view kPlayerUrl = "https://player.invalid/player.ht
 
 // AM_APP_NAME (the root CMakeLists.txt) is the name MusicKit shows Apple as the
 // app's; it's spliced in between the first two pieces. The script is split
-// five times more, since Visual Studio 2022 takes at most 16 KB in one string
+// eight times more, since Visual Studio 2022 takes at most 16 KB in one string
 // literal (C2026, and CI's newer one doesn't mind); the pieces join with nothing
 // in between.
 inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
@@ -21,7 +21,7 @@ inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
 // over at every load (amSetUserToken). So before MusicKit loads, both are
 // replaced with stand-ins that keep everything in memory, gone with the page
 // (#266). Plain objects with Storage's methods; MusicKit uses no more.
-(() => {
+function keepStorageInMemory(target) {
   const memoryStorage = () => {
     const items = new Map();
     return {
@@ -34,10 +34,11 @@ inline constexpr std::string_view kPlayerPage = R"html(<!doctype html>
     };
   };
   for (const name of ['localStorage', 'sessionStorage']) {
-    Object.defineProperty(window, name,
+    Object.defineProperty(target, name,
                           { value: memoryStorage(), configurable: false, writable: false });
   }
-})();
+}
+keepStorageInMemory(window);
 
 // When Apple last answered 429. MusicKit's errors don't say so: one for a song it can't get the
 // sound of looks like a song that can't play here, or there's none (#825). MusicKit keeps the
@@ -100,10 +101,10 @@ const kWidevineConfigs = [{
   audioCapabilities: [{ contentType: 'audio/mp4;codecs="mp4a.40.2"' }],
 }];
 let warmKeys = null; // the warm-up's MediaKeys, kept so the CDM stays up
-const warmUp = (async () => {
+(async () => {
   if (typeof globalThis.navigator?.requestMediaKeySystemAccess !== 'function') {
     note('widevine warm-up: this browser has no EME');
-    return false;
+    return;
   }
   try {
     const access =
@@ -111,10 +112,9 @@ const warmUp = (async () => {
     warmKeys = await access.createMediaKeys();
   } catch (e) {
     note(`widevine warm-up failed: ${clean(e?.message ?? e)}`);
-    return false;
+    return;
   }
   note('widevine warm-up: ready');
-  return true;
 })();
 
 let music = null;         // the MusicKit instance, once amConfigure has worked
@@ -145,6 +145,8 @@ let cleared = false;      // MusicKit's queue was emptied near this song's end (
 let startsOver = false;   // stopped, so MusicKit starts the song from 0 and forgets where it was moved
 let stops = 0;            // stop() calls that haven't answered yet
 const lateStarts = new Set(); // songs MusicKit would start at an old amSeek()'s spot
+let developer = '';       // the developer token amConfigure() gave last
+let station = null;       // the amStation() not answered yet: { id, number, frame, timer }
 let similarFor = null;    // the amLoad number amSimilar() asked for, until am:similar
 let asking = false;       // MusicKit's autoplay is on, to hear which songs it adds
 let clearing = false;     // ...and is being turned off, which takes them out again
@@ -156,8 +158,7 @@ let held = false;         // amPause() or amStop() came while a load was under w
 let ready = false;        // the song has loaded and can play, pause and seek
 let loads = 0;            // counts loads, so a superseded one gives up
 let lastState = null;     // the last am:state line, so each is printed once
-let trackSent = false;    // am:track has been printed for this load
-let trackDone = false;    // ...with the length that actually plays
+let trackDone = false;    // am:track has been printed with the length that actually plays
 let errorSent = 0;        // the load an am:error was last printed for
 let stopLoad = 0;         // the load amStop() began, which says nothing when it fails...
 let stopLoadFailed = false; // ...as amPlay() then loads the song once more
@@ -231,7 +232,9 @@ async function songError(mine, error, kind = songErrorKind(error)) {
 // guide to developer tokens uses. Others, like /v1/storefronts/us, can be
 // answered from a cache, with 200 for any token. Not through music.api, which
 // keeps the token it had before a second amConfigure().
-async function askApple() {
+// Some of Apple's servers answer 401 for a good token, so a first 401 is asked again (#406). A new
+// load or token can come during that second, so a caller checks `loads` afterwards.
+async function askApple(again = true) {
   if (!music) return 0; // no token to ask with
   if (tokenRanOut()) return 401;
   try {
@@ -240,10 +243,12 @@ async function askApple() {
       cache: 'no-store',
       signal: AbortSignal.timeout(5000),
     });
-    return answer.status;
+    if (answer.status !== 401 || !again) return answer.status;
   } catch {
     return null;
   }
+  await new Promise((resolve) => { setTimeout(resolve, 1000); });
+  return askApple(false);
 }
 
 const kNotStarted = { errorCode: 'NOT_STARTED', message: 'MusicKit did not start the song' };
@@ -281,7 +286,8 @@ async function refusedKind() {
 function signInDropped() {
   return userToken && appliedToken === userToken && !music?.musicUserToken;
 }
-
+)html"
+                                                R"html(
 // MusicKit renews the Music-User-Token by itself, and the daemon keeps the one
 // in the keyring, so it has to hear of the new one (#300). Only once MusicKit
 // has the daemon's latest: before that, what it holds is an earlier one.
@@ -323,10 +329,9 @@ function sendTrack(fallback = false) {
   const playing = before ? 0 : Math.round(playingSeconds() * 1000);
   // A preview's length has arrived once it's clearly shorter than the song.
   const known = !preview || (playing > 0 && (full <= 0 || playing < full - 1000));
-  if (!known && (!fallback || trackSent)) return;
+  if (!known && !fallback) return;
   const art = a.artwork?.url ?? item.artwork?.url ?? item.artworkURL ?? '';
   const length = playing > 0 ? playing : full;
-  trackSent = true;
   trackDone = known;
   // The daemon counts at most 30 seconds of a preview (song_length()).
   songEnd = preview ? Math.min(length, 30000) : length;
@@ -665,7 +670,6 @@ async function load() {
   answered = false;
   element = null;
   item = null;
-  trackSent = false;
   trackDone = false;
   lastState = null;
   const wentOn = endSent && !stopped;
@@ -889,6 +893,95 @@ function watchSilence() {
 }
 )html"
                                                 R"html(
+// --- Stations (#484) ------------------------------------------------------
+
+// Only MusicKit can say which songs a station plays, by making the station its
+// queue, and that would throw out the song that plays. So a second MusicKit is
+// asked, in a hidden frame of its own that goes away after. It never plays
+// anything. One setQueue() gives two songs or so, and the next one others.
+const kStationRounds = 3;
+const kStationLimitSeconds = 15;
+const kStationSongs = 50; // in one am:station; the daemon reads no more
+
+function dropStation() {
+  clearTimeout(station.timer);
+  station.frame?.remove();
+  station = null;
+}
+
+// Takes the place of one that hasn't been answered.
+function waitForStation(id, number) {
+  if (station) dropStation();
+  station = { id, number, frame: null, timer: null };
+}
+
+function answerStation(mine, ids = []) {
+  if (station !== mine) return;
+  dropStation();
+  say(`station ${[mine.number, ...ids.slice(0, kStationSongs)].join(' ')}`);
+}
+
+// A MusicKit in the station's frame, signed in like the page's. Null once it's
+// not wanted any more, and then Apple isn't asked.
+async function musicKitFor(mine) {
+  const inside = mine.frame.contentWindow;
+  keepStorageInMemory(inside);
+  await new Promise((resolve, reject) => {
+    const script = inside.document.createElement('script');
+    script.src = document.querySelector('script[src]').src; // the page's own
+    script.onload = resolve;
+    script.onerror = () => reject({ errorCode: 'NETWORK', message: 'MusicKit JS did not load' });
+    inside.document.head.append(script);
+  });
+  await tokenApplied;
+  if (station !== mine) return null;
+  const instance = await inside.MusicKit.configure({
+    developerToken: developer,
+    app: { name: kAppName, build: '1' },
+  });
+  if (station !== mine) return null;
+  if (userToken) instance.musicUserToken = userToken;
+  return instance;
+}
+
+async function askStation(mine) {
+  if (tokenRanOut()) {
+    sayError('-', 'token', kRanOut);
+    answerStation(mine);
+    return;
+  }
+  const ids = new Set();
+  mine.timer = setTimeout(() => {
+    note(`station: no answer in ${kStationLimitSeconds} seconds`);
+    answerStation(mine, [...ids]);
+  }, kStationLimitSeconds * 1000);
+  mine.frame = document.createElement('iframe');
+  mine.frame.style.display = 'none';
+  document.documentElement.append(mine.frame);
+  try {
+    const instance = await musicKitFor(mine);
+    for (let round = 0; round < kStationRounds && station === mine; ++round) {
+      const before = ids.size;
+      await instance.setQueue({ station: mine.id, startPlaying: false });
+      for (const song of instance.queue?.items ?? []) {
+        // A live station's one item isn't a song.
+        if (song.isPlayable !== false && /^[1-9][0-9]*$/.test(song.id)) ids.add(String(song.id));
+      }
+      if (ids.size === before || ids.size >= kStationSongs) break;
+    }
+  } catch (e) {
+    note(`station: ${clean(e?.errorCode ?? '')} ${clean(e?.message ?? e)}`);
+    // As for a song: MusicKit's error doesn't say that Apple refused the developer token.
+    const token = developer;
+    if (station === mine && !ids.size && /^(token|license|other)$/.test(errorKind(e)) && !tooMany() &&
+        await askApple() === 401 && token === developer) {
+      sayError('-', 'token', e);
+    }
+  }
+  answerStation(mine, [...ids]);
+}
+)html"
+                                                R"html(
 // Gives MusicKit the daemon's Music-User-Token, or signs it out if there's
 // none, whatever MusicKit kept in the page's storage from before. A sign-out
 // whose unauthorize() fails or takes over 5 seconds drops MusicKit's token
@@ -980,6 +1073,7 @@ function configureErrorKind(error) {
 function configureFailed(mine, kind, error) {
   if (mine !== configures) return;
   unconfigured = { kind, error };
+  if (station && !station.frame) answerStation(station);
   if (waiting) {
     waiting = false;
     songError(loads, error, kind);
@@ -990,6 +1084,8 @@ function configureFailed(mine, kind, error) {
 
 window.amConfigure = async (developerToken) => {
   const mine = ++configures;
+  developer = developerToken;
+  if (station?.frame) waitForStation(station.id, station.number); // asked again, with this token
   music = null;
   asking = false;
   queued = null;
@@ -1054,6 +1150,7 @@ window.amConfigure = async (developerToken) => {
   waiting = false;
   say('ready');
   if (songId !== null) load(); // an amLoad that came before amConfigure
+  if (station && !station.frame) askStation(station);
 };
 )html"
                                                 R"html(
@@ -1098,6 +1195,25 @@ window.amSimilar = (number) => {
   askForSimilar();
 };
 
+// Some songs of Apple Music station `id`, for the daemon's queue (#484): am:station
+// `number`, with none if there are none to be had. Each time gives different ones.
+// It leaves what plays alone. A newer amStation() takes the place of one that
+// hasn't been answered, which then never is.
+window.amStation = (id, number) => {
+  waitForStation(String(id), String(number));
+  if (music) {
+    askStation(station);
+  } else if (unconfigured) {
+    answerStation(station);
+  } // else amConfigure is still running, and asks when it's done
+};
+
+// Nobody wants the songs of amStation `number` any more, so it's never answered.
+window.amDropStation = (number) => {
+  if (station?.number === String(number)) dropStation();
+};
+)html"
+                                                R"html(
 window.amPlay = () => {
   wanted = 'play';
   // With an empty queue MusicKit has nothing to play after a stop.
@@ -1160,6 +1276,7 @@ window.amSetUserToken = (token) => {
       music?.musicUserToken === given) {
     return;
   }
+  if (userToken && !given && station) answerStation(station); // signed out
   userToken = given;
   queued = null; // queued under the sign-in before
   if (music) queueUserToken();

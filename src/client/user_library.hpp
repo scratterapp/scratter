@@ -104,6 +104,7 @@ struct SongAdd {
     std::string message; // for NotAdded, and Unknown when a new playlist was asked for: a few words
     std::size_t left_out =
         0; // songs a new playlist goes without, as Apple Music no longer has them
+    bool more_left_out = false; // Apple didn't say it for every song, so there may be more
 };
 
 // Immutable snapshot of the user's Home page: groups of mixes, playlists and

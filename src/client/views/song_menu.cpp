@@ -22,13 +22,13 @@ constexpr const char* kNewPlaylist = "New playlist\xE2\x80\xA6";
 std::string in_quotes(const std::string& name) { return "\xE2\x80\x9C" + name + "\xE2\x80\x9D"; }
 
 // For a new playlist that went without some of its songs.
-std::string left_out_text(std::size_t songs) {
-    if (songs == 0) {
+std::string left_out_text(const SongAdd& add) {
+    if (add.left_out == 0) {
         return {};
     }
-    return songs == 1
-               ? std::string{", without 1 song that Apple Music no longer has"}
-               : ", without " + std::to_string(songs) + " songs that Apple Music no longer has";
+    return std::string{", without "} + (add.more_left_out ? "at least " : "") +
+           std::to_string(add.left_out) + (add.left_out == 1 ? " song" : " songs") +
+           " that Apple Music no longer has";
 }
 
 std::string_view shown_name(const net::Playlist& playlist) {
@@ -95,7 +95,7 @@ void SongMenu::follow(const DaemonState& state) {
             break;
         case SongAddStatus::Added:
             say(making_
-                    ? "Made " + in_quotes(adding_playlist_) + left_out_text(add.left_out) +
+                    ? "Made " + in_quotes(adding_playlist_) + left_out_text(add) +
                           ". It can take a moment to show"
                     : "Added " + in_quotes(adding_title_) + " to " + in_quotes(adding_playlist_),
                 false);
@@ -609,10 +609,16 @@ void SongMenu::draw_dialog() {
     ImGui::SameLine(0.0f, em * 0.7f);
     const bool create = chip("Create", usable) || entered;
     if (!cancelled && create && usable && !naming_songs_.empty()) {
-        adding_ = library_.create_playlist(name, naming_songs_);
-        saving_.reset();
-        making_ = true;
-        adding_playlist_ = std::string{name};
+        if (const std::uint64_t id = library_.create_playlist(name, naming_songs_); id != 0) {
+            adding_ = id;
+            saving_.reset();
+            making_ = true;
+            adding_playlist_ = std::string{name};
+        } else {
+            say("Didn't make " + in_quotes(std::string{name}) +
+                    ": something else is still being added. Try again in a moment",
+                true);
+        }
         naming_songs_.clear();
     }
     if (cancelled || naming_songs_.empty()) {

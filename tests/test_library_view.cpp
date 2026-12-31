@@ -6606,6 +6606,21 @@ TEST_CASE("the queue panel's Save makes a playlist of its songs (#725)", "[libra
         CHECK(Scene::dialog() == nullptr);
         CHECK(scene.server.requests() == before);
     }
+    SECTION("another one began while the name was typed: it says so") {
+        scene.server.answer(create_at, {.status = 403, .delay = std::chrono::milliseconds(700)});
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(Scene::dialog() != nullptr);
+        scene.type("Tonight");
+        constexpr std::array<std::uint64_t, 1> kOne{1001};
+        REQUIRE(scene.library.create_playlist("Other", kOne) != 0);
+        scene.press(ImGuiKey_Enter);
+        CHECK(Scene::dialog() == nullptr);
+        CHECK(scene.view.song_menu().note() ==
+              "Didn't make \xE2\x80\x9CTonight\xE2\x80\x9D: something else is still being added. "
+              "Try again in a moment");
+    }
     SECTION("grey while another is being made") {
         scene.server.answer(create_at, {.status = 403, .delay = std::chrono::milliseconds(700)});
         constexpr std::array<std::uint64_t, 1> kOne{1001};
