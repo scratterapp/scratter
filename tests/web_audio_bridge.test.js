@@ -262,9 +262,8 @@ function openQtPage({ load = 1, rate = 48000, top = true, contextRate = null,
 }
 
 // What a RingReader (web_audio_ring.hpp) would read now: [left, right]
-// arrays, and it marks them read and clears the poke, as drain() does.
+// arrays, and it marks them read, as drain() does.
 function drain(ring) {
-    ring.words[L.poke] = 0;
     const write = ring.words[L.write] >>> 0;
     let read = ring.words[L.read] >>> 0;
     const left = [];
@@ -278,6 +277,9 @@ function drain(ring) {
     ring.words[L.read] = read | 0;
     return [left, right];
 }
+
+// As ask_for_poke(), when the drains stop.
+function askForPoke(ring) { ring.words[L.poke] = 0; }
 
 const range = (start, count) => Array.from({ length: count }, (_, i) => start + i);
 
@@ -657,9 +659,12 @@ test('blocks go into the ring in order, and each poke names the ring', async () 
     p.send(p.block(128, 128)); // a poke is on its way already
     assert.deepEqual(p.posted, [1]);
     assert.deepEqual(drain(ring), [range(0, 256), range(0, 256).map((x) => -x)]);
-    p.send(p.block(128, 256)); // drained, so it pokes again
+    p.send(p.block(128, 256)); // the drains go on by themselves
+    assert.deepEqual(p.posted, [1]);
+    askForPoke(ring);
+    p.send(p.block(128, 384));
     assert.deepEqual(p.posted, [1, 1]);
-    assert.deepEqual(drain(ring)[0], range(256, 128));
+    assert.deepEqual(drain(ring)[0], range(256, 256));
     // Nothing that isn't a block is written.
     p.send('hello');
     p.send(null);
@@ -881,7 +886,8 @@ test('with the ring, the worklet writes into it itself and asks the page to poke
                                    [...range(0, 128), ...range(0, 128)].map((x) => -x)]);
     assert.equal(w.sent.length, 1); // no blocks to the page: only the poke
 
-    // Drained, so it asks again; over half full, every block asks; a block
+    askForPoke(ring);
+    // The drains stopped, so it asks again; over half full, every block asks; a block
     // that doesn't fit is dropped, counted, and asks too. The ring wraps.
     for (let i = 0; i < 5; ++i) tap.process([[left, right]]);
     assert.equal(ring.words[L.write], 256 + 512);

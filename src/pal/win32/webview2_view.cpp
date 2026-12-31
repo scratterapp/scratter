@@ -982,7 +982,11 @@ void Browser::on_poke(ICoreWebView2WebMessageReceivedEventArgs* args) {
     }
     drain_ring();
     drain_schedule_.poked();
-    ::SetTimer(window_, kDrainTimer, kDrainEveryMs, nullptr);
+    if (::SetTimer(window_, kDrainTimer, kDrainEveryMs, nullptr) == 0) {
+        // Nothing would drain until the ring is half full, so the next block pokes again.
+        ring_->ask_for_poke();
+        drain_ring();
+    }
 }
 
 std::size_t Browser::drain_ring() {
