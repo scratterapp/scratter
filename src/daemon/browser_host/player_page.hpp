@@ -490,7 +490,7 @@ let checking = false;         // in the check now, which may move the clock
 
 function askForNextLicence() {
   if (checking || !queued || queued.id !== nextId || queued.unchecked || !ready || endSent ||
-      wanted !== 'play' || stopped || stops > 0 || !(songEnd > 0) ||
+      wanted !== 'play' || stops > 0 || !(songEnd > 0) ||
       millisLeft() > kLicenceMillis) {
     return;
   }

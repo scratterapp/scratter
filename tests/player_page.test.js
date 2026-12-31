@@ -2531,6 +2531,10 @@ test('MusicKit\'s licence check is only used near the end of a song that plays (
     p.page.amStop();
     at(11);
     assert.equal(checks, 2);
+    await settle();
+    p.page.amPlay(); // which doesn't load it again
+    at(10);
+    assert.equal(checks, 3);
 });
 
 test('a MusicKit whose licence check is gone or fails ends the song as before (#815)', async () => {
