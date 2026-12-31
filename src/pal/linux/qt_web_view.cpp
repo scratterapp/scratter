@@ -17,7 +17,8 @@
 //   - The window only shows our own pages. A page can't take it anywhere else,
 //     and can't fetch or frame another of ours: only navigate() opens them.
 //   - Every popup is refused, without asking allow_popup().
-//   - Every permission the page asks for is refused.
+//   - Every permission the page asks for is refused. So is every download, which
+//     Qt does by itself for as long as nothing accepts one.
 //   - Nothing is kept on disk (user_data_dir isn't used), so the browser
 //     forgets everything when the daemon stops.
 //   - on_process_gone() never says Browser: the browser is this process.
