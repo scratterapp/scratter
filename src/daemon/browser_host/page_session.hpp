@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -136,6 +137,26 @@ template <typename Browser> class PageSession {
         }
     }
 
+    // Kept until the page answers, so one that goes away meanwhile is asked again.
+    void ask_station(std::string script, std::uint64_t number) {
+        station_script_ = std::move(script);
+        station_number_ = number;
+        if (loaded_ && url_ == kPlayerUrl) {
+            browser_.run(station_script_);
+        }
+    }
+
+    // Nobody wants that answer any more.
+    void drop_station(const std::string& script, std::uint64_t number) {
+        if (station_script_.empty() || number != station_number_) {
+            return;
+        }
+        station_script_.clear();
+        if (loaded_ && url_ == kPlayerUrl) {
+            browser_.run(script);
+        }
+    }
+
     // Only the newest seek is kept, and only until it has run.
     void seek(std::string script) {
         seek_script_ = std::move(script);
@@ -167,6 +188,9 @@ template <typename Browser> class PageSession {
             if (!song_script_.empty()) {
                 browser_.run(song_script_);
             }
+            if (!station_script_.empty()) {
+                browser_.run(station_script_);
+            }
         }
         if (!seek_script_.empty()) {
             const std::string seek = std::exchange(seek_script_, {});
@@ -195,6 +219,10 @@ template <typename Browser> class PageSession {
         }
         if (!secret) {
             std::fprintf(stderr, "page: %s\n", loggable(line, 300).c_str());
+        }
+        // An older one's answer can still be on its way.
+        if (event->kind == PageEventKind::Station && event->load == station_number_) {
+            station_script_.clear();
         }
         browser_.hand_over(std::move(*event));
     }
@@ -242,6 +270,8 @@ template <typename Browser> class PageSession {
     std::string setup_script_;
     std::string user_token_script_;
     std::string seek_script_;
+    std::string station_script_;
+    std::uint64_t station_number_ = 0;
     ReloadBackoff backoff_;
 };
 
