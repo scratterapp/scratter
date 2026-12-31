@@ -61,7 +61,8 @@ computer can read that, such as one that shows it on Discord.
   for a while, and an old backup of your computer may still hold a copy.
 - **Uninstalling on Windows** asks whether to delete the sign-in, the logs and the recent searches too.
 - **Removing the package on Linux** doesn't delete them. Sign out first, then delete
-  `~/.local/state/scratter`.
+  `~/.local/state/scratter`. If Start at login is on, turn it off before you remove the
+  package, or its entry stays in `~/.config/autostart`.
 
 Questions, or something here that isn't true? Open an issue, or see
 [SECURITY.md](SECURITY.md) if it's a security problem.
