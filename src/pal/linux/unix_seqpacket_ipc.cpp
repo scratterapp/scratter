@@ -199,12 +199,6 @@ struct IpcChannel::Impl {
         }
     }
 
-    IoStatus mark_peer_closed() {
-        peer_closed = true;
-        stop_watching();
-        return IoStatus::PeerClosed;
-    }
-
     void stop_watching() {
         if (watching) {
             watching = false;
@@ -270,8 +264,9 @@ std::expected<IoStatus, std::error_code> IpcChannel::send(std::span<const std::b
         }
         return IoStatus::WouldBlock;
     }
+    // Nothing is marked closed: receive() still has what the peer sent before it went.
     if (errno == EPIPE || errno == ECONNRESET) {
-        return impl_->mark_peer_closed();
+        return IoStatus::PeerClosed;
     }
     return std::unexpected(errno_code());
 }
@@ -286,22 +281,23 @@ std::expected<ReceiveResult, std::error_code> IpcChannel::receive(std::span<std:
     header.msg_iov = &chunk;
     header.msg_iovlen = 1;
 
+    // Linux says ECONNRESET once when the peer closed with a message of ours unread, ahead of
+    // what the peer sent, so read again.
     ssize_t received = 0;
     do {
         received = ::recvmsg(impl_->fd, &header, 0);
-    } while (received < 0 && errno == EINTR);
+    } while (received < 0 && (errno == EINTR || errno == ECONNRESET));
 
     if (received < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             return ReceiveResult{IoStatus::WouldBlock, 0};
         }
-        if (errno == ECONNRESET) {
-            return ReceiveResult{impl_->mark_peer_closed(), 0};
-        }
         return std::unexpected(errno_code());
     }
     if (received == 0) {
-        return ReceiveResult{impl_->mark_peer_closed(), 0};
+        impl_->peer_closed = true;
+        impl_->stop_watching();
+        return ReceiveResult{IoStatus::PeerClosed, 0};
     }
     if (has_any_flag(header.msg_flags, MSG_TRUNC)) {
         return fail(std::errc::message_size);
