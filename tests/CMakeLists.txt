@@ -910,8 +910,8 @@ else()
                      "$<TARGET_FILE:take_token>")
 endif()
 
-# The complete sign-in, with only Apple faked: the daemon and amctl
-# against a headless Chromium that sign_in_browser.js drives. Without Node
+# The complete sign-in, with only Apple faked: the daemon, amctl and the window's
+# link against a headless Chromium that sign_in_browser.js drives. Without Node
 # or Chromium the tests print AM_TEST_SKIPPED.
 if(LINUX AND AM_WITH_QTWEBENGINE)
     set(am_sign_in_node "")
@@ -924,7 +924,7 @@ if(LINUX AND AM_WITH_QTWEBENGINE)
         set(am_sign_in_chromium "${AM_CHROMIUM_EXECUTABLE}")
     endif()
     add_executable(test_sign_in_journeys test_sign_in_journeys.cpp)
-    target_link_libraries(test_sign_in_journeys PRIVATE am_pal am_common Catch2::Catch2WithMain
+    target_link_libraries(test_sign_in_journeys PRIVATE am_client_core Catch2::Catch2WithMain
                                                         PkgConfig::LIBSYSTEMD)
     target_compile_definitions(test_sign_in_journeys PRIVATE
         AM_DAEMON_PATH="$<TARGET_FILE:${AM_DAEMON_TARGET}>"

@@ -1,8 +1,9 @@
-// The complete Apple ID sign-in, with only Apple faked: the real daemon and amctl,
+// The complete Apple ID sign-in, with only Apple faked: the real daemon, amctl and window's link,
 // the page the daemon serves, a headless Chromium, and a fake keyring on a private bus.
 // sign_in_browser.js drives the browser and stands for MusicKit. Each test fails if anything asks
 // for something outside this machine.
 
+#include "client/daemon_link.hpp"
 #include "credential_vault.hpp"
 #include "daemon_process.hpp"
 #include "made_up_token.hpp"
@@ -38,6 +39,7 @@
 namespace {
 
 using namespace std::chrono_literals;
+using am::common::AuthState;
 using am::test::Daemon;
 using am::test::RuntimeDir;
 using am::test::Start;
@@ -166,7 +168,7 @@ struct Computer {
     std::optional<Daemon> daemon;
     bool ready = false;
 
-    Computer() {
+    explicit Computer(bool keyring_saves = true) {
         if (std::string_view(AM_NODE_PATH).empty() || std::string_view(AM_CHROMIUM_PATH).empty()) {
             std::puts("AM_TEST_SKIPPED: the sign-in needs Node 18 and Chromium");
             return;
@@ -186,6 +188,7 @@ struct Computer {
         const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
         behavior.other_secret = am::test::made_up_token(now - std::chrono::days{1},
                                                         now + std::chrono::days{150}, "TEAM456XYZ");
+        behavior.dismiss_create = !keyring_saves;
         keyring.emplace(bus, std::move(behavior));
         REQUIRE(keyring->running());
 
@@ -320,4 +323,157 @@ TEST_CASE("a restarted daemon is still signed in, with no new page", "[sign_in_j
     CHECK(said.contains("signed in with an Apple ID"));
     CHECK_FALSE(said.contains("http://"));
     CHECK(computer.keyring->stores().size() == 1);
+}
+
+TEST_CASE("after Apple's window closes, the person can try again", "[sign_in_journeys]") {
+    Computer computer;
+    if (!computer.ready || !computer.browser->asks_apple(computer.sign_in_address())) {
+        return;
+    }
+    Browser& browser = *computer.browser;
+    if (!browser.does("apple") || !browser.does("see The sign-in didn't finish")) {
+        return;
+    }
+    // Still waiting for this sign-in, with nobody signed in.
+    computer.check_auth("signing in");
+    CHECK(computer.keyring->stores().empty());
+
+    if (!browser.does("press") || !browser.does("see Waiting for Apple") ||
+        !browser.does("apple " + std::string(kToken)) || !browser.does("see You're signed in")) {
+        return;
+    }
+    computer.check_auth("signed in with an Apple ID");
+}
+
+TEST_CASE("a keyring that refuses the token leaves nobody signed in", "[sign_in_journeys]") {
+    Computer computer(false);
+    if (!computer.ready || !computer.browser->asks_apple(computer.sign_in_address()) ||
+        !computer.browser->does("apple " + std::string(kToken)) ||
+        !computer.browser->does("see Your sign-in wasn't saved")) {
+        return;
+    }
+    computer.check_auth("signed out");
+    CHECK(computer.amctl({"auth"}).contains("the keyring wouldn't let the daemon in"));
+    CHECK(computer.keyring->stores().empty());
+}
+
+TEST_CASE("an address opened a second time ends the sign-in", "[sign_in_journeys]") {
+    Computer computer;
+    if (!computer.ready) {
+        return;
+    }
+    const std::string address = computer.sign_in_address();
+    Browser& browser = *computer.browser;
+    if (!browser.does("open " + address) || !browser.does("see Sign in with Apple")) {
+        return;
+    }
+    Browser other(computer.dir.path / "other-profile");
+    if (!other.does("open " + address) || !other.does("see used already")) {
+        return;
+    }
+    computer.check_auth("signed out");
+
+    // The first page still has its cookie, and its token isn't taken either.
+    if (!browser.does("press") || !browser.does("see Waiting for Apple") ||
+        !browser.does("apple " + std::string(kToken)) ||
+        !browser.does("see has ended|didn't answer")) {
+        return;
+    }
+    computer.check_auth("signed out");
+    CHECK(computer.keyring->stores().empty());
+}
+
+TEST_CASE("a page left open by a stopped daemon says so, and a new daemon signs in",
+          "[sign_in_journeys]") {
+    Computer computer;
+    if (!computer.ready) {
+        return;
+    }
+    Browser& browser = *computer.browser;
+    if (!browser.does("open " + computer.sign_in_address()) ||
+        !browser.does("see Sign in with Apple")) {
+        return;
+    }
+    computer.stop_daemon();
+    if (!browser.does("press") || !browser.does("see Waiting for Apple") ||
+        !browser.does("apple " + std::string(kToken)) ||
+        !browser.does("see The app didn't answer")) {
+        return;
+    }
+    CHECK(computer.keyring->stores().empty());
+
+    computer.start_daemon();
+    computer.check_auth("signed out");
+    if (!browser.signs_in(computer.sign_in_address(), kSecondToken)) {
+        return;
+    }
+    computer.check_auth("signed in with an Apple ID");
+}
+
+TEST_CASE("a sign-in leaves the token nowhere but in the keyring", "[sign_in_journeys]") {
+    Computer computer;
+    if (!computer.ready) {
+        return;
+    }
+    Browser& browser = *computer.browser;
+    if (!browser.signs_in(computer.sign_in_address(), kToken)) {
+        return;
+    }
+    computer.check_auth("signed in with an Apple ID");
+    CHECK_FALSE(browser.ask("history").value_or("").contains(kToken));
+    // Both write what they still hold as they close.
+    CHECK(browser.does("close"));
+    computer.stop_daemon();
+
+    CHECK(read_file(computer.log).contains("signed in with an Apple ID"));
+    CHECK(std::filesystem::exists(computer.dir.path / "profile" / "Default"));
+    // The daemon's output and folders, and the browser's profile.
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(computer.dir.path)) {
+        if (entry.is_regular_file()) {
+            INFO(entry.path().string());
+            CHECK_FALSE(read_file(entry.path()).contains(kToken));
+        }
+    }
+}
+
+TEST_CASE("the window's link sees the sign-in's states in order", "[sign_in_journeys]") {
+    Computer computer;
+    if (!computer.ready) {
+        return;
+    }
+    auto link = am::client::DaemonLink::start({.name = computer.name, .reply_timeout = 10s}, [] {});
+    REQUIRE(link.has_value());
+
+    // What a window that reads the state each frame would see.
+    std::vector<AuthState> seen;
+    std::string address;
+    const auto follow = [&](const std::function<bool(const am::client::DaemonState&)>& done) {
+        const bool reached = eventually([&] {
+            const auto state = (*link)->state();
+            if (state.has_auth && state.auth != AuthState::Checking &&
+                (seen.empty() || seen.back() != state.auth)) {
+                seen.push_back(state.auth);
+            }
+            address = state.sign_in_page_url;
+            return done(state);
+        });
+        CHECK(reached);
+        return reached;
+    };
+    if (!follow([](const auto& state) { return state.auth == AuthState::SignedOut; })) {
+        return;
+    }
+    (*link)->sign_in();
+    if (!follow([](const auto& state) { return state.sign_in_page_count == 1; })) {
+        return;
+    }
+
+    Browser& browser = *computer.browser;
+    if (!browser.asks_apple(address) || !browser.does("apple " + std::string(kToken))) {
+        return;
+    }
+    (void)follow([](const auto& state) { return state.auth == AuthState::SignedIn; });
+    CHECK(browser.does("see You're signed in"));
+    CHECK(seen ==
+          std::vector<AuthState>{AuthState::SignedOut, AuthState::SigningIn, AuthState::SignedIn});
 }

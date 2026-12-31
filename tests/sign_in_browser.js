@@ -143,6 +143,16 @@ async function main() {
         },
         // With no token, Apple's window is closed without a sign-in.
         apple: (token) => evaluate(`appleAnswers(${JSON.stringify(token)})`).then(() => ''),
+        history: async () => {
+            const { entries } = await send('Page.getNavigationHistory', {}, sessionId);
+            return entries.map((entry) => entry.url).join(' ');
+        },
+        // Writes the profile to disk.
+        close: async () => {
+            await send('Browser.close');
+            await exited;
+            return '';
+        },
         refused: async () => refused.join(' '),
     };
 
