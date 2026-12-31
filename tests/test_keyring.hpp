@@ -8,11 +8,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace am::test {
 
@@ -53,6 +55,12 @@ class TestKeyring {
     [[nodiscard]] int secret_reads() const { return secret_reads_.load(); }
 
     [[nodiscard]] int deletes() const { return deletes_.load(); }
+
+    // The secrets it took, oldest first.
+    [[nodiscard]] std::vector<std::string> stores() const {
+        const std::lock_guard lock(stores_mutex_);
+        return stores_;
+    }
 
   private:
     void start(const PrivateBus& bus) {
@@ -137,6 +145,8 @@ class TestKeyring {
                     sd_bus_message_skip(m, "oay") >= 0 &&
                     sd_bus_message_read_array(m, 'y', &bytes, &length) >= 0 && bytes != nullptr) {
                     behavior_.secret.emplace(static_cast<const char*>(bytes), length);
+                    const std::lock_guard lock(stores_mutex_);
+                    stores_.push_back(*behavior_.secret);
                 }
                 sd_bus_reply_method_return(m, "oo", kItem, "/");
             }
@@ -220,6 +230,8 @@ class TestKeyring {
     std::atomic<bool> stop_{false};
     std::atomic<int> secret_reads_{0};
     std::atomic<int> deletes_{0};
+    mutable std::mutex stores_mutex_;
+    std::vector<std::string> stores_;
 };
 
 } // namespace am::test
