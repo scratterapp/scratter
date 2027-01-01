@@ -74,7 +74,7 @@ function(am_add_notice_from_comment name file begin end)
     am_add_notice_text("${name}" "${text}")
 endfunction()
 
-foreach(library SDL3 SDL3_image imgui freetype nghttp2 curl simdjson webview2_sdk)
+foreach(library SDL3 SDL3_image imgui freetype nghttp2 zlib curl simdjson webview2_sdk)
     FetchContent_GetProperties(${library} SOURCE_DIR ${library}_dir)
 endforeach()
 set(fonts "${PROJECT_SOURCE_DIR}/src/client/fonts")
@@ -88,6 +88,7 @@ am_add_notice("ProggyClean and ProggyForever (part of Dear ImGui)"
     "${licenses}/Proggy-fonts.txt")
 am_add_notice("FreeType, under the FreeType License" "${freetype_dir}/docs/FTL.TXT")
 am_add_notice("nghttp2" "${nghttp2_dir}/COPYING")
+am_add_notice("zlib" "${zlib_dir}/LICENSE")
 am_add_notice("curl" "${curl_dir}/COPYING")
 am_add_notice("simdjson, under the MIT License" "${simdjson_dir}/LICENSE-MIT")
 am_add_notice_from_comment("CPU detection from PyTorch (part of simdjson)"

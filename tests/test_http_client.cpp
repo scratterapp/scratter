@@ -386,6 +386,65 @@ TEST_CASE("nobody listening is a network error", "[http]") {
 // Linux's libcurl has it and the Windows build adds nghttp2 (#113); this fails if either loses it.
 TEST_CASE("this libcurl speaks HTTP/2", "[http]") { CHECK(HttpClient::speaks_http2()); }
 
+// Apple sometimes sends gzip although it wasn't asked for, such as for a new playlist with many
+// songs (#909). Linux's libcurl reads it and the Windows build adds zlib; these fail if either
+// loses it.
+// gzip of {"data":[{"id":"p.abc"}]}
+constexpr unsigned char kGzipPlaylist[] = {
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x0a, 0xab, 0x56, 0x4a, 0x49, 0x2c,
+    0x49, 0x54, 0xb2, 0x8a, 0xae, 0x56, 0xca, 0x4c, 0x51, 0xb2, 0x52, 0x2a, 0xd0, 0x4b, 0x4c,
+    0x4a, 0x56, 0xaa, 0x8d, 0xad, 0x05, 0x00, 0x44, 0x31, 0x1b, 0x8b, 0x19, 0x00, 0x00, 0x00,
+};
+// gzip of 1000 times 'a'
+constexpr unsigned char kGzipThousand[] = {
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x0a, 0x4b, 0x4c, 0x1c, 0x05, 0xa3,
+    0x60, 0x14, 0x0c, 0x77, 0x00, 0x00, 0x03, 0xda, 0x38, 0x9a, 0xe8, 0x03, 0x00, 0x00,
+};
+
+template <std::size_t N> static std::string as_body(const unsigned char (&bytes)[N]) {
+    return {reinterpret_cast<const char*>(bytes), N};
+}
+
+TEST_CASE("a gzip answer is unpacked, to a GET and to a POST", "[http][post]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer(
+        "/gzip",
+        {.status = 201, .body = as_body(kGzipPlaylist), .headers = {{"Content-Encoding", "gzip"}}});
+    Recorder seen;
+    auto http = HttpClient::create(seen.callback());
+    REQUIRE(http.has_value());
+
+    (void)(*http)->get({.url = server.url("/gzip")});
+    (void)(*http)->post({.url = server.url("/gzip"), .body = "{}"});
+    const auto done = seen.wait_for(2);
+    REQUIRE(done.has_value());
+    for (const Seen& r : *done) {
+        INFO(r.detail);
+        CHECK(r.error == HttpError::None);
+        CHECK(r.status == 201);
+        CHECK(r.body == R"({"data":[{"id":"p.abc"}]})");
+        CHECK(r.padded);
+    }
+}
+
+TEST_CASE("a gzip answer that unpacks to more than the limit stops", "[http]") {
+    static_assert(sizeof(kGzipThousand) < 100);
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/big",
+                  {.body = as_body(kGzipThousand), .headers = {{"Content-Encoding", "gzip"}}});
+    Recorder seen;
+    auto http = HttpClient::create(seen.callback(), {.max_body_bytes = 100});
+    REQUIRE(http.has_value());
+
+    (void)(*http)->get({.url = server.url("/big")});
+    const auto done = seen.wait_for(1);
+    REQUIRE(done.has_value());
+    CHECK(done->front().error == HttpError::TooLarge);
+    CHECK(done->front().body.empty());
+}
+
 static_assert(am::net::has_curl_feature(0x10000, 0x10000));
 static_assert(am::net::has_curl_feature(0x10000 + 0x4, 0x10000));
 static_assert(!am::net::has_curl_feature(0x4, 0x10000));
