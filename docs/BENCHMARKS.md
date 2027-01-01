@@ -82,13 +82,19 @@ Set 2026-10-19. They're meant to be hard but reachable with Chromium. The spec's
 
 | Measure | Goal | Now, on robbie's PC |
 | --- | --- | --- |
-| Memory (PSS, playing) | under 500 MB | 704 to 716 MB (2026-12-27) |
+| Memory (PSS, playing) | under 500 MB | 401 to 420 MB soon after the start (2027-01-01) |
 | CPU while playing | under 5% | 4.1 to 4.3% (2026-12-28) |
-| CPU while paused | under 0.5% | 0.04% (2026-12-27) |
-| Wake-ups per second while paused | under 50 | 10 (2026-12-27) |
+| CPU while paused | under 0.5% | 0.0% (2027-01-01) |
+| Wake-ups per second while paused | under 50 | 10 to 12 (2027-01-01) |
 | Video memory | stays 0 MB | not measured |
 | IPC round trip, median | stays under 25 µs | 7.60 µs (2026-12-23) |
 | Dropouts in 4 hours | stays at 0 after start-up | not measured |
+
+The 2027-01-01 numbers are `main` at cc0d2300. Playing, two 15 second runs 2.5
+minutes after the start gave 401 and 420 MB. Paused, two 30 second runs about 11
+minutes after the start both gave 406 MB. A longer session takes more: over 31
+minutes of songs, [#775](https://github.com/scratterapp/scratter/pull/775)
+measured a middle value of 494 MB, and about 8 MB of growth an hour.
 
 The daemon playing a plain tone without a browser uses about 4 MB. The rest is
 Chromium, which the daemon needs for Widevine.
