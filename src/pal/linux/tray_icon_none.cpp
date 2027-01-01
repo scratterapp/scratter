@@ -16,5 +16,6 @@ TrayIcon& TrayIcon::operator=(TrayIcon&&) noexcept = default;
 void TrayIcon::set_track(const TrackInfo&) {}
 void TrayIcon::clear_track() {}
 void TrayIcon::set_playback_state(common::PlaybackState) {}
+bool TrayIcon::available() const { return false; } // coverage: open() always fails here
 
 } // namespace am::pal

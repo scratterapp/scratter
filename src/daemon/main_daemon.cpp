@@ -913,9 +913,9 @@ int run_daemon(int argc, char** argv) {
                 }},
         am::daemon::QuitHooks{.quit = quit_everything, .last_window_closed = [&] {
                                   // The tray icon can open a window again; without one, music
-                                  // left playing couldn't be stopped. An icon that Windows isn't
-                                  // showing yet, as before Explorer starts, counts too.
-                                  if (!tray) {
+                                  // left playing couldn't be stopped. Asked only now: losing the
+                                  // tray later stops nothing.
+                                  if (!tray || !tray->available()) {
                                       quit_everything();
                                   }
                               }});
