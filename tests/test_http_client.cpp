@@ -401,7 +401,7 @@ constexpr unsigned char kGzipThousand[] = {
     0x60, 0x14, 0x0c, 0x77, 0x00, 0x00, 0x03, 0xda, 0x38, 0x9a, 0xe8, 0x03, 0x00, 0x00,
 };
 
-template <std::size_t N> std::string as_body(const unsigned char (&bytes)[N]) {
+template <std::size_t N> static std::string as_body(const unsigned char (&bytes)[N]) {
     return {reinterpret_cast<const char*>(bytes), N};
 }
 
