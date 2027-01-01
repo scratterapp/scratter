@@ -551,6 +551,51 @@ TEST_CASE("a 500-track playlist comes out whole", "[catalog]") {
     CHECK(json.size() < 500 * 1000);
 }
 
+TEST_CASE("lists in the items of a list each keep their own, without what's dropped (#912)",
+          "[catalog]") {
+    // 40 albums with 0 to 39 songs, and a music video after each song.
+    std::string json = R"({"results":{"albums":{"data":[)";
+    for (int album = 0; album < 40; ++album) {
+        json += (album == 0 ? "" : ",") + std::string(R"({"id":")") + std::to_string(100 + album) +
+                R"(","relationships":{"tracks":{"data":[)";
+        for (int song = 0; song < album; ++song) {
+            json += (song == 0 ? "" : ",") + std::string(R"({"id":")") +
+                    std::to_string(1000 * (album + 1) + song) +
+                    R"(","type":"songs"},{"id":"7","type":"music-videos"})";
+        }
+        json += R"(]}},"attributes":{"name":"Album )" + std::to_string(album) + R"("}})";
+    }
+    json += R"(]},"songs":{"data":[{"id":"5"}]}}})";
+    Fixture f;
+    const PaddedBody body(json);
+    const auto results = f.parser.parse_search(body.span(), f.arena);
+    REQUIRE(results.has_value());
+    REQUIRE(results->songs.size() == 1);
+    CHECK(results->songs[0].id == "5");
+    REQUIRE(results->albums.size() == 40);
+    for (std::size_t album = 0; album < 40; ++album) {
+        INFO("album " << album);
+        CHECK(results->albums[album].title == "Album " + std::to_string(album));
+        REQUIRE(results->albums[album].tracks.size() == album);
+        for (std::size_t song = 0; song < album; ++song) {
+            CHECK(results->albums[album].tracks[song].catalog_id == 1000 * (album + 1) + song);
+        }
+    }
+}
+
+TEST_CASE("a list that broke off leaves nothing for the next one (#912)", "[catalog]") {
+    Fixture f;
+    const PaddedBody broken(
+        R"({"data":[{"id":"1","relationships":{"tracks":{"data":[{"id":"8"},{"id":"9"},{}]}}}]})");
+    REQUIRE(f.parser.parse_album(broken.span(), f.arena).error() == ParseError::NoResource);
+
+    const auto parsed = songs(f, R"({"data":[{"id":"2"},{"id":"3"}]})");
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->size() == 2);
+    CHECK((*parsed)[0].id == "2");
+    CHECK((*parsed)[1].id == "3");
+}
+
 TEST_CASE("every error has words for a log line", "[catalog]") {
     for (const ParseError error :
          {ParseError::NotJson, ParseError::NotUtf8, ParseError::WrongType, ParseError::NoResource,

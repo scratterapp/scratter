@@ -10,10 +10,15 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstddef>
+#include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 #include <optional>
+#include <span>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 
 namespace am::net {
@@ -28,6 +33,55 @@ using common::LinearArena;
 static_assert(kBodyPadding >= simdjson::SIMDJSON_PADDING);
 
 using Status = std::expected<void, ParseError>;
+
+// The items read so far of each list that isn't over, as its length is only known at its end. A
+// list inside an item is over before that item is added, so one stack does for all of them.
+class ItemStack {
+  public:
+    [[nodiscard]] std::size_t size() const noexcept { return used_; }
+
+    template <typename T>
+        requires std::is_trivially_copyable_v<T>
+    [[nodiscard]] bool push(const T& item) noexcept {
+        if (sizeof(T) > capacity_ - used_ && !reserve(std::max(capacity_ * 2, used_ + sizeof(T)))) {
+            return false;
+        }
+        std::memcpy(bytes_.get() + used_, &item, sizeof(T));
+        used_ += sizeof(T);
+        return true;
+    }
+
+    // Moves what was pushed since size() was `start` to `out`, which has room for just that.
+    template <typename T>
+        requires std::is_trivially_copyable_v<T>
+    void pop_to(std::size_t start, std::span<T> out) noexcept {
+        if (!out.empty()) {
+            std::memcpy(out.data(), bytes_.get() + start, out.size_bytes());
+        }
+        used_ = start;
+    }
+
+    void clear() noexcept { used_ = 0; }
+
+    // `capacity` is more than it has now.
+    [[nodiscard]] bool reserve(std::size_t capacity) noexcept {
+        std::unique_ptr<std::byte[]> bytes(new (std::nothrow) std::byte[capacity]);
+        if (!bytes) {
+            return false;
+        }
+        if (used_ > 0) {
+            std::memcpy(bytes.get(), bytes_.get(), used_);
+        }
+        bytes_ = std::move(bytes);
+        capacity_ = capacity;
+        return true;
+    }
+
+  private:
+    std::unique_ptr<std::byte[]> bytes_;
+    std::size_t capacity_ = 0;
+    std::size_t used_ = 0;
+};
 
 [[nodiscard]] ParseError from_simdjson(simdjson::error_code error) noexcept {
     switch (error) {
@@ -214,7 +268,7 @@ Status read_artwork(od::value value, LinearArena& arena, Artwork& artwork) {
 
 // read_one returns whether to keep each item; null is treated as empty.
 template <typename T, typename ReadOne>
-Status read_array(od::value value, LinearArena& arena, std::span<const T>& out,
+Status read_array(od::value value, LinearArena& arena, ItemStack& stack, std::span<const T>& out,
                   const ReadOne& read_one) {
     out = {};
     const auto null = is_null(value);
@@ -228,40 +282,35 @@ Status read_array(od::value value, LinearArena& arena, std::span<const T>& out,
     if (const auto error = value.get_array().get(array)) {
         return fail(error);
     }
-    // Count and rewind first so kept items fit in one contiguous arena span.
-    std::size_t count = 0;
-    if (const auto error = array.count_elements().get(count)) {
-        return fail(error);
-    }
-    if (count == 0) {
-        return {};
-    }
-    const auto items = arena.make_array<T>(count);
-    if (!items) {
-        return std::unexpected(ParseError::ArenaFull);
-    }
+    const std::size_t start = stack.size();
     std::size_t kept = 0;
     for (auto result : array) {
         od::value element;
         if (const auto error = std::move(result).get(element)) {
             return fail(error);
         }
-        // Guard against arena overwrite (ASan cannot catch overflow inside the arena block).
-        if (kept == items->size()) {
-            return std::unexpected(ParseError::NotJson);
-        }
-        T& item = (*items)[kept];
+        T item{};
         const auto keep = read_one(element, item);
         if (!keep) {
             return std::unexpected(keep.error());
         }
-        if (*keep) {
-            ++kept;
-        } else {
-            item = T{};
+        if (!*keep) {
+            continue;
         }
+        if (!stack.push(item)) {
+            return std::unexpected(ParseError::OutOfMemory);
+        }
+        ++kept;
     }
-    out = items->first(kept);
+    if (kept == 0) {
+        return {};
+    }
+    const auto items = arena.make_array<T>(kept);
+    if (!items) {
+        return std::unexpected(ParseError::ArenaFull);
+    }
+    stack.pop_to(start, *items);
+    out = *items;
     return {};
 }
 
@@ -346,28 +395,30 @@ std::expected<bool, ParseError> read_song(od::value value, LinearArena& arena, S
     return is_song;
 }
 
-Status read_tracks(od::value value, LinearArena& arena, std::span<const Song>& tracks,
-                   std::string_view& next) {
+Status read_tracks(od::value value, LinearArena& arena, ItemStack& stack,
+                   std::span<const Song>& tracks, std::string_view& next) {
     return for_each_field(value, [&](std::string_view key, od::value relationship) -> Status {
         if (key != "tracks") {
             return {};
         }
-        return for_each_field(
-            relationship, [&](std::string_view field_key, od::value field) -> Status {
-                if (field_key == "data") {
-                    return read_array<Song>(field, arena, tracks, [&](od::value v, Song& song) {
-                        return read_song(v, arena, song);
-                    });
-                }
-                if (field_key == "next") {
-                    return read_string(field, arena, next);
-                }
-                return {};
-            });
+        return for_each_field(relationship,
+                              [&](std::string_view field_key, od::value field) -> Status {
+                                  if (field_key == "data") {
+                                      return read_array<Song>(field, arena, stack, tracks,
+                                                              [&](od::value v, Song& song) {
+                                                                  return read_song(v, arena, song);
+                                                              });
+                                  }
+                                  if (field_key == "next") {
+                                      return read_string(field, arena, next);
+                                  }
+                                  return {};
+                              });
     });
 }
 
-std::expected<bool, ParseError> read_album(od::value value, LinearArena& arena, Album& album) {
+std::expected<bool, ParseError> read_album(od::value value, LinearArena& arena, ItemStack& stack,
+                                           Album& album) {
     Status status = for_each_field(value, [&](std::string_view key, od::value field) -> Status {
         if (key == "id") {
             return read_string(field, arena, album.id);
@@ -393,7 +444,7 @@ std::expected<bool, ParseError> read_album(od::value value, LinearArena& arena, 
             });
         }
         if (key == "relationships") {
-            return read_tracks(field, arena, album.tracks, album.tracks_next);
+            return read_tracks(field, arena, stack, album.tracks, album.tracks_next);
         }
         return {};
     });
@@ -424,7 +475,7 @@ Status read_description(od::value value, LinearArena& arena, std::string_view& d
     return status;
 }
 
-std::expected<bool, ParseError> read_playlist(od::value value, LinearArena& arena,
+std::expected<bool, ParseError> read_playlist(od::value value, LinearArena& arena, ItemStack& stack,
                                               Playlist& playlist) {
     bool is_playlist = true;
     Status status = for_each_field(value, [&](std::string_view key, od::value field) -> Status {
@@ -464,7 +515,7 @@ std::expected<bool, ParseError> read_playlist(od::value value, LinearArena& aren
             });
         }
         if (key == "relationships") {
-            return read_tracks(field, arena, playlist.tracks, playlist.tracks_next);
+            return read_tracks(field, arena, stack, playlist.tracks, playlist.tracks_next);
         }
         return {};
     });
@@ -542,21 +593,21 @@ std::expected<bool, ParseError> read_home_item(od::value value, LinearArena& are
 }
 
 template <typename T, typename ReadOne>
-Status read_named_list(od::value value, std::string_view name, LinearArena& arena,
+Status read_named_list(od::value value, std::string_view name, LinearArena& arena, ItemStack& stack,
                        std::span<const T>& out, const ReadOne& read_one) {
     return for_each_field(value, [&](std::string_view key, od::value list) -> Status {
         if (key != name) {
             return {};
         }
         return for_each_field(list, [&](std::string_view part, od::value data) -> Status {
-            return part == "data" ? read_array<T>(data, arena, out, read_one) : Status{};
+            return part == "data" ? read_array<T>(data, arena, stack, out, read_one) : Status{};
         });
     });
 }
 
 // Drops non-numeric ids; reads views/albums only when page != nullptr.
-std::expected<bool, ParseError> read_artist(od::value value, LinearArena& arena, Artist& artist,
-                                            ArtistPage* page) {
+std::expected<bool, ParseError> read_artist(od::value value, LinearArena& arena, ItemStack& stack,
+                                            Artist& artist, ArtistPage* page) {
     bool is_artist = true;
     bool has_id = false;
     Status status = for_each_field(value, [&](std::string_view key, od::value field) -> Status {
@@ -586,12 +637,12 @@ std::expected<bool, ParseError> read_artist(od::value value, LinearArena& arena,
         }
         if (key == "views" && page != nullptr) {
             return read_named_list<Song>(
-                field, "top-songs", arena, page->top_songs,
+                field, "top-songs", arena, stack, page->top_songs,
                 [&](od::value v, Song& song) { return read_song(v, arena, song); });
         }
         if (key == "relationships" && page != nullptr) {
             return read_named_list<HomeItem>(
-                field, "albums", arena, page->albums,
+                field, "albums", arena, stack, page->albums,
                 [&](od::value v, HomeItem& item) -> std::expected<bool, ParseError> {
                     const auto keep = read_home_item(v, arena, item);
                     if (!keep) {
@@ -612,7 +663,7 @@ std::expected<bool, ParseError> read_artist(od::value value, LinearArena& arena,
 }
 
 std::expected<bool, ParseError> read_recommendation(od::value value, LinearArena& arena,
-                                                    Recommendation& group) {
+                                                    ItemStack& stack, Recommendation& group) {
     Status status = for_each_field(value, [&](std::string_view key, od::value field) -> Status {
         if (key == "id") {
             return read_string(field, arena, group.id);
@@ -637,7 +688,7 @@ std::expected<bool, ParseError> read_recommendation(od::value value, LinearArena
                     if (part != "data") {
                         return {};
                     }
-                    return read_array<HomeItem>(data, arena, group.items,
+                    return read_array<HomeItem>(data, arena, stack, group.items,
                                                 [&](od::value e, HomeItem& item) {
                                                     return read_home_item(e, arena, item);
                                                 });
@@ -673,7 +724,7 @@ Status root_object(od::document& doc, od::object& root) {
 // Fails with NoResource if `data` is missing or empty.
 template <typename T, typename ReadOne>
 std::expected<std::span<const T>, ParseError> read_data(od::document& doc, LinearArena& arena,
-                                                        const ReadOne& read_one) {
+                                                        ItemStack& stack, const ReadOne& read_one) {
     od::object root;
     if (Status status = root_object(doc, root); !status) {
         return std::unexpected(status.error());
@@ -681,7 +732,7 @@ std::expected<std::span<const T>, ParseError> read_data(od::document& doc, Linea
     std::span<const T> items;
     Status status = for_each_field(root, [&](std::string_view key, od::value field) -> Status {
         if (key == "data") {
-            return read_array<T>(field, arena, items, read_one);
+            return read_array<T>(field, arena, stack, items, read_one);
         }
         return {};
     });
@@ -706,7 +757,7 @@ template <typename T> struct Page {
 
 template <typename T, typename ReadOne>
 std::expected<Page<T>, ParseError> read_page(od::document& doc, LinearArena& arena,
-                                             const ReadOne& read_one) {
+                                             ItemStack& stack, const ReadOne& read_one) {
     od::object root;
     if (Status status = root_object(doc, root); !status) {
         return std::unexpected(status.error());
@@ -723,7 +774,7 @@ std::expected<Page<T>, ParseError> read_page(od::document& doc, LinearArena& are
                 return {};
             }
             has_data = true;
-            return read_array<T>(field, arena, page.items, read_one);
+            return read_array<T>(field, arena, stack, page.items, read_one);
         }
         if (key == "next") {
             return read_string(field, arena, page.next);
@@ -743,8 +794,8 @@ std::expected<Page<T>, ParseError> read_page(od::document& doc, LinearArena& are
 }
 
 std::expected<Page<HomeItem>, ParseError> read_items(od::document& doc, LinearArena& arena,
-                                                     HomeItemKind kind) {
-    return read_page<HomeItem>(doc, arena,
+                                                     ItemStack& stack, HomeItemKind kind) {
+    return read_page<HomeItem>(doc, arena, stack,
                                [&](od::value v, HomeItem& item) -> std::expected<bool, ParseError> {
                                    const auto keep = read_home_item(v, arena, item);
                                    if (!keep) {
@@ -782,8 +833,10 @@ struct CatalogParser::Impl {
     od::parser parser;
     std::size_t max_body_bytes;
     od::document doc; // reused across calls
+    ItemStack stack;  // so is this
 
     Status open(std::span<const std::byte> body) noexcept {
+        stack.clear(); // an error can leave some
         if (body.empty()) {
             return std::unexpected(ParseError::NotJson);
         }
@@ -808,9 +861,13 @@ CatalogParser::create(std::size_t max_body_bytes) noexcept {
     if (!impl) {
         return std::unexpected(ParseError::OutOfMemory);
     }
-    // All of the parser's own memory, now, so a parse never allocates.
+    // The parser's own memory, now, so a parse doesn't allocate. Apple's songs are about 1 KB each
+    // and become a seventh of that. Only a body of much shorter items makes the stack grow.
     if (const auto error = impl->parser.allocate(max_body_bytes)) {
         return fail(error);
+    }
+    if (!impl->stack.reserve(max_body_bytes / 6 + sizeof(Song))) {
+        return std::unexpected(ParseError::OutOfMemory);
     }
     return CatalogParser(std::move(impl));
 }
@@ -831,7 +888,7 @@ CatalogParser::parse_songs(std::span<const std::byte> body, LinearArena& arena) 
     if (Status status = impl_->open(body); !status) {
         return std::unexpected(status.error());
     }
-    return read_data<Song>(impl_->doc, arena,
+    return read_data<Song>(impl_->doc, arena, impl_->stack,
                            [&](od::value v, Song& song) { return read_song(v, arena, song); });
 }
 
@@ -840,8 +897,10 @@ std::expected<Album, ParseError> CatalogParser::parse_album(std::span<const std:
     if (Status status = impl_->open(body); !status) {
         return std::unexpected(status.error());
     }
-    const auto albums = read_data<Album>(
-        impl_->doc, arena, [&](od::value v, Album& album) { return read_album(v, arena, album); });
+    const auto albums =
+        read_data<Album>(impl_->doc, arena, impl_->stack, [&](od::value v, Album& album) {
+            return read_album(v, arena, impl_->stack, album);
+        });
     if (!albums) {
         return std::unexpected(albums.error());
     }
@@ -854,8 +913,8 @@ std::expected<Playlist, ParseError> CatalogParser::parse_playlist(std::span<cons
         return std::unexpected(status.error());
     }
     const auto playlists =
-        read_data<Playlist>(impl_->doc, arena, [&](od::value v, Playlist& playlist) {
-            return read_playlist(v, arena, playlist);
+        read_data<Playlist>(impl_->doc, arena, impl_->stack, [&](od::value v, Playlist& playlist) {
+            return read_playlist(v, arena, impl_->stack, playlist);
         });
     if (!playlists) {
         return std::unexpected(playlists.error());
@@ -869,8 +928,8 @@ std::expected<ArtistPage, ParseError> CatalogParser::parse_artist(std::span<cons
         return std::unexpected(status.error());
     }
     const auto artists =
-        read_data<ArtistPage>(impl_->doc, arena, [&](od::value v, ArtistPage& page) {
-            return read_artist(v, arena, page.artist, &page);
+        read_data<ArtistPage>(impl_->doc, arena, impl_->stack, [&](od::value v, ArtistPage& page) {
+            return read_artist(v, arena, impl_->stack, page.artist, &page);
         });
     if (!artists) {
         return std::unexpected(artists.error());
@@ -879,28 +938,28 @@ std::expected<ArtistPage, ParseError> CatalogParser::parse_artist(std::span<cons
 }
 
 static Status read_group(std::string_view kind, od::value group, LinearArena& arena,
-                         SearchResults& results) {
+                         ItemStack& stack, SearchResults& results) {
     return for_each_field(group, [&](std::string_view key, od::value v) -> Status {
         if (key != "data") {
             return {};
         }
         if (kind == "songs") {
-            return read_array<Song>(v, arena, results.songs,
+            return read_array<Song>(v, arena, stack, results.songs,
                                     [&](od::value e, Song& s) { return read_song(e, arena, s); });
         }
         if (kind == "albums") {
-            return read_array<Album>(v, arena, results.albums, [&](od::value e, Album& a) {
-                return read_album(e, arena, a);
+            return read_array<Album>(v, arena, stack, results.albums, [&](od::value e, Album& a) {
+                return read_album(e, arena, stack, a);
             });
         }
         if (kind == "artists") {
-            return read_array<Artist>(v, arena, results.artists, [&](od::value e, Artist& a) {
-                return read_artist(e, arena, a, nullptr);
-            });
+            return read_array<Artist>(
+                v, arena, stack, results.artists,
+                [&](od::value e, Artist& a) { return read_artist(e, arena, stack, a, nullptr); });
         }
-        return read_array<Playlist>(v, arena, results.playlists, [&](od::value e, Playlist& p) {
-            return read_playlist(e, arena, p);
-        });
+        return read_array<Playlist>(
+            v, arena, stack, results.playlists,
+            [&](od::value e, Playlist& p) { return read_playlist(e, arena, stack, p); });
     });
 }
 
@@ -925,7 +984,7 @@ CatalogParser::parse_search(std::span<const std::byte> body, LinearArena& arena)
             if (kind != "songs" && kind != "albums" && kind != "playlists" && kind != "artists") {
                 return {};
             }
-            return read_group(kind, group, arena, results);
+            return read_group(kind, group, arena, impl_->stack, results);
         });
     });
     if (!status) {
@@ -980,7 +1039,7 @@ CatalogParser::parse_charts(std::span<const std::byte> body, LinearArena& arena)
                 if (!std::exchange(first, false)) {
                     continue;
                 }
-                if (Status read = read_group(kind, chart, arena, results); !read) {
+                if (Status read = read_group(kind, chart, arena, impl_->stack, results); !read) {
                     return read;
                 }
             }
@@ -1004,9 +1063,10 @@ CatalogParser::parse_playlist_list(std::span<const std::byte> body, LinearArena&
     if (Status status = impl_->open(body); !status) {
         return std::unexpected(status.error());
     }
-    const auto page = read_page<Playlist>(impl_->doc, arena, [&](od::value v, Playlist& playlist) {
-        return read_playlist(v, arena, playlist);
-    });
+    const auto page =
+        read_page<Playlist>(impl_->doc, arena, impl_->stack, [&](od::value v, Playlist& playlist) {
+            return read_playlist(v, arena, impl_->stack, playlist);
+        });
     if (!page) {
         return std::unexpected(page.error());
     }
@@ -1018,8 +1078,9 @@ std::expected<SongPage, ParseError> CatalogParser::parse_song_list(std::span<con
     if (Status status = impl_->open(body); !status) {
         return std::unexpected(status.error());
     }
-    const auto page = read_page<Song>(
-        impl_->doc, arena, [&](od::value v, Song& song) { return read_song(v, arena, song); });
+    const auto page =
+        read_page<Song>(impl_->doc, arena, impl_->stack,
+                        [&](od::value v, Song& song) { return read_song(v, arena, song); });
     if (!page) {
         return std::unexpected(page.error());
     }
@@ -1031,9 +1092,9 @@ CatalogParser::parse_recommendations(std::span<const std::byte> body, LinearAren
     if (Status status = impl_->open(body); !status) {
         return std::unexpected(status.error());
     }
-    const auto page =
-        read_page<Recommendation>(impl_->doc, arena, [&](od::value v, Recommendation& group) {
-            return read_recommendation(v, arena, group);
+    const auto page = read_page<Recommendation>(
+        impl_->doc, arena, impl_->stack, [&](od::value v, Recommendation& group) {
+            return read_recommendation(v, arena, impl_->stack, group);
         });
     if (!page) {
         return std::unexpected(page.error());
@@ -1046,7 +1107,7 @@ CatalogParser::parse_album_list(std::span<const std::byte> body, LinearArena& ar
     if (Status status = impl_->open(body); !status) {
         return std::unexpected(status.error());
     }
-    const auto page = read_items(impl_->doc, arena, HomeItemKind::Album);
+    const auto page = read_items(impl_->doc, arena, impl_->stack, HomeItemKind::Album);
     if (!page) {
         return std::unexpected(page.error());
     }
@@ -1058,7 +1119,7 @@ CatalogParser::parse_stations(std::span<const std::byte> body, LinearArena& aren
     if (Status status = impl_->open(body); !status) {
         return std::unexpected(status.error());
     }
-    const auto page = read_items(impl_->doc, arena, HomeItemKind::Station);
+    const auto page = read_items(impl_->doc, arena, impl_->stack, HomeItemKind::Station);
     if (!page) {
         return std::unexpected(page.error());
     }
@@ -1070,9 +1131,10 @@ CatalogParser::parse_recently_played(std::span<const std::byte> body, LinearAren
     if (Status status = impl_->open(body); !status) {
         return std::unexpected(status.error());
     }
-    const auto page = read_page<HomeItem>(impl_->doc, arena, [&](od::value v, HomeItem& item) {
-        return read_home_item(v, arena, item);
-    });
+    const auto page =
+        read_page<HomeItem>(impl_->doc, arena, impl_->stack, [&](od::value v, HomeItem& item) {
+            return read_home_item(v, arena, item);
+        });
     if (!page) {
         return std::unexpected(page.error());
     }
@@ -1085,7 +1147,7 @@ CatalogParser::parse_storefront(std::span<const std::byte> body, LinearArena& ar
         return std::unexpected(status.error());
     }
     const auto page = read_page<std::string_view>(
-        impl_->doc, arena,
+        impl_->doc, arena, impl_->stack,
         [&](od::value v, std::string_view& id) -> std::expected<bool, ParseError> {
             const Status status = for_each_field(v, [&](std::string_view key, od::value field) {
                 return key == "id" ? read_string(field, arena, id) : Status{};
