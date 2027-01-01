@@ -26,7 +26,10 @@
 > [!IMPORTANT]
 > Scratter is an unofficial, independent project. It is **not affiliated with or
 > endorsed by Apple Inc.** Apple Music is a trademark of Apple Inc. You need your own
-> Apple Music subscription.
+> Apple Music subscription. Apple's
+> [Media Services terms](https://www.apple.com/legal/internet-services/itunes/us/terms.html)
+> say that you may access its services only using Apple's software. Scratter is not
+> Apple's software.
 
 Scratter is a native Apple Music player for Linux and Windows. Playback runs in a
 background process, and the window itself is plain C++ rather than a web page.
@@ -94,7 +97,7 @@ VS 2022. Windows work starts at
 Apple Music needs three more things on Linux, and only the last one on Windows:
 
 - **A daemon built with QtWebEngine**, Qt's version of the Chrome engine. The daemon runs
-  it hidden to unlock Apple Music's protected audio. Install 6.7 or newer from your
+  it hidden to unlock Apple Music's protected audio. Install 6.8 or newer from your
   distribution (`qt6-webengine` on Arch).
 - **Widevine**, Google's DRM (copy protection) system. We never ship it, so install it
   yourself: `chromium-widevine` from the AUR on Arch, or Google Chrome. Without it only
