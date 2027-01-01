@@ -47,7 +47,7 @@ jobs:
         run: |
           foreach ($bin in 'scratterd.exe', 'am-ui.exe') {
             $headers = (dumpbin /headers "build/windows-msvc-release/$bin") -join "`n"
-            foreach ($flag in 'Dynamic base', 'NX compatible', 'Control Flow Guard') {
+            foreach ($flag in 'Dynamic base', 'NX compatible', 'Control Flow Guard', 'CET compatible') {
               if ($headers -notmatch [regex]::Escape($flag)) {
                 throw "$bin is missing hardening flag: $flag"
               }
