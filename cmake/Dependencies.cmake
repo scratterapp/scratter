@@ -50,6 +50,15 @@ FetchContent_Declare(
 )
 
 FetchContent_Declare(
+    zlib
+    # v1.4, by commit.
+    URL https://github.com/madler/zlib/archive/99623ef7097352da7993ba614161fd6a311e046e.tar.gz
+    URL_HASH SHA256=f0d590dd90243a12f551ee13359bf6c634249c55b316fa2b7dbecabe7ae9a904
+    SYSTEM
+    EXCLUDE_FROM_ALL
+)
+
+FetchContent_Declare(
     curl
     # curl-8_23_0, by commit.
     URL https://github.com/curl/curl/archive/3163ec065643ba20709f190111f42c3e1fe95273.tar.gz

@@ -12,6 +12,17 @@ if(WIN32)
         FetchContent_MakeAvailable(nghttp2)
     endblock()
 
+    # For gzip answers, which Apple also sends unasked (#909).
+    block(PROPAGATE zlib_SOURCE_DIR)
+        set(ZLIB_BUILD_SHARED OFF)
+        set(ZLIB_BUILD_STATIC ON)
+        set(ZLIB_BUILD_TESTING OFF)
+        set(ZLIB_INSTALL OFF)
+        FetchContent_MakeAvailable(zlib)
+    endblock()
+    # The name curl links. CMake's FindZLIB keeps a target that already has it.
+    add_library(ZLIB::ZLIB ALIAS zlibstatic)
+
     # Plain variables, not cache entries: curl's option()s take them (CMP0077) and they stay in this
     # directory.
     set(BUILD_SHARED_LIBS OFF)
@@ -23,6 +34,7 @@ if(WIN32)
     set(BUILD_MISC_DOCS OFF)
     set(ENABLE_CURL_MANUAL OFF)
     set(CURL_DISABLE_INSTALL ON)
+    set(CURL_ENABLE_EXPORT_TARGET OFF) # it fails on a zlib built here
     # HTTP and HTTPS only: less code facing the network.
     foreach(protocol DICT FILE FTP GOPHER IMAP LDAP LDAPS MQTT POP3 IPFS RTSP SMB SMTP TELNET
                      TFTP WEBSOCKETS)
@@ -38,10 +50,12 @@ if(WIN32)
     set(NGHTTP2_USE_STATIC_LIBS ON)
     set(NGHTTP2_INCLUDE_DIR "${nghttp2_SOURCE_DIR}/lib/includes" CACHE INTERNAL "")
     set(NGHTTP2_LIBRARY nghttp2_static CACHE INTERNAL "")
+    set(ZLIB_INCLUDE_DIR "${zlib_SOURCE_DIR}" CACHE INTERNAL "")
+    set(ZLIB_LIBRARY zlibstatic CACHE INTERNAL "")
     set(USE_LIBIDN2 OFF)
     # Cache strings in curl, which plain variables don't override. AUTO would link whatever the
     # build machine has.
-    set(CURL_ZLIB OFF CACHE STRING "" FORCE)
+    set(CURL_ZLIB ON CACHE STRING "" FORCE)
     set(CURL_BROTLI OFF CACHE STRING "" FORCE)
     set(CURL_ZSTD OFF CACHE STRING "" FORCE)
     FetchContent_MakeAvailable(curl)
