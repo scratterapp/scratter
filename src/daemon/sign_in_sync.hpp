@@ -38,7 +38,10 @@ class SignInSync {
     PageAuthStep::PlaybackAction sync() {
         using PlaybackAction = PageAuthStep::PlaybackAction;
         if (!hooks_.has_page()) {
-            return PlaybackAction::None;
+            // The song of a page that has closed still has to hear of a sign-out.
+            const auto step = page_auth_.plan(user_token_.state());
+            return step.playback == PlaybackAction::SignedOut ? step.playback
+                                                              : PlaybackAction::None;
         }
         if (saving_ && user_token_.state() != common::AuthState::SigningIn) {
             saving_ = false;

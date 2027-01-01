@@ -196,6 +196,11 @@ class Playback {
     // Also the safety net for a missing am:ended (#179) and a hung page (#425).
     void tick();
 
+    // The daemon closed the page. The next Play of the song loads it again where it was.
+    void page_gone();
+    // Until then the song isn't in any page, also not in one that has started since.
+    [[nodiscard]] bool page_lacks_song() const noexcept { return page_lacks_song_; }
+
     // A page that hasn't answered keeps its first time, so skipping doesn't restart the wait.
     void page_asked();
     void page_heard();
@@ -206,6 +211,7 @@ class Playback {
     // Stops the song, then tries it out of sight until it loads or kReconnectLimit is up. Anything
     // the user does to what plays ends that.
     void wait_for_connection();
+    [[nodiscard]] bool waiting_for_connection() const noexcept { return outage_.has_value(); }
     void next_or_stop();
     // Why the song asked for last isn't playing.
     [[nodiscard]] PlaybackProblem problem() const noexcept { return problem_; }
@@ -230,6 +236,7 @@ class Playback {
     // something else replaces it (#484). Choosing or adding a song before then calls it off, as
     // what was pressed last wins (#899).
     [[nodiscard]] CommandStatus play_station(std::string_view id);
+    [[nodiscard]] bool asking_station() const noexcept { return station_ask_.has_value(); }
     // How many of `songs` went into the queue. None means the station had none to give.
     [[nodiscard]] std::size_t take_station(std::span<const std::uint64_t> songs);
     // Whether ask_station()'s question `number` still needs an answer.
@@ -340,6 +347,7 @@ class Playback {
     std::uint64_t song_load_ = 0;
     std::uint64_t song_track_load_ = 0;
     PageTrack song_;
+    bool page_lacks_song_ = false;
     // A song stopped without the user asking, so loading the next one plays it.
     bool song_stopped_itself_ = false;
     // Play reloads it from 0, and late events from that load are ignored.
@@ -355,7 +363,8 @@ class Playback {
     bool song_plays_on_ = false;
     bool page_may_play_on_ = true;
     bool song_may_play_on_ = true; // page_may_play_on_ when the song was asked for
-    // The load retry_song() asked for, until the page has been asked; 0 for none.
+    // The load that goes on where the song was (retry_song(), or after its page had gone), until
+    // the page has been asked; 0 for none.
     std::uint64_t retried_load_ = 0;
     std::optional<std::chrono::steady_clock::time_point> at_end_since_;
     std::uint64_t at_end_position_ = 0; // in frames, when at_end_since_ was set

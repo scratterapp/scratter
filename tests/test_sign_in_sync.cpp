@@ -200,6 +200,18 @@ TEST_CASE("with no browser nothing is handed over, and a new one is told", "[sig
     CHECK(f.page.given == Tokens{"user-token", "user-token"});
 }
 
+TEST_CASE("a sign-out still stops the song of a page that has closed", "[sign-in-sync]") {
+    Fixture f(AuthState::SignedIn);
+    f.read();
+    CHECK(f.sign_in->sync() == Action::SignedIn);
+    f.page.there = false;
+    REQUIRE(f.sign_in->sign_out().status == CommandStatus::Ok);
+    f.finish();
+    CHECK(f.sign_in->sync() == Action::SignedOut);
+    CHECK(f.sign_in->sync() == Action::None);
+    CHECK(f.page.given == Tokens{"user-token"});
+}
+
 TEST_CASE("a page that couldn't be given the token isn't tried again", "[sign-in-sync]") {
     Fixture f(AuthState::SignedIn);
     f.page.takes_tokens = false;

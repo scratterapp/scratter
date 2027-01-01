@@ -253,6 +253,14 @@ and a cut never splits a character.
   one whose warm-up failed.
 - **Starting.** The first song starts the browser on the player page, unless it's
   up already. A song asked for before the page has loaded waits for it.
+- **Closing.** After `kBrowserIdle` (10 minutes) without playing
+  (`src/daemon/browser_idle.hpp`) the daemon closes the browser, which frees the
+  page's process and Widevine. Paused, stopped and nothing loaded all count, and
+  a sign-in, a station being asked, a token being read or a song waiting for the
+  connection keep it. The next song starts it again and reads the token from the
+  keyring again. A paused one goes on from where it was once the page has loaded
+  it, so that Play takes as long as a first song. Opening a window doesn't warm
+  the page up again.
 - **The token.** The first song reads the developer token from the keyring on
   a thread of its own (`src/daemon/token_reader.hpp`), since a locked keyring
   asks for a password first and the daemon has audio and clients to keep

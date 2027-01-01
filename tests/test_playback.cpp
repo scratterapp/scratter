@@ -2668,6 +2668,120 @@ TEST_CASE("a retry during a seek goes to the seek's target", "[playback][retry][
     CHECK(f.page_seeks == std::vector<microseconds>{95s});
 }
 
+namespace {
+
+// Song 7 is paused at 0:45, and the daemon closes the page.
+struct PageGoneFixture : SongFixture {
+    PageGoneFixture() : SongFixture({song(7), song(8), song(9)}) {
+        playback->take_song(track_of(7).track);
+        move_to(45s);
+        command(PlaybackState::Paused);
+        playback->page_gone();
+        calls.clear();
+    }
+};
+
+} // namespace
+
+TEST_CASE("Play after the page has gone loads the song once, where it was", "[playback][idle]") {
+    PageGoneFixture f;
+    CHECK(f.songs_requested.empty());
+    f.command(PlaybackState::Playing);
+    CHECK(f.calls == std::vector<std::string>{"prepare_page", "request_song", "seek_page"});
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+    CHECK(f.page_seeks == std::vector<microseconds>{45s});
+    CHECK(f.position() == 45s);
+
+    f.command(PlaybackState::Paused);
+    f.command(PlaybackState::Playing);
+    CHECK(f.songs_requested.size() == 1);
+}
+
+TEST_CASE("Play after Stop, with the page gone, loads the song from 0", "[playback][idle]") {
+    SongFixture f({song(7)});
+    f.move_to(45s);
+    f.command(PlaybackState::Stopped);
+    f.playback->page_gone();
+    f.command(PlaybackState::Playing);
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+    CHECK(f.page_seeks.empty());
+    CHECK(f.position() == 0us);
+}
+
+TEST_CASE("with the page gone and the token still to be read, the seek comes after the load",
+          "[playback][idle]") {
+    PageGoneFixture f;
+    f.page_has_token = false;
+    f.command(PlaybackState::Playing);
+    CHECK(f.page_seeks.empty());
+    f.playback->page_asked();
+    CHECK(f.page_seeks == std::vector<microseconds>{45s});
+}
+
+TEST_CASE("a page that can't start again stops the song", "[playback][idle]") {
+    PageGoneFixture f;
+    f.page_answer = CommandStatus::Failed;
+    f.command(PlaybackState::Playing);
+    CHECK(f.songs_requested.empty());
+    CHECK(f.playback->state() == PlaybackState::Stopped);
+    CHECK(f.playback->problem() == PlaybackProblem::SongFailed);
+    CHECK(f.called("stopped_itself"));
+
+    f.page_answer = CommandStatus::Ok;
+    f.command(PlaybackState::Playing);
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+}
+
+TEST_CASE("Play goes to where a seek went while the page was gone", "[playback][idle]") {
+    PageGoneFixture f;
+    REQUIRE(f.playback->seek(95s) == CommandStatus::Ok);
+    SECTION("once the seek is done") { f.finish(); }
+    SECTION("while the seek is under way") {}
+    f.page_seeks.clear();
+    f.command(PlaybackState::Playing);
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+    CHECK(f.page_seeks == std::vector<microseconds>{95s});
+    CHECK(f.position() == 95s);
+    CHECK(f.audio->state() == PlaybackState::Playing);
+}
+
+TEST_CASE("Next with the page gone loads the next song once", "[playback][idle]") {
+    PageGoneFixture f;
+    REQUIRE(f.playback->next() == CommandStatus::Ok);
+    f.playback->tick();
+    f.command(PlaybackState::Playing);
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{8, false}});
+}
+
+TEST_CASE("after a sign-in with the page gone, Play still loads the song",
+          "[playback][idle][sign-in]") {
+    PageGoneFixture f;
+    REQUIRE(f.playback->on_signed_in() == CommandStatus::Ok);
+    CHECK(f.songs_requested.empty());
+    f.command(PlaybackState::Playing);
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+    CHECK(f.page_seeks == std::vector<microseconds>{45s});
+}
+
+TEST_CASE("after a sign-out with the page gone, Play loads the song from 0",
+          "[playback][idle][sign-in]") {
+    PageGoneFixture f;
+    CHECK(f.playback->on_signed_out());
+    f.command(PlaybackState::Playing);
+    CHECK(f.songs_requested == std::vector<std::pair<std::uint64_t, bool>>{{7, true}});
+    CHECK(f.page_seeks.empty());
+    CHECK(f.position() == 0us);
+}
+
+TEST_CASE("a page that has gone isn't taken for a hung one", "[playback][idle]") {
+    SongFixture f({song(7)}, 0, true);
+    f.command(PlaybackState::Paused); // and the page never answered
+    f.playback->page_gone();
+    f.advance(kPageSilence);
+    f.playback->tick();
+    CHECK(f.page_reloads == 0);
+}
+
 TEST_CASE("20 fast Nexts end on the last song", "[playback][settle]") {
     std::vector<QueueItem> songs;
     for (std::uint64_t id = 1; id <= 21; ++id) {

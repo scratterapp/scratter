@@ -33,6 +33,13 @@ TEST_CASE("A browser that's up already isn't started again", "[browser_warm_up]"
     CHECK(!warm_up.due(true, true, false));
 }
 
+TEST_CASE("A browser closed before any window connected stays closed", "[browser_warm_up]") {
+    BrowserWarmUp warm_up;
+    CHECK(!warm_up.due(true, false, true)); // a song started it
+    CHECK(!warm_up.due(true, false, false));
+    CHECK(!warm_up.due(true, true, false));
+}
+
 TEST_CASE("A warm-up that failed isn't tried again", "[browser_warm_up]") {
     BrowserWarmUp warm_up;
     REQUIRE(warm_up.due(true, true, false));

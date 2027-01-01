@@ -86,6 +86,7 @@
 #include "daemon/audio_engine/spectrum.hpp"
 #include "daemon/audio_engine/tone_pacer.hpp"
 #include "daemon/browser_host.hpp"
+#include "daemon/browser_idle.hpp"
 #include "daemon/browser_warm_up.hpp"
 #include "daemon/control_server.hpp"
 #include "daemon/keyring_errors.hpp"
@@ -394,7 +395,8 @@ int run_daemon(int argc, char** argv) {
     // While a song plays, the browser's audio thread fills the ring buffer
     // instead of the tick. The browser starts when a window first connects
     // (warm_up_if_due(), #390) or the first time a client loads a song,
-    // whichever comes first, and then stays up until the daemon quits.
+    // whichever comes first, and closes after ten minutes without playing
+    // (close_browser_if_idle()). The next song starts it again.
     // Declared after `audio` and the sink so it's destroyed before them.
     std::optional<am::daemon::BrowserHost> browser;
     // The developer token, read from the keyring the first time a song plays,
@@ -1151,9 +1153,10 @@ int run_daemon(int argc, char** argv) {
         // token that lands while a song-to-song switch fades out is kept, and
         // the end of the switch then finds it rather than reading the keyring (and
         // maybe asking for its password) a second time.
+        // Not a song whose page has closed: Play loads it, where it was.
         const bool for_this_song = browser && playback->source() == TrackSource::Catalog &&
-                                   !playback->switching() && read.request != 0 &&
-                                   read.request == playback->song_load();
+                                   !playback->switching() && !playback->page_lacks_song() &&
+                                   read.request != 0 && read.request == playback->song_load();
         const bool for_next_song =
             browser && playback->switching() && playback->heading_to() == TrackSource::Catalog;
         // Or for a sign-in, whose page needs it as much as a song does.
@@ -1380,6 +1383,24 @@ int run_daemon(int argc, char** argv) {
         }
     };
 
+    am::daemon::BrowserIdle browser_idle;
+    auto close_browser_if_idle = [&] {
+        // A switch or a seek can be under way while paused, and a song that waits for the
+        // connection is stopped. A sign-in is SigningIn until it's saved.
+        const bool in_use = !browser || playback->state() == PlaybackState::Playing ||
+                            playback->switching() || playback->seeking() || playback->settling() ||
+                            playback->asking_station() || playback->waiting_for_connection() ||
+                            user_token.state() == am::common::AuthState::SigningIn ||
+                            am::daemon::TokenReader::reads_under_way();
+        if (!browser_idle.due(in_use, std::chrono::steady_clock::now())) {
+            return;
+        }
+        std::fprintf(stderr, "closing the player page: nothing has played for %lld minutes\n",
+                     static_cast<long long>(am::daemon::kBrowserIdle.count()));
+        browser.reset();
+        playback->page_gone();
+    };
+
     auto update_tokens = [&] {
         start_token_updater();
         if (token_updater && std::exchange(updater_asks_keyring_again, false)) {
@@ -1417,6 +1438,7 @@ int run_daemon(int argc, char** argv) {
         ran = reactor->run_once(kIdleTickInterval);
         take_from_other_threads();
         warm_up_if_due();
+        close_browser_if_idle();
         update_tokens();
         settings_keeper.update(current_settings(), am::daemon::SettingsKeeper::Clock::now());
     }

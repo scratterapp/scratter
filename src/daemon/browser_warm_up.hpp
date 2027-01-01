@@ -7,13 +7,15 @@ namespace am::daemon {
 
 class BrowserWarmUp {
   public:
-    // True at most once.
+    // True at most once, and never after a browser has been up: one that closed stays closed until
+    // the next song.
     [[nodiscard]] bool due(bool can_start, bool window_open, bool browser_up) noexcept {
+        done_ = done_ || browser_up;
         if (done_ || !can_start || !window_open) {
             return false;
         }
         done_ = true;
-        return !browser_up;
+        return true;
     }
 
   private:
