@@ -2559,6 +2559,56 @@ test('a MusicKit whose licence check is gone or fails ends the song as before (#
     }
 });
 
+// `left` seconds before the end, song 3 takes the place of the queued song 2, and right after song 4
+// that of song 3. MusicKit still has song 2 joined on.
+async function changedTwice(left) {
+    const near = await nearEnd(left);
+    const { p, music } = near;
+    p.page.amNext('3');
+    music.laters.at(-1).resolve();
+    await settle();
+    assert.deepEqual(music.calls, ['remove 1', 'playLater']);
+    music.calls.length = 0;
+    p.page.amNext('4');
+    const buffer = music._playbackController._mediaItemPlayback._currentPlayer._buffer;
+    return { ...near, buffer };
+}
+
+test('a second change of the next song waits until MusicKit has loaded the first (#815)', async () => {
+    const { p, music, at, buffer } = await changedTwice(12);
+    assert.deepEqual(music.calls, []);
+    buffer.currentItem.id = '3';
+    p.elements[0].buffered = loadedRanges([0, 200]); // it has begun, and nothing has come yet
+    at(11);
+    assert.deepEqual(music.calls, []);
+    p.elements[0].buffered = loadedRanges([0, 210]);
+    at(10.9);
+    assert.deepEqual(music.calls, ['remove 1', 'playLater']);
+    assert.equal(music.laters.at(-1).song, '4');
+    music.laters.at(-1).resolve();
+    await settle();
+    at(10);
+    assert.deepEqual(music.items.map((i) => i.id).slice(1), ['4']);
+    assert.equal(music.calls.length, 2);
+});
+
+test('a second change does not wait for a song that never loads, or near the end (#815)', async () => {
+    const stuck = await changedTwice(12);
+    for (const left of [11, 10, 9, 8]) stuck.at(left);
+    assert.deepEqual(stuck.music.calls, ['remove 1', 'playLater']);
+
+    const late = await changedTwice(3.9);
+    assert.deepEqual(late.music.calls, ['remove 1', 'playLater']);
+});
+
+test('a second change back to the song MusicKit is loading changes nothing (#815)', async () => {
+    const { p, music, at, buffer } = await changedTwice(12);
+    p.page.amNext('3');
+    buffer.currentItem.id = '3';
+    for (const left of [11, 10, 9]) at(left);
+    assert.deepEqual(music.calls, []);
+});
+
 test('a licence check that moves the clock is not started again inside itself (#815)', async () => {
     const { music, at } = await nearEnd(12);
     let checks = 0;
