@@ -1140,6 +1140,26 @@ TEST_CASE("the tap mixes left and right", "[audio_path][spectrum]") {
     CHECK(std::abs(taken[n - 1] - 0.5f) < 1e-4f);
 }
 
+TEST_CASE("the tap keeps every frame in order past the end of its buffer",
+          "[audio_path][spectrum]") {
+    Fixture f;
+    f.audio->set_volume(100);
+    constexpr std::size_t kOddFrames = 300; // doesn't divide the tap's size, so some buffers wrap
+    static_assert(AudioPath::kTapFrames % kOddFrames != 0);
+    f.out.resize(kOddFrames * AudioPath::kChannels);
+    std::vector<float> tapped(kOddFrames);
+    for (std::size_t frames = 0; frames < 3 * AudioPath::kTapFrames; frames += kOddFrames) {
+        f.render();
+        REQUIRE(f.audio->take_played(tapped) == kOddFrames);
+        float furthest = 0.0f;
+        for (std::size_t i = 0; i < kOddFrames; ++i) {
+            furthest = std::max(furthest, std::abs(tapped[i] - f.out[i * AudioPath::kChannels]));
+        }
+        CAPTURE(frames);
+        CHECK(furthest < 1e-6f);
+    }
+}
+
 TEST_CASE("the tap gets nothing once paused and faded out", "[audio_path][spectrum]") {
     ConstantPage page;
     std::vector<float> taken(AudioPath::kTapFrames);
@@ -1264,6 +1284,18 @@ TEST_CASE("a silence wait set while paused starts counting once it plays", "[aud
 TEST_CASE("after a switch, a quiet packet counts as silent", "[audio_path]") {
     auto audio = waiting_for_silence();
     CHECK(dropped_before_written(*audio, AudioPath::kSilentPeak / 2) == 0);
+}
+
+TEST_CASE("after a switch, sound anywhere in a packet keeps it out", "[audio_path]") {
+    auto audio = waiting_for_silence();
+    const std::vector<float> nothing(AudioPath::kPacketFrames, 0.0f);
+    std::vector<float> late = nothing;
+    late.back() = -0.5f;
+    const float* left_only[] = {late.data(), nothing.data()};
+    const float* right_only[] = {nothing.data(), late.data()};
+    CHECK(audio->write_planar(left_only, late.size()) == 0);
+    CHECK(audio->write_planar(right_only, late.size()) == 0);
+    CHECK(dropped_before_written(*audio, 0.0f) == 0);
 }
 
 TEST_CASE("after a switch, a page that never goes silent is let in after the wait",
