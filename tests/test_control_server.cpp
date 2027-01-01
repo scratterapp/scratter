@@ -5,12 +5,14 @@
 
 #include "daemon/control_server.hpp"
 
+#include "daemon/audio_engine/equalizer.hpp"
 #include "daemon/playback.hpp"
 #include "ipc_channel.hpp"
 #include "reactor.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -301,6 +303,29 @@ QueuePlayItemBody play_at(std::uint32_t index, std::uint32_t revision) {
 
 } // namespace
 
+TEST_CASE("a hello is answered with everything a client needs to show", "[server]") {
+    Fixture f;
+    (void)f.play_songs(3);
+    (void)f.send(Opcode::HelloReq, HelloBody{.name = make_peer_name("again")});
+    std::uint64_t last_seq = 0;
+    for (const Opcode wanted :
+         {Opcode::HelloAck, Opcode::PlaybackStateEvent, Opcode::TrackChangedEvent,
+          Opcode::QueueChangedEvent, Opcode::EqualizerEvent, Opcode::PlaybackProblemEvent,
+          Opcode::AuthStatusEvent}) {
+        const auto message = f.next_message();
+        REQUIRE(message);
+        CHECK(message->opcode == wanted);
+        CHECK(message->seq_id > last_seq);
+        last_seq = message->seq_id;
+        if (message->opcode == Opcode::QueueChangedEvent) {
+            const auto queue = decode_body<QueueStatusBody>(message->payload);
+            REQUIRE(queue);
+            CHECK(queue->count == 3);
+        }
+    }
+    f.nothing_more();
+}
+
 TEST_CASE("an edit is answered, then everyone hears the new revision", "[server][queue]") {
     Fixture f;
     const std::uint32_t revision = f.play_songs(4);
@@ -461,7 +486,8 @@ TEST_CASE("autoplay is told with the state (#469)", "[server][autoplay]") {
     CHECK(f.answer(f.send(Opcode::SetAutoplayReq, SetAutoplayBody{.on = 1})) == CommandStatus::Ok);
     CHECK(f.answer(f.send(Opcode::SetAutoplayReq, SetAutoplayBody{.on = 2})) ==
           CommandStatus::BadRequest);
-    f.nothing_more(); // it was on already
+    CHECK(f.published == 1); // so the daemon looks at once whether it needs more songs
+    f.nothing_more();        // it was on already
 
     CHECK(f.answer(f.send(Opcode::SetAutoplayReq, SetAutoplayBody{.on = 0})) == CommandStatus::Ok);
     CHECK(f.state_event().autoplay == AutoplayState::Off);
@@ -598,6 +624,16 @@ TEST_CASE("the equalizer changes what plays (#422)", "[server][equalizer]") {
     quiet.gains.fill(-120);
     CHECK(f.answer(f.send(Opcode::SetEqualizerReq, quiet)) == CommandStatus::Ok);
     CHECK(loudness() < flat * 0.2);
+    // Gains are in tenths of a dB.
+    quiet.gains.fill(-30);
+    f.server->set_equalizer(quiet);
+    std::array<double, kEqualizerBands> gains_db{};
+    gains_db.fill(-3.0);
+    const auto curve = am::audio::equalizer_curve(gains_db, kRate);
+    const double gain = am::audio::equalizer_gain_at(curve, 440.0, kRate);
+    const double turned_down = loudness();
+    CHECK(turned_down > flat * gain * gain * 0.95);
+    CHECK(turned_down < flat * gain * gain * 1.05);
     quiet.on = 0;
     f.server->set_equalizer(quiet);
     const double again = loudness();

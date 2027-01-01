@@ -85,7 +85,9 @@ TEST_CASE("each band boosts and cuts by its gain at its own frequency", "[equali
 TEST_CASE("boosts turn the rest down, so no tone gets louder than it was", "[equalizer]") {
     const Gains gains =
         GENERATE(every_band(12.0), every_band(3.0), one_band(0, 12.0), one_band(9, 12.0),
-                 Gains{12.0, -12.0, 12.0, -12.0, 12.0, -12.0, 12.0, -12.0, 12.0, -12.0});
+                 Gains{12.0, -12.0, 12.0, -12.0, 12.0, -12.0, 12.0, -12.0, 12.0, -12.0},
+                 // Loudest between its two boosts, not at a band.
+                 Gains{0.0, 0.0, -12.0, -12.0, 12.0, 12.0, -12.0, -12.0, 0.0, 0.0});
     const double rate = GENERATE(44'100.0, 48'000.0, 192'000.0);
     const EqualizerCurve curve = equalizer_curve(gains, rate);
     CHECK(curve.level < 1.0);
@@ -195,6 +197,16 @@ TEST_CASE("no change clicks", "[equalizer]") {
 
     CHECK(smooth < 0.0001);
     CHECK(roughest(samples) < 0.001);
+}
+
+TEST_CASE("a cut never gets louder on its way down", "[equalizer]") {
+    Equalizer equalizer(kRate);
+    equalizer.move_to(equalizer_curve(one_band(5, -12.0), kRate));
+    std::vector<float> samples = tone(1'000.0, 4'800);
+    const double before = peak(samples, 0);
+    equalizer.process(samples);
+    CHECK(peak(samples, 0) <= before);
+    CHECK(peak(samples, 0, 2'400) < before * 0.3);
 }
 
 TEST_CASE("turning it off gives the samples back untouched", "[equalizer]") {
