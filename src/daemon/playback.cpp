@@ -125,6 +125,7 @@ void Playback::start_switch(const common::QueueItem& item, std::size_t index) {
     }
     song_stopped_itself_ = false;
     song_needs_reload_ = false;
+    page_lacks_song_ = false;
     song_retried_ = false;
     settling_ = false;
     started_quiet_ = false;
@@ -417,12 +418,14 @@ void Playback::start_seek(microseconds to, PlaybackState resume) {
     call(hooks_.tick_soon);
 }
 
-// Play after a song stopped by itself asks the page for it again from 0, or clients would see
-// Playing with silence. The flag only clears once it plays. A pending seek is dropped (#192).
+// Play asks the page for a song it doesn't have, or clients would see Playing with silence. One
+// that stopped by itself starts from 0, one whose page has gone goes on where it was. The flags
+// only clear once it plays. A pending seek is dropped (#192).
 void Playback::after_state_change() {
     const bool playing = state() == PlaybackState::Playing;
-    const bool replay =
-        song_needs_reload_ && source_ == TrackSource::Catalog && !switching_ && playing;
+    const bool replay = (song_needs_reload_ || page_lacks_song_) &&
+                        source_ == TrackSource::Catalog && !switching_ && playing;
+    const microseconds from = song_needs_reload_ ? microseconds{0} : spot();
     if (state() != PlaybackState::Stopped) {
         started_quiet_ = false;
     }
@@ -430,12 +433,17 @@ void Playback::after_state_change() {
         song_needs_reload_ = false;
     }
     if (replay) {
+        if (page_lacks_song_ && ready_for(source_) != CommandStatus::Ok) {
+            stop_song();
+            return;
+        }
         song_retried_ = false;
-        audio_.set_position_frames(0);
+        audio_.set_position_frames(frames_in(from, audio_.sample_rate_hz()));
         if (seeking_) {
             seeking_.reset();
             audio_.set_state(PlaybackState::Playing);
         }
+        retried_load_ = song_load_ + 1; // request_song()'s
         request_song(true);
     }
 }
@@ -830,6 +838,7 @@ std::uint64_t Playback::next_song_id() const noexcept {
 }
 
 void Playback::request_song(bool again) {
+    page_lacks_song_ = false;
     ++song_load_;
     if (!trying_again()) {
         set_problem(PlaybackProblem::None);
@@ -848,6 +857,11 @@ void Playback::retry_song() {
     silent_since_.reset();
     retried_load_ = song_load_ + 1; // request_song()'s
     request_song(false);
+}
+
+void Playback::page_gone() {
+    page_lacks_song_ = true;
+    silent_since_.reset(); // or the new page is taken for a hung one
 }
 
 void Playback::wait_for_connection() {
