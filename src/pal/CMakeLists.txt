@@ -19,7 +19,7 @@ if(LINUX)
         linux/process_launch.cpp
         linux/daemon_launch.cpp
         linux/login_start.cpp
-        linux/tray_icon_none.cpp
+        linux/status_notifier.cpp
         linux/crash_dumps.cpp
         linux/settings_files.cpp
     )

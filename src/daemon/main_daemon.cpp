@@ -548,8 +548,9 @@ int run_daemon(int argc, char** argv) {
 
     // The page follows the audio path's state, which a switch or a seek holds
     // at Stopped or Paused. It only plays while a song is the source;
-    // with the tone it stays stopped. The media widget shows what
-    // clients are shown, the state a switch or a seek ends in (#190).
+    // with the tone it stays stopped. The media widget and the tray's menu
+    // show what clients are shown, the state a switch or a seek ends in
+    // (#190).
     auto sync_outputs = [&] {
         if (browser) {
             browser->set_state(uses_page(playback->source()) && !playback->settling()
@@ -560,7 +561,7 @@ int run_daemon(int argc, char** argv) {
             media->set_playback_state(playback->state());
             media->set_volume(audio->volume());
         }
-        am::daemon::show_state_on_tray(tray, audio->state());
+        am::daemon::show_state_on_tray(tray, playback->state());
     };
     auto show_track = [&] { am::daemon::show_track_on(media, tray, *playback); };
     // Every StateChangedEvent the daemon sends itself goes out through here:
@@ -916,6 +917,8 @@ int run_daemon(int argc, char** argv) {
                                   // left playing couldn't be stopped. Asked only now: losing the
                                   // tray later stops nothing.
                                   if (!tray || !tray->available()) {
+                                      std::fprintf(stderr, "quitting with the last window: no "
+                                                           "tray can bring it back\n");
                                       quit_everything();
                                   }
                               }});
@@ -1026,13 +1029,12 @@ int run_daemon(int argc, char** argv) {
     }
 
     // The tray icon (#319). Its menu goes through the media keys' code
-    // above; Quit ends the event loop like Ctrl-C. Shown by default; without
-    // one (no tray on this desktop, or Linux, which has none yet) the daemon
-    // carries on (tray_actions.hpp).
+    // above; Quit ends the event loop like Ctrl-C. Shown by default; if it
+    // can't be set up, the daemon carries on (tray_actions.hpp).
     am::daemon::keep_tray(
         tray,
         am::pal::TrayIcon::open(*reactor, am::daemon::tray_menu_callback(on_media_key, quitting)),
-        *playback, audio->state());
+        *playback);
 
     // 7. The tick. The reactor has one timer, and it fires once, so the tick
     // sets it again each time it runs (tick_in). An earlier deadline already

@@ -70,8 +70,10 @@ struct FakeMedia {
 
 struct FakePlayback {
     TrackSource source_now = TrackSource::Catalog;
+    PlaybackState state_now = PlaybackState::Playing;
     mutable int tracks_made = 0;
     [[nodiscard]] TrackSource source() const noexcept { return source_now; }
+    [[nodiscard]] PlaybackState state() const noexcept { return state_now; }
     [[nodiscard]] TrackInfo media_track() const {
         ++tracks_made;
         TrackInfo track;
@@ -181,8 +183,7 @@ TEST_CASE("an opened tray is kept and shows the track and the state", "[tray_act
     const FakePlayback playback;
     std::optional<FakeTray> tray;
 
-    keep_tray(tray, std::expected<FakeTray, std::error_code>{FakeTray{&shown}}, playback,
-              PlaybackState::Playing);
+    keep_tray(tray, std::expected<FakeTray, std::error_code>{FakeTray{&shown}}, playback);
 
     CHECK(tray.has_value());
     CHECK(shown.calls == std::vector<std::string>{"tray track Song", "tray playing"});
@@ -190,11 +191,11 @@ TEST_CASE("an opened tray is kept and shows the track and the state", "[tray_act
 
 TEST_CASE("an opened tray with nothing loaded shows only the state", "[tray_actions]") {
     Shown shown;
-    const FakePlayback playback{.source_now = TrackSource::None};
+    const FakePlayback playback{.source_now = TrackSource::None,
+                                .state_now = PlaybackState::Stopped};
     std::optional<FakeTray> tray;
 
-    keep_tray(tray, std::expected<FakeTray, std::error_code>{FakeTray{&shown}}, playback,
-              PlaybackState::Stopped);
+    keep_tray(tray, std::expected<FakeTray, std::error_code>{FakeTray{&shown}}, playback);
 
     CHECK(tray.has_value());
     CHECK(shown.calls == std::vector<std::string>{"tray not playing"});
@@ -208,7 +209,7 @@ TEST_CASE("without a tray the daemon carries on", "[tray_actions]") {
     keep_tray(tray,
               std::expected<FakeTray, std::error_code>{
                   std::unexpected{std::make_error_code(std::errc::not_supported)}},
-              playback, PlaybackState::Playing);
+              playback);
 
     CHECK_FALSE(tray.has_value());
     CHECK(playback.tracks_made == 0);
@@ -222,7 +223,7 @@ TEST_CASE("Linux's missing tray isn't worth a line on every start", "[tray_actio
     keep_tray(tray,
               std::expected<FakeTray, std::error_code>{
                   std::unexpected{std::make_error_code(std::errc::function_not_supported)}},
-              playback, PlaybackState::Playing);
+              playback);
     CHECK_FALSE(tray.has_value());
 }
 

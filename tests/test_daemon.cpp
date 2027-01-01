@@ -12,6 +12,7 @@
 #include "private_bus.hpp"
 #include "reactor.hpp"
 #include "shm_mapping.hpp"
+#include "status_notifier_watcher.hpp"
 #include "test_keyring.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -750,6 +751,7 @@ TEST_CASE("MPRIS Raise starts a window, or brings the open one forward", "[daemo
 }
 
 TEST_CASE("quitting ends the daemon and tells the window (#803)", "[daemon]") {
+    const am::test::PrivateBus private_bus("daemon-quit"); // no tray of the desktop's own
     RuntimeDir dir;
     const std::string name = unique_name() + "-quit";
     Daemon daemon(name, {"--tone"});
@@ -788,6 +790,51 @@ TEST_CASE("quitting ends the daemon and tells the window (#803)", "[daemon]") {
     CHECK(daemon.wait_for_exit(10s) == 0);
     CHECK_FALSE(std::filesystem::exists(dir.path / (name + ".sock")));
     CHECK_FALSE(std::filesystem::exists("/dev/shm" + daemon.telemetry));
+}
+
+TEST_CASE("the daemon plays on without a window while the tray shows it (#319)", "[daemon]") {
+    const am::test::PrivateBus private_bus("daemon-tray");
+    if (!private_bus.running()) {
+        std::puts("AM_TEST_SKIPPED: couldn't start dbus-daemon for a private bus");
+        return;
+    }
+    am::test::StatusNotifierWatcher watcher;
+    REQUIRE(watcher.running());
+    RuntimeDir dir;
+    const std::string name = unique_name() + "-tray";
+    Daemon daemon(name, {"--tone"});
+    // The daemon takes windows before it has read the watcher's answer.
+    for (int i = 0; i < 500 && watcher.registered().empty(); ++i) {
+        std::this_thread::sleep_for(10ms);
+    }
+    REQUIRE_FALSE(watcher.registered().empty());
+
+    const auto open_window = [&](Client& window) {
+        REQUIRE(window.connect(name));
+        window.send(Opcode::HelloReq, HelloBody{.name = make_peer_name(kWindowPeerName)});
+        REQUIRE(window.wait_for(Opcode::AuthStatusEvent).has_value());
+    };
+    {
+        auto reactor = Reactor::create();
+        REQUIRE(reactor.has_value());
+        Client window(std::move(*reactor));
+        open_window(window);
+        const auto closing = window.send(Opcode::WindowClosingReq);
+        REQUIRE(window.wait_for_result(Opcode::CommandAck, closing).has_value());
+    }
+    auto reactor = Reactor::create();
+    REQUIRE(reactor.has_value());
+    Client again(std::move(*reactor));
+    open_window(again);
+
+    // Quit in the tray's menu. Its click is answered though the daemon is on its way out.
+    sd_bus* host = nullptr;
+    REQUIRE(sd_bus_open_user(&host) >= 0);
+    const std::string item = "org.kde.StatusNotifierItem-" + std::to_string(daemon.pid) + "-1";
+    CHECK(sd_bus_call_method(host, item.c_str(), "/MenuBar", "com.canonical.dbusmenu", "Event",
+                             nullptr, nullptr, "isvu", 5, "clicked", "i", 0, 0U) >= 0);
+    sd_bus_flush_close_unref(host);
+    CHECK(daemon.wait_for_exit(10s) == 0);
 }
 
 // Otherwise a daemon starting in between could lose its telemetry page.

@@ -11,8 +11,8 @@ This is the spec's phase 5 gate (section 6, issue #43): closing am-ui and
 starting it again must never make the daemon's sound skip, because the window
 is only a remote control and the music lives in the daemon.
 
-On Linux, where there's no tray icon, closing the last window quits the daemon
-(#803), so one more window stays open during the whole run there.
+On a Linux desktop with no tray, closing the last window quits the daemon
+(#803), so one more window stays open during the whole run on Linux.
 
 It starts the daemon (by default build/linux-release/scratterd
 --tone; a Release build, so the start-up times mean something) and
