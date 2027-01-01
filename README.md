@@ -32,8 +32,8 @@ Scratter is a native Apple Music player for Linux and Windows. Playback runs in 
 background process, and the window itself is plain C++ rather than a web page.
 Closing the window leaves the music playing, with an icon in the tray to bring the window
 back or quit; Ctrl+Q in the window quits. On Linux that needs a desktop with a tray (KDE
-Plasma, Waybar, or GNOME with the AppIndicator extension, where a click opens the menu);
-without one, closing the window quits everything, music included.
+Plasma, XFCE, Waybar, or GNOME with the AppIndicator extension, where a click opens the
+menu); without one, closing the window quits everything, music included.
 
 **Where it is today:**
 
