@@ -11,8 +11,9 @@ the first three items are open questions, not chores. None of this is legal advi
 Set the version in the root `CMakeLists.txt` and `pkgver` in `packaging/linux/PKGBUILD`, and
 merge that. For a beta, CMake keeps the plain version and only `pkgver` names the beta:
 `0.1.0beta1` goes with the tag `v0.1.0-beta.1`, since Arch allows no hyphen there. The
-PKGBUILD works out its tag from `pkgver`. Run the "Arch package" workflow by hand on `main`
-and wait for it to pass. Then tag that commit with a signed tag and push the tag:
+PKGBUILD works out its tag from `pkgver`. Run the "Release" workflow by hand on `main` and wait
+for it to pass. It builds and tries the Windows installer and the Arch package, and makes no
+draft. Then tag that commit with a signed tag and push the tag:
 
 ```sh
 git tag -s v0.1.0 -m "Scratter 0.1.0"
@@ -20,9 +21,10 @@ git push origin v0.1.0
 ```
 
 A tag like `v0.1.0-beta.1` makes a pre-release. `.github/workflows/release.yml` then builds
-and tests the Windows installer, installs and uninstalls it once, and puts it in a **draft**
-release with its checksum. Only maintainers can see a draft. Go through the list below, fix the
-notes, and press Publish by hand.
+and tests the Windows installer, installs and uninstalls it once, builds the Arch package and
+tries it (`packaging/linux/check-package.sh`), and puts both in a **draft** release with their
+checksums. Only maintainers can see a draft. Go through the list below, fix the notes, and press
+Publish by hand.
 
 A ticked box says what showed it. Look again if that part has changed since.
 
@@ -187,9 +189,9 @@ The October 2026 security audit found these.
   `test_crash_dumps_linux` passes. On Windows the CI tests cover the error mode and the deleting
   of WebView2's dumps.)
 - [ ] **Downloads can be checked.** Each release lists SHA-256 checksums of its
-  files, and the release tag is signed. Before publishing the Arch package, run
-  `updpkgsums` (from `pacman-contrib`) on the copy of `packaging/linux/PKGBUILD` that gets
-  published, so it holds the tag's checksum instead of `SKIP` and a moved tag stops the build.
+  files, and the release tag is signed. Before publishing `packaging/linux/PKGBUILD` anywhere,
+  such as the AUR, run `updpkgsums` (from `pacman-contrib`) on that copy, so it holds the tag's
+  checksum instead of `SKIP` and a moved tag stops the build.
 - [x] **GitHub's safety switches are on.** Secret scanning with push
   protection, Dependabot alerts, private vulnerability reporting (which
   `SECURITY.md` points to), and passing CI required before a merge to `main`. (Checked

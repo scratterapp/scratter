@@ -6,6 +6,7 @@
 # The first container has only what the PKGBUILD asks for while it builds the package and checks
 # what's in it. Then it runs the tests of the Qt player against the same build. The second is a
 # plain Arch that installs the package, opens the window with no account, and removes it again.
+# A package that passes is left in build/.
 #
 # Nothing is played, and there's no Widevine: that needs a person with an Apple ID.
 set -euo pipefail
@@ -189,6 +190,8 @@ case "${1:-}" in
         }
         run base-devel --build
         run base --install
+        mkdir -p "$repo/build"
+        cp "$out"/*.pkg.tar.zst "$repo/build/"
         step "The package works"
         ;;
     *) fail "unknown option $1" ;;
