@@ -61,7 +61,8 @@ struct PlaybackHooks {
     std::function<void(std::string_view id, std::uint64_t number)> ask_station;
     // Nobody needs the answer to ask_station()'s `number` any more.
     std::function<void(std::uint64_t number)> drop_station;
-    // How the last play_station() that returned Ok ended, once: the queue has its songs, or Failed.
+    // How the last play_station() that returned Ok ended, once. Ok: the queue has its songs, or a
+    // later press called it off. Failed: there were none to play.
     std::function<void(CommandStatus)> station_done;
     std::function<void(std::chrono::microseconds to)> seek_page;
     std::function<void()> sync_outputs;
@@ -226,7 +227,8 @@ class Playback {
     [[nodiscard]] std::size_t add_similar(std::span<const std::uint64_t> songs);
 
     // A station replaces the queue once its first songs are there, and goes on adding more until
-    // something else replaces it (#484).
+    // something else replaces it (#484). Choosing or adding a song before then calls it off, as
+    // what was pressed last wins (#899).
     [[nodiscard]] CommandStatus play_station(std::string_view id);
     // How many of `songs` went into the queue. None means the station had none to give.
     [[nodiscard]] std::size_t take_station(std::span<const std::uint64_t> songs);
@@ -291,6 +293,7 @@ class Playback {
     void top_up_station();
     void stop_station();
     void drop_station_ask();
+    void call_off_station();
     void end_station();
     void check_connection();
     void end_outage() noexcept;

@@ -3711,23 +3711,77 @@ TEST_CASE("something newer takes the place of a station being asked for (#484)",
     const PageEvent late = StationFixture::answer_to(f.stations_asked[0].second, {7});
     SECTION("a newer station") {
         REQUIRE(f.playback->play_station("ra.2") == CommandStatus::Ok);
-        CHECK(f.stations_done == std::vector{CommandStatus::Failed});
+        CHECK(f.stations_done == std::vector{CommandStatus::Ok}); // no error to show
         CHECK(f.playback->judge(late) == PageVerdict::Ignore);
         CHECK(f.answer({8}) == 1);
-        CHECK(f.stations_done == std::vector{CommandStatus::Failed, CommandStatus::Ok});
+        CHECK(f.stations_done == std::vector{CommandStatus::Ok, CommandStatus::Ok});
         CHECK(ids(*f.playback) == Ids{8});
     }
     SECTION("a new queue") {
         CHECK(f.playback->replace(list_of({song(3)}, 0)) == CommandStatus::Ok);
-        CHECK(f.stations_done == std::vector{CommandStatus::Failed});
+        CHECK(f.stations_done == std::vector{CommandStatus::Ok});
         CHECK(f.playback->judge(late) == PageVerdict::Ignore);
     }
-    SECTION("clearing or editing the queue doesn't") {
+    SECTION("editing the queue without choosing a song doesn't") {
         f.playback->clear_queue();
-        CHECK(f.playback->append(std::vector{song(5)}) == CommandStatus::Ok);
         CHECK(f.stations_done.empty());
         CHECK(f.playback->judge(late) == PageVerdict::TakeStation);
     }
+}
+
+TEST_CASE("a later press wins over a station still being asked for (#899)", "[playback][station]") {
+    StationFixture f;
+    REQUIRE(f.playback->play_station("ra.1") == CommandStatus::Ok);
+    const std::uint64_t number = f.stations_asked.back().second;
+    const PageEvent late = StationFixture::answer_to(number, {7});
+    // A press that did nothing changes nothing.
+    CHECK(f.playback->play_from_queue(1, revision(f) + 1) == CommandStatus::Failed);
+    CHECK(f.playback->asks_station(number));
+    Ids queue{1, 2};
+    SECTION("Play on a song of the queue") {
+        CHECK(f.playback->play_from_queue(1, revision(f)) == CommandStatus::Ok);
+    }
+    SECTION("Next") { CHECK(f.playback->press_next().status == CommandStatus::Ok); }
+    SECTION("Next on the last song, which stops") {
+        CHECK(f.playback->next() == CommandStatus::Ok); // as at the end of a song
+        CHECK(f.playback->asks_station(number));
+        CHECK(f.playback->press_next().stopped);
+    }
+    SECTION("Previous") { CHECK(f.playback->press_previous() == CommandStatus::Ok); }
+    SECTION("adding a song") {
+        CHECK(f.playback->append(std::vector{song(5)}) == CommandStatus::Ok);
+        queue = {1, 2, 5};
+    }
+    SECTION("adding a song to play next") {
+        CHECK(f.playback->play_next(std::vector{song(5)}) == CommandStatus::Ok);
+        queue = {1, 5, 2};
+    }
+    SECTION("adding a song to an emptied queue") {
+        CHECK(f.playback->remove(1, revision(f)) == CommandStatus::Ok);
+        CHECK(f.playback->remove(0, revision(f)) == CommandStatus::Ok);
+        // With nothing to go to, these do nothing.
+        CHECK(f.playback->press_next().status == CommandStatus::Failed);
+        CHECK(f.playback->press_previous() == CommandStatus::Failed);
+        CHECK(f.playback->asks_station(number));
+        CHECK(f.playback->append(std::vector{song(5)}) == CommandStatus::Ok);
+        queue = {5};
+    }
+    CHECK(f.stations_dropped == std::vector{number});
+    CHECK(f.stations_done == std::vector{CommandStatus::Ok});
+    CHECK(f.playback->judge(late) == PageVerdict::Ignore);
+    CHECK(ids(*f.playback) == queue);
+}
+
+TEST_CASE("a station that plays goes on after songs are added (#899)", "[playback][station]") {
+    StationFixture f;
+    f.start({7, 8});
+    REQUIRE(f.stations_asked.size() == 2); // it wants more at once
+    CHECK(f.playback->append(std::vector{song(5)}) == CommandStatus::Ok);
+    CHECK(f.playback->play_next(std::vector{song(6)}) == CommandStatus::Ok);
+    CHECK(f.playback->press_next().status == CommandStatus::Ok);
+    CHECK(f.stations_dropped.empty());
+    CHECK(f.answer({9}) == 1);
+    CHECK(ids(*f.playback) == Ids{7, 6, 8, 5, 9});
 }
 
 TEST_CASE("the station that plays goes on when another one fails (#484)", "[playback][station]") {

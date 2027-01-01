@@ -1158,6 +1158,72 @@ TEST_CASE("names missing for want of a token are asked for again in another stor
     CHECK(keyring.reads() == 2);
 }
 
+TEST_CASE("a sign-in looks up the names missing for want of a token, once (#898)",
+          "[search][lookup]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::vector<std::uint64_t> ids{1, 2};
+    server.answer(songs_path(ids), Answer{.body = songs_body(ids)});
+    Keyring keyring;
+    keyring.set_has_token(false);
+    CatalogSearch search{options_for(server), keyring.source(), {}};
+    search.follow_sign_in(false);
+    search.lookup_songs(ids);
+    REQUIRE(wait_for_lookups(search, 2).size() == 2);
+
+    search.follow_sign_in(true);
+    REQUIRE(wait_for_lookups(search, 2).size() == 2); // still no token
+    CHECK(keyring.reads() == 2);
+
+    // The window calls this for each frame, and reading the keyring can ask for a password.
+    keyring.set_has_token(true);
+    search.follow_sign_in(true);
+    std::this_thread::sleep_for(50ms);
+    CHECK(keyring.reads() == 2);
+
+    search.follow_sign_in(false);
+    search.follow_sign_in(true); // the next sign-in
+    const auto got = wait_for_lookups(search, 2);
+    REQUIRE(got.size() == 2);
+    CHECK(got[0].found);
+    CHECK(got[1].found);
+    CHECK(keyring.reads() == 3);
+    CHECK(server.requests() == 1);
+}
+
+TEST_CASE("a sign-in with another store than the default looks up each name once (#898)",
+          "[search][lookup]") {
+    TestServer server;
+    REQUIRE(server.ok());
+    const std::vector<std::uint64_t> ids{1, 2};
+    Keyring keyring;
+    keyring.set_has_token(false);
+    CatalogSearch search{options_for(server), keyring.source(), {}};
+    search.lookup_songs(ids);
+    REQUIRE(wait_for_lookups(search, 2).size() == 2);
+    keyring.set_has_token(true);
+
+    // The queue view asks again when the store changes, so lookup_songs() stands for it here.
+    SECTION("the store is known after the lookup") {
+        server.answer(songs_path(ids), Answer{.body = songs_body(ids)});
+        search.follow_sign_in(true);
+        REQUIRE(wait_for_lookups(search, 2).size() == 2);
+        search.set_storefront("de");
+        search.lookup_songs(ids);
+    }
+    SECTION("the store is known at once") {
+        server.answer(am::net::catalog_songs_request(kToken, "de", ids, "").url,
+                      Answer{.body = songs_body(ids)});
+        search.set_storefront("de");
+        search.follow_sign_in(true);
+        search.lookup_songs(ids);
+        REQUIRE(wait_for_lookups(search, 2).size() == 2);
+    }
+    std::this_thread::sleep_for(50ms);
+    CHECK(server.requests() == 1);
+    CHECK(keyring.reads() == 2);
+}
+
 TEST_CASE("the newest call's ids are sent first", "[search][lookup]") {
     TestServer server;
     REQUIRE(server.ok());

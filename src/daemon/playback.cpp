@@ -181,6 +181,7 @@ CommandStatus Playback::append(std::span<const common::QueueItem> items) {
         if (!queue_.append(users(items))) {
             return CommandStatus::Failed;
         }
+        call_off_station();
         playing_index_.reset();
         start_switch(items[0], 0);
         return CommandStatus::Ok;
@@ -188,6 +189,7 @@ CommandStatus Playback::append(std::span<const common::QueueItem> items) {
     if (!queue_.append(users(items))) {
         return CommandStatus::Failed;
     }
+    call_off_station();
     refresh_next_song();
     return CommandStatus::Ok;
 }
@@ -199,6 +201,7 @@ CommandStatus Playback::play_next(std::span<const common::QueueItem> items) {
     if (!queue_.insert_next(users(items))) {
         return CommandStatus::Failed;
     }
+    call_off_station();
     queue_edited();
     return CommandStatus::Ok;
 }
@@ -265,6 +268,7 @@ CommandStatus Playback::play_from_queue(std::size_t index, std::uint32_t revisio
     if (index >= queue_.size()) {
         return CommandStatus::BadRequest;
     }
+    call_off_station();
     settle_next_ = note_press();
     const CommandStatus status = play_item(index);
     settle_next_ = false;
@@ -330,6 +334,9 @@ CommandStatus Playback::next() {
 
 Playback::NextPress Playback::press_next() {
     const bool burst = note_press();
+    if (!queue_.empty()) {
+        call_off_station();
+    }
     if (!queue_.empty() && !queue_.has_next()) {
         if (repeat_ != common::RepeatMode::Off) {
             settle_next_ = burst;
@@ -348,6 +355,9 @@ Playback::NextPress Playback::press_next() {
 }
 
 CommandStatus Playback::press_previous() {
+    if (!queue_.empty()) {
+        call_off_station();
+    }
     settle_next_ = note_press();
     const CommandStatus status = previous();
     settle_next_ = false;
@@ -535,9 +545,7 @@ CommandStatus Playback::play_station(std::string_view id) {
     if (const CommandStatus ready = ready_for(TrackSource::Catalog); ready != CommandStatus::Ok) {
         return ready;
     }
-    if (station_ask_ && station_ask_->wanted) {
-        call(hooks_.station_done, CommandStatus::Failed);
-    }
+    call_off_station();
     ask_station(id, std::string{id});
     return CommandStatus::Ok;
 }
@@ -619,12 +627,18 @@ void Playback::drop_station_ask() {
     call(hooks_.drop_station, number);
 }
 
+// A later press wins over a station still being asked for (#899). That's no failure, so its asker
+// hears Ok. A station that plays already goes on.
+void Playback::call_off_station() {
+    if (station_ask_ && station_ask_->wanted) {
+        drop_station_ask();
+        call(hooks_.station_done, CommandStatus::Ok);
+    }
+}
+
 void Playback::end_station() {
     stop_station();
-    if (station_ask_) {
-        drop_station_ask();
-        call(hooks_.station_done, CommandStatus::Failed);
-    }
+    call_off_station();
 }
 
 std::chrono::steady_clock::time_point Playback::now() const {
