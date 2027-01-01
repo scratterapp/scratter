@@ -73,6 +73,7 @@ set(AM_TESTS
     test_play_queue
     test_tick_deadline
     test_browser_warm_up
+    test_browser_idle
     test_playback
     test_control_server
     test_user_token
