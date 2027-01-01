@@ -51,8 +51,10 @@ These have to be settled before the first public binary.
   the Non-goals (one stream per account, no scraping, respect `429` rate limits).
 - [ ] **Downloaded tokens are tried with real songs before a build sets `AM_TOKEN_URL`.**
   The page has to get a new token between songs without a stop, on a real Apple Music
-  account with two short-lived tokens. So far that's only been tried against a stand-in
-  for Apple (#786, #406).
+  account with two short-lived tokens (#786, #406). (Windows, tried 2026-12-29: full songs with
+  two real tokens from a server on the same PC. Going over to the new token gave about 1.2 s of
+  silence. A token that Apple refuses in the middle of a song wasn't tried.) Linux has only been
+  tried against a stand-in for Apple.
 
 ## Licenses for what we bundle
 
@@ -83,12 +85,16 @@ These have to be settled before the first public binary.
   Atkinson Hyperlegible, Instrument Serif and Noto Sans/Serif (SIL OFL 1.1), plus Twemoji COLR
   (Apache 2.0 / CC BY 4.0): their license texts are in `src/client/fonts/` and go in the notices
   file. (Checked 2026-12-25: every font there has its license beside it.)
-- [ ] **Images and icons are ours or licensed.** The logo and icons in
+- [x] **Images and icons are ours or licensed.** The logo and icons in
   `docs/assets/` and the `.desktop` icon are our own work, except the wordmark's
   letters, outlined from Figtree (SIL OFL 1.1; see `docs/assets/README.md`). No
   Apple logo, no Apple Music icon, no album art bundled in the release. The README's
   first screenshot, `docs/assets/now-playing.png`, shows a real album cover. The installer doesn't
   carry it, and `.gitattributes` keeps it out of the source archive GitHub adds to every release.
+  (Checked 2026-12-31 by looking at the images: the logo, the wordmarks and the Linux and Windows
+  icons show only our logo and name, and `home.png` and `playlist.png` show drawn covers and
+  made-up names. `git archive` leaves out `now-playing.png`, `installer.iss` copies no image file,
+  and the Linux install has no image but our icons.)
 
 ## What we say about it
 
@@ -97,10 +103,14 @@ These have to be settled before the first public binary.
   adds it to the draft from that file, so take that out of `release.yml` after 0.1.0. (Checked
   2026-12-29: the notes steps of the draft job, run by hand, end with that text. No draft has
   been made with it yet.)
-- [ ] **No claim that Apple makes or endorses it.** The README, release notes,
+- [x] **No claim that Apple makes or endorses it.** The README, release notes,
   AUR description and app's About text say Scratter is unofficial and not
   affiliated with Apple (as `LEGAL.md` already does). Use "Apple Music" only to
-  describe what it plays ("a client for Apple Music"), never as part of a name.
+  describe what it plays ("a client for Apple Music"), never as part of a name. (Checked
+  2026-12-31: the README, the notes `release.yml` writes and the `PKGBUILD` description say
+  unofficial and not affiliated with Apple, and the About text says unofficial and not connected
+  with Apple. "Apple Music" is part of no name. There's no AUR page yet, so for the AUR this covers
+  only the `PKGBUILD` description.)
 - [x] **No promises we can't back.** Don't claim lossless, Dolby Atmos or "better
   quality than the official app". The stream is 256 kbps AAC, the same as the web
   player. (Checked 2026-12-25: the README, app and packaging say none of it. The release

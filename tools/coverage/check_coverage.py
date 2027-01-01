@@ -51,7 +51,7 @@ CPP_SUFFIXES = (".cpp", ".hpp", ".h", ".cc")
 # Folders and files under src/ the linux-coverage build doesn't compile, and why.
 NOT_BUILT_HERE = {
     "src/pal/win32/": "Windows-only; the Windows CI job builds and tests it",
-    "src/pal/linux/qt_web_view.cpp": "needs QtWebEngine 6.7 (#426), newer than CI's Ubuntu 24.04 has; "
+    "src/pal/linux/qt_web_view.cpp": "needs QtWebEngine 6.8 (#426), newer than CI's Ubuntu 24.04 has; "
     "only a local build with AM_WITH_QTWEBENGINE tests it",
     "src/daemon/browser_host/web_view_host.cpp": "needs a web view: WebView2 (#200), "
     "which the Windows CI job builds, or QtWebEngine",

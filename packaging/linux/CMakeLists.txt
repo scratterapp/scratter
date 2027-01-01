@@ -97,6 +97,9 @@ am_add_notice_from_comment("CPU detection from PyTorch (part of simdjson)"
     "${simdjson_dir}/src/internal/isadetection.h" "Copyright" "*/")
 am_add_notice("Grisu2 number printing (part of simdjson)
 Copyright (c) 2009 Florian Loitsch" "${licenses}/MIT.txt")
+# The library is the system's, but code in its headers is built into the daemon.
+am_add_notice("PipeWire (code from its headers)
+Copyright (c) 2018 Wim Taymans" "${licenses}/MIT.txt")
 FetchContent_GetProperties(freetype SOURCE_DIR freetype_dir)
 if(freetype_dir) # Only when the system has none (src/client/CMakeLists.txt).
     am_add_notice("FreeType, under the FreeType License" "${freetype_dir}/docs/FTL.TXT")
