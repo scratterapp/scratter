@@ -129,6 +129,7 @@ let item = null;          // MusicKit's item for songId, once it has loaded
 let seekTo = null;        // an amSeek() from before the song had loaded
 let moving = null;        // the amSeek() MusicKit hasn't finished yet, which play waits for
 let starting = null;      // MusicKit's answer to the last play()
+let lastPlay = null;      // a play() MusicKit hasn't answered, also when another song loads
 let answered = false;     // MusicKit has answered it, so this load's song has started
 let loadedAt = null;      // the amSeek() spot this load started from, if there was one
 let correctedLoad = null; // the amLoad number that MusicKit played another song for (#813)
@@ -660,6 +661,27 @@ function giveUp() {
 }
 )html"
                                                 R"html(
+// A play() that MusicKit hasn't begun goes on past setQueue(), and would start the song from 0
+// and not the seek's spot (#799). One it never answers is waited for once: every load that waits
+// for it shares the time limit.
+let playWait = null; // { play, over }, the wait for lastPlay
+let waitingLoad = null; // the load that waits now, if it's the newest
+
+function lastPlayAnswered() {
+  const play = lastPlay;
+  if (playWait?.play !== play) {
+    let timer = 0;
+    const limit = new Promise((done) => { timer = setTimeout(done, kSeekLimitMillis); });
+    const answer = Promise.resolve(play).catch(() => {});
+    const over = Promise.race([answer, limit]).then(() => {
+      clearTimeout(timer);
+      if (lastPlay === play) lastPlay = null;
+    });
+    playWait = { play, over };
+  }
+  return playWait.over;
+}
+
 // Loads songId and leaves it in the play state last asked for.
 async function load() {
   const mine = ++loads;
@@ -696,9 +718,16 @@ async function load() {
     giveUp();
     return;
   }
+  if (seekTo !== null && lastPlay) {
+    waitingLoad = mine;
+    await lastPlayAnswered();
+    if (mine !== loads) return;
+    waitingLoad = null;
+  }
   // Changing to it plays it; the play state asked for comes after this amLoad
   // (amStop came before it), so it's applied once it has started.
   let startAt = null;
+  let tooSoon = false; // an amSeek() came meanwhile, and has to wait for the last play()
   const change = turn.then(() => mine === loads && limited(async () => {
     if (await changeToNext(mine, next, wentOn, playAfterStop)) return true;
     if (mine !== loads) return false;
@@ -706,6 +735,10 @@ async function load() {
     if (tokenRanOut()) {
       await music.stop(); // the song before may still play
       throw kRanOut;
+    }
+    if (seekTo !== null && lastPlay) {
+      tooSoon = true;
+      return false;
     }
     // The start goes along: before a song first plays, seekToTime() only works
     // for a preview. MusicKit keeps it for the song until that has played, also
@@ -722,6 +755,10 @@ async function load() {
     started = await change;
   } catch (e) {
     songError(mine, e);
+    return;
+  }
+  if (tooSoon && mine === loads) {
+    load();
     return;
   }
   // The daemon tries a lost connection with the page stopped, and am:track says it's back. But the
@@ -834,12 +871,15 @@ async function play() {
   watchSilence();
   const start = music.play();
   starting = start;
+  lastPlay = start;
   answered = false;
   try {
     await start;
   } catch (e) {
     songError(mine, e);
     return;
+  } finally {
+    if (lastPlay === start) lastPlay = null;
   }
   // An answer to an older play() comes as soon as a newer one does.
   if (mine === loads && starting === start) answered = true;
@@ -1092,6 +1132,7 @@ window.amConfigure = async (developerToken) => {
   appliedToken = '';
   unconfigured = null;
   starting = null;
+  lastPlay = null;
   ready = false;
   ++loads;
   if (!(await musicKitLoaded())) {
@@ -1240,11 +1281,14 @@ window.amStop = () => {
   seekTo = null;
   atEnd = false;
   stopped = true;
-  if (!music || !ready) return;
-  startsOver = true;
+  // A load that waits for the last play() hasn't stopped it yet, so it's stopped here (#799). The
+  // load goes on after that play(), and leaves the song at its start.
+  const waits = waitingLoad === loads;
+  if (!music || !(ready || waits)) return;
+  if (ready) startsOver = true;
   clearTimeout(waitingCall);
   const instance = music;
-  const late = lateStarts.has(songId);
+  const late = ready && lateStarts.has(songId);
   const start = late ? starting : null;
   const stopping = limited(async () => {
     ++stops;
@@ -1263,6 +1307,8 @@ window.amStop = () => {
   // it at that spot after all.
   if (late) {
     load();
+    stopLoad = loads;
+  } else if (waits) {
     stopLoad = loads;
   }
 };

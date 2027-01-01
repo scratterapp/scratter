@@ -3656,6 +3656,8 @@ test('Stop doesn\'t wait for the start of a song before it', async () => {
     p.page.amLoad('3', '2');
     p.page.amSeek(20);
     await settle();
+    p.runTimers(5000); // the seek has waited for it long enough
+    await settle();
     music.queues.at(-1).resolve(queueOf());
     await settle();
     const { length } = music.queues;
@@ -3815,6 +3817,155 @@ test('a time change while stop() is under way doesn\'t count as the song playing
     music.stopping.resolve();
     await settle();
     assert.deepEqual([music.queues.length, music.queues.at(-1).startTime], [2, 33]);
+});
+
+// As load(), but MusicKit hasn't started it yet.
+async function loadUnheard(music) {
+    await settle();
+    music.queues.at(-1).resolve(queueOf());
+    await settle();
+}
+
+// MusicKit goes on with a play() it hadn't begun, and starts what setQueue() loads then from 0.
+test('a seek while play() is under way loads the song again only after it (#799)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    const playing = deferred();
+    music.play = () => { ++music.played; return playing.promise; };
+    p.page.amLoad('1', '1');
+    await loadUnheard(music);
+    assert.equal(music.played, 1);
+    p.page.amSeek(30);
+    p.page.amPause();
+    p.page.amPlay();
+    await settle();
+    assert.equal(music.queues.length, 1);
+    p.page.amSeek(33);
+    playing.resolve();
+    await settle();
+    assert.deepEqual([music.queues.length, music.queues[1].startTime], [2, 33]);
+    await loadUnheard(music);
+    assert.equal(music.queues.length, 2);
+    assert.equal(music.played, 2);
+});
+
+test('a play() MusicKit never answers holds a seek back for 5 seconds at most (#799)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.play = () => deferred().promise;
+    p.page.amLoad('1', '1');
+    await loadUnheard(music);
+    p.page.amSeek(30);
+    await settle();
+    assert.equal(music.queues.length, 1);
+    p.runTimers(5000);
+    await settle();
+    assert.deepEqual([music.queues.length, music.queues[1].startTime], [2, 30]);
+
+    p.page.amPause();
+    await loadUnheard(music);
+    p.page.amSeek(40); // waited for once
+    await settle();
+    assert.deepEqual([music.queues.length, music.queues[2].startTime], [3, 40]);
+});
+
+test('a seek that comes while the next song waits for its turn waits for play() too (#799)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    const playing = deferred();
+    music.play = () => playing.promise;
+    p.page.amLoad('1', '1');
+    await loadUnheard(music);
+    p.page.amLoad('2', '2');
+    await settle();
+    p.page.amLoad('3', '3'); // behind 2, which MusicKit still loads
+    await settle();
+    p.page.amSeek(30);
+    await loadUnheard(music);
+    const spots = () => music.queues.map((queue) => [queue.song, queue.startTime]);
+    assert.deepEqual(spots(), [['1', 0], ['2', 0]]); // 3 isn't loaded from 0 first
+    playing.resolve();
+    await settle();
+    assert.deepEqual(spots().at(-1), ['3', 30]);
+});
+
+test('a seek to 0 while play() is under way loads the song again once (#799)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    const playing = deferred();
+    music.play = () => playing.promise;
+    p.page.amLoad('1', '1');
+    await loadUnheard(music);
+    p.page.amLoad('2', '2');
+    p.page.amSeek(0);
+    for (let i = 0; i < 5; ++i) await settle();
+    assert.equal(music.queues.length, 1);
+    playing.resolve();
+    await settle();
+    await loadUnheard(music);
+    assert.deepEqual([music.queues.length, music.queues[1].song, music.queues[1].startTime],
+                     [2, '2', 0]);
+});
+
+test('seeks in two loads share the 5 seconds that play() gets (#799)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    music.play = () => deferred().promise;
+    p.page.amLoad('1', '1');
+    await loadUnheard(music);
+    const before = p.pending(5000);
+    p.page.amSeek(30);
+    await settle();
+    p.page.amLoad('2', '2');
+    p.page.amSeek(40);
+    await settle();
+    assert.equal(p.pending(5000), before + 1);
+    p.runTimers(5000);
+    await settle();
+    assert.deepEqual([music.queues.length, music.queues[1].song, music.queues[1].startTime],
+                     [2, '2', 40]);
+});
+
+test('Stop while a seek waits for play() stops MusicKit at once (#799)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    const playing = deferred();
+    music.play = () => playing.promise;
+    p.page.amLoad('1', '1');
+    await loadUnheard(music);
+    p.page.amSeek(30);
+    await settle();
+    const { stopped } = music;
+    p.page.amStop();
+    await settle();
+    assert.equal(music.stopped, stopped + 1);
+    assert.equal(music.queues.length, 1); // that play() would go on past it
+    playing.resolve();
+    await settle();
+    assert.deepEqual([music.queues.length, music.queues[1].startTime], [2, 0]);
+    await loadUnheard(music);
+    assert.equal(music.queues.length, 2);
+    assert.equal(p.events().at(-1), 'am:state stopped');
+});
+
+test('Next after a seek while play() is under way starts the next song at 0 (#799)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    const playing = deferred();
+    music.play = () => playing.promise;
+    p.page.amLoad('1', '1');
+    await loadUnheard(music);
+    p.page.amSeek(30);
+    await settle();
+    p.page.amStop();
+    p.page.amLoad('2', '2');
+    p.page.amPlay();
+    await settle(); // it doesn't wait for that play()
+    assert.deepEqual([music.queues.length, music.queues[1].song, music.queues[1].startTime],
+                     [2, '2', 0]);
+    playing.resolve();
+    await settle();
+    assert.equal(music.queues.length, 2);
 });
 
 test('a pause MusicKit ignored while the song was starting comes again (#798)', async () => {
