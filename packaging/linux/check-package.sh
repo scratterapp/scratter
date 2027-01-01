@@ -3,15 +3,15 @@
 #
 #     packaging/linux/check-package.sh
 #
-# The first container has only what the PKGBUILD asks for. It builds the package, checks what's in
-# it, and runs the tests of the Qt player against the same build. The second is a plain Arch that
-# installs the package, opens the window with no account, and removes the package again.
+# The first container has only what the PKGBUILD asks for while it builds the package and checks
+# what's in it. Then it runs the tests of the Qt player against the same build. The second is a
+# plain Arch that installs the package, opens the window with no account, and removes it again.
 #
 # Nothing is played, and there's no Widevine: that needs a person with an Apple ID.
 set -euo pipefail
 
 browser_tests=(test_web_view test_qt_web_view test_web_view_host test_web_view_page
-               test_daemon test_daemon_link)
+               test_daemon test_daemon_link test_sign_in_journeys)
 
 # SDL opens these while running, so nothing else notices when one is missing.
 window_libraries=(libEGL.so.1 libGL.so.1 libX11.so.6 libXcursor.so.1 libXext.so.6 libXfixes.so.3
@@ -85,6 +85,9 @@ in_build_container() {
     desktop-file-validate "pkg/scratter/usr/share/applications/scratter.desktop"
 
     step "Test the Qt player"
+    # The sign-in tests need these. CMake didn't find them before, so it has to look again.
+    pacman -S --noconfirm --noprogressbar --needed chromium nodejs
+    runuser -u builder -- cmake src/build
     runuser -u builder -- cmake --build src/build --target "${browser_tests[@]}"
     # ctest runs each case in a process of its own, which the browser's switches need. It also
     # lists the tests of programs that weren't built, so it gets the names of these.
@@ -94,9 +97,15 @@ in_build_container() {
     done > /tmp/tests
     # These are only in tests/CMakeLists.txt.
     printf '%s\n' am-ui_loads_no_qt amctl_loads_no_qt qt_web_view_ignores_environment >> /tmp/tests
+    runuser -u builder -- src/build/tests/test_sign_in_journeys --list-tests --verbosity quiet \
+        > /tmp/sign-in-tests
     runuser -u builder -- env LANG=C.UTF-8 XDG_RUNTIME_DIR="$(runuser -u builder -- mktemp -d)" \
         dbus-run-session -- ctest --test-dir src/build --tests-from-file /tmp/tests \
-        -j "$(nproc)" --timeout 120 --output-on-failure
+        -j "$(nproc)" --timeout 120 --output-on-failure --output-log /tmp/ctest.log
+    # ctest passes a test that skips, and no sign-in test may.
+    if grep -F -f /tmp/sign-in-tests /tmp/ctest.log | grep Skipped; then
+        fail "the sign-in tests above didn't run"
+    fi
 }
 
 in_plain_container() {

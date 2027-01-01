@@ -100,6 +100,7 @@ struct Daemon {
         if (!log.empty()) {
             ::posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, log.c_str(),
                                                O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            ::posix_spawn_file_actions_adddup2(&actions, STDERR_FILENO, STDOUT_FILENO);
         }
         const int spawned =
             ::posix_spawn(&pid, AM_DAEMON_PATH, &actions, nullptr, argv.data(), environ);

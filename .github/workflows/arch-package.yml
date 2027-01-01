@@ -2,8 +2,9 @@ name: Arch package
 
 # Builds the Arch package from the code here and tries it (packaging/linux/check-package.sh). It's
 # also the only job that builds the Qt player and runs its tests, since Ubuntu's Qt is too old.
-# It takes a while, so a pull request runs it only when it changes the package, the build or the
-# Qt player. Before a release, run it by hand on the commit to be tagged; the tag runs it again.
+# It takes a while, so a pull request runs it only when it changes the package, the build, the
+# Qt player or the sign-in. Before a release, run it by hand on the commit to be tagged; the tag
+# runs it again.
 on:
   push:
     tags: ["v*"]
@@ -20,16 +21,26 @@ on:
       - "src/pal/linux/qt_*"
       - "src/pal/linux/browser_*"
       - "src/client/CMakeLists.txt"
+      - "src/client/daemon_link.*"
       - "src/daemon/browser_host/**"
       - "src/daemon/browser_host/player_page.hpp"
+      - "src/daemon/keyring_errors.hpp"
+      - "src/daemon/main_daemon.cpp"
+      - "src/daemon/sign_in_sync.hpp"
+      - "src/daemon/user_token.hpp"
+      - "src/pal/linux/loopback_*"
+      - "src/pal/linux/secret_vault.cpp"
       - "tests/CMakeLists.txt"
       - "tests/daemon_process.hpp"
+      - "tests/made_up_token.hpp"
       - "tests/media_players.hpp"
       - "tests/private_bus.hpp"
+      - "tests/sign_in_browser.js"
       - "tests/test_daemon.cpp"
       - "tests/test_daemon_link.cpp"
       - "tests/test_keyring.hpp"
       - "tests/test_qt_web_view.cpp"
+      - "tests/test_sign_in_journeys.cpp"
       - "tests/test_web_view.cpp"
       - "tests/test_web_view_host.cpp"
       - "tests/test_web_view_page.cpp"
