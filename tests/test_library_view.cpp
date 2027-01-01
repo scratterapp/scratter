@@ -44,6 +44,7 @@
 #include <random>
 #include <set>
 #include <stop_token>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -6596,6 +6597,43 @@ TEST_CASE("the queue panel's Save makes a playlist of its songs (#725)", "[libra
         CHECK(scene.view.song_menu().note() ==
               "Made \xE2\x80\x9CTonight\xE2\x80\x9D, without 1 song that Apple Music no longer "
               "has. It can take a moment to show");
+    }
+    SECTION("with no answer about the last songs, it says at least how many are left out") {
+        constexpr std::size_t kAsked = am::net::kMaxSongIdsPerRequest;
+        set_queue_state(scene.state, kAsked + 2, 1, 3);
+        scene.frame();
+        std::vector<std::uint64_t> songs;
+        for (const am::common::QueueItem& item : scene.state.queue_list->items) {
+            songs.push_back(item.catalog_id);
+        }
+        REQUIRE(songs.size() == kAsked + 2);
+        const std::span<const std::uint64_t> all{songs};
+        scene.server.answer("/v1/me/storefront",
+                            {.body = R"({"data":[{"id":"us","type":"storefronts"}]})"});
+        scene.server.answer(
+            am::net::catalog_songs_request("dev", "us", all.first(kAsked), "").url,
+            {.body = R"({"data":[{"id":")" + std::to_string(songs.front()) + R"("}]})"});
+        scene.server.answer(am::net::catalog_songs_request("dev", "us", all.last(2), "").url,
+                            {.status = 500});
+        scene.server.answer(create_at, {.status = 201});
+        scene.library.load_storefront();
+        for (int i = 0; i < 500 && scene.library.state().storefront.empty(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(Scene::dialog() != nullptr);
+        scene.type("Tonight");
+        scene.press(ImGuiKey_Enter);
+        for (int i = 0; i < 500 && scene.view.song_menu().note().empty(); ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(scene.view.song_menu().note() ==
+              "Made \xE2\x80\x9CTonight\xE2\x80\x9D, without at least " +
+                  std::to_string(kAsked - 1) +
+                  " songs that Apple Music no longer has. It can take a moment to show");
     }
     SECTION("Escape makes nothing") {
         scene.click(save);
