@@ -215,9 +215,13 @@ struct CatalogSearch::Impl {
     struct Lookup {
         std::vector<std::uint64_t> ids;
         std::uint64_t store_changes = 0;
+        bool no_token = false;
     };
     std::unordered_map<net::RequestId, Lookup> lookup_requests;
     std::vector<LookedUpSong> lookup_results;
+    // Said to be not found for want of a token. They aren't in lookup_not_found.
+    std::vector<std::uint64_t> lookup_no_token;
+    bool signed_in = false;
     struct Retry {
         std::uint64_t id = 0;
         std::chrono::steady_clock::time_point due;
@@ -252,6 +256,14 @@ struct CatalogSearch::Impl {
         for (auto it = due.rbegin(); it != due.rend(); ++it) {
             lookup_wanted.push_front(*it);
             lookup_waiting.insert(*it);
+        }
+    }
+
+    // Under the lock.
+    void requeue_no_token() {
+        for (const std::uint64_t id : std::exchange(lookup_no_token, {})) {
+            lookup_wanted.push_back(id);
+            lookup_waiting.insert(id);
         }
     }
 
@@ -371,7 +383,12 @@ struct CatalogSearch::Impl {
                 }
                 token_reads.fetch_sub(1, std::memory_order_release);
                 if (!read) {
-                    const Lookup dropped = take_lookup_batch();
+                    // All of them: another round would read the keyring again.
+                    const Lookup dropped{.ids = {lookup_wanted.begin(), lookup_wanted.end()},
+                                         .store_changes = store_changes,
+                                         .no_token = true};
+                    lookup_wanted.clear();
+                    lookup_waiting.clear();
                     lock.unlock();
                     if (term) {
                         fail(search, {SearchStatus::NoToken, read.error()});
@@ -386,6 +403,7 @@ struct CatalogSearch::Impl {
                     continue;
                 }
                 token = std::move(*read);
+                requeue_no_token();
             }
             if (!http) {
                 lock.unlock();
@@ -456,7 +474,7 @@ struct CatalogSearch::Impl {
 
     // Under the lock.
     Lookup take_lookup_batch() {
-        Lookup batch{.ids = {}, .store_changes = store_changes};
+        Lookup batch{.ids = {}, .store_changes = store_changes, .no_token = false};
         while (!lookup_wanted.empty() && batch.ids.size() < net::kMaxSongIdsPerRequest) {
             batch.ids.push_back(lookup_wanted.front());
             lookup_waiting.erase(lookup_wanted.front());
@@ -492,7 +510,7 @@ struct CatalogSearch::Impl {
                         lookup_seen.erase(id);
                         continue;
                     }
-                    lookup_not_found.push_back(id);
+                    (lookup.no_token ? lookup_no_token : lookup_not_found).push_back(id);
                 }
                 lookup_results.push_back(std::move(result));
             }
@@ -838,11 +856,24 @@ void CatalogSearch::set_storefront(std::string_view storefront) {
     impl_->charts_due.reset();
     // What the last store didn't have, this one may.
     ++impl_->store_changes;
-    for (const std::uint64_t id : impl_->lookup_not_found) {
-        impl_->lookup_seen.erase(id);
+    for (auto* missing : {&impl_->lookup_not_found, &impl_->lookup_no_token}) {
+        for (const std::uint64_t id : *missing) {
+            impl_->lookup_seen.erase(id);
+        }
+        missing->clear();
     }
-    impl_->lookup_not_found.clear();
     std::erase_if(impl_->lookup_results, [](const LookedUpSong& song) { return !song.found; });
+}
+
+void CatalogSearch::follow_sign_in(bool signed_in) {
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        if (std::exchange(impl_->signed_in, signed_in) || !signed_in) {
+            return;
+        }
+        impl_->requeue_no_token();
+    }
+    impl_->work_changed.notify_one();
 }
 
 std::uint64_t CatalogSearch::store_changes() const {

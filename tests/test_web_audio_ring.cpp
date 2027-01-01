@@ -380,9 +380,11 @@ TEST_CASE("the web audio ring pokes once until the reader asks for a poke (#861)
     CHECK(memory.word(web_audio::kPokeWord) == 1);
 
     CHECK(reader->drain(got.deliver()) == 256);
+    CHECK(memory.word(web_audio::kPokeWord) == 1);
     CHECK(writer.write(128, 256));
     CHECK(writer.pokes == 1);
     reader->ask_for_poke();
+    CHECK(memory.word(web_audio::kPokeWord) == 0);
     CHECK(reader->drain(got.deliver()) == 128); // what came just before isn't left behind
     CHECK(writer.write(128, 384));
     CHECK(writer.pokes == 2);

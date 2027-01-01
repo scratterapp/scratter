@@ -3363,6 +3363,158 @@ TEST_CASE("Home lists what Apple put together, and a click plays it (#484)", "[l
     }
 }
 
+TEST_CASE("Home plays a station, once at a time (#484)", "[library][home]") {
+    using am::client::Command;
+    using am::client::CommandOutcome;
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    // A live one, which can't be played, and one that can.
+    scene.server.answer(
+        am::net::recommendations_request("dev", "usr", "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"6-b","relationships":{"contents":{"data":[)"
+                R"({"id":"ra.9","type":"stations","attributes":{"name":"Live Radio","isLive":true}},)"
+                R"({"id":"ra.1","type":"stations","attributes":{"name":"Sample Mood"}}]}}}]})"});
+    am::client::HomeView home{scene.library};
+    scene.view.set_home(&home);
+    const bool offered = GENERATE(true, false);
+    scene.state.autoplay = offered ? am::common::AutoplayState::Off
+                                   : am::common::AutoplayState::Unsupported; // an older daemon
+    REQUIRE(scene.wait_until_loaded());
+    for (int y = 0; y < 300 && !scene.view.home_open(); y += 6) {
+        scene.click({80.0f, static_cast<float>(y)});
+        scene.screen = Screen::Library;
+    }
+    REQUIRE(scene.view.home_open());
+    for (int i = 0; i < 500 && !scene.library.state().home.page; ++i) {
+        scene.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(scene.library.state().home.page);
+
+    int y = 130;
+    const auto click = [&] {
+        scene.click({size.x * 0.24f + ImGui::GetFontSize() * 5.0f, static_cast<float>(y)});
+    };
+    for (; y < 480 && home.asked_station() == 0; y += 12) {
+        click();
+    }
+    REQUIRE((home.asked_station() != 0) == offered);
+    if (!offered) {
+        return;
+    }
+    CHECK(home.asked_id() == "ra.1");
+    const auto sent = scene.wait_for_command(Command::PlayStation);
+    REQUIRE(sent);
+    CHECK(sent->id == home.asked_station());
+    CHECK(scene.library.state().item_songs.id == 0); // its songs aren't ours to fetch
+    click();
+    CHECK(home.asked_station() == sent->id); // still waiting for that one
+
+    SECTION("it plays") {
+        scene.state.station_result = am::client::CommandResult{
+            .id = sent->id, .command = Command::PlayStation, .outcome = CommandOutcome::Ok};
+    }
+    const auto fails = [&](CommandOutcome outcome, bool at_once) {
+        const am::client::CommandResult result{
+            .id = sent->id, .command = Command::PlayStation, .outcome = outcome};
+        scene.state.station_result = result;
+        scene.state.station_refused = at_once;
+        // Another command can have finished since.
+        scene.state.last_result = am::client::CommandResult{
+            .id = sent->id + 1, .command = Command::Pause, .outcome = CommandOutcome::Ok};
+    };
+    static std::string drawn;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* words) {
+        drawn = words;
+    };
+    const auto says = [&scene](std::string_view words) {
+        drawn.clear();
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        ImGui::LogToClipboard();
+        scene.view.draw(scene.fonts, scene.state, scene.telemetry, *scene.link, {}, scene.screen);
+        ImGui::LogFinish();
+        ImGui::Render();
+        CHECK(drawn.find("Refresh") != std::string::npos);
+        return drawn.find(words) != std::string::npos;
+    };
+    constexpr std::string_view kProblem = "\xE2\x80\x9CSample Mood\xE2\x80\x9D: ";
+    SECTION("no songs are said to be missing") {
+        fails(CommandOutcome::Failed, false);
+        CHECK(says(std::string{kProblem} + "couldn't load its songs right now"));
+    }
+    SECTION("the daemon can't ask") {
+        fails(CommandOutcome::Failed, true);
+        CHECK(says(std::string{kProblem} + "Couldn't play the station: "));
+    }
+    SECTION("a daemon that can't play songs") {
+        fails(CommandOutcome::NotSupported, true);
+        CHECK(says(std::string{kProblem} + "Couldn't play the station: this daemon was built"));
+    }
+    SECTION("the daemon never says") {
+        fails(CommandOutcome::TimedOut, false);
+        CHECK(says("Couldn't play the station: the daemon didn't answer in time"));
+    }
+    SECTION("signing out takes the message away") {
+        fails(CommandOutcome::Failed, false);
+        CHECK(says(kProblem));
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        scene.state.auth = am::common::AuthState::SignedIn;
+        for (int i = 0; i < 500 && !scene.library.state().home.page; ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK_FALSE(says(kProblem));
+    }
+    SECTION("the daemon goes away meanwhile") {
+        fails(CommandOutcome::ConnectionLost, false);
+        CHECK(says("Couldn't play the station: the connection dropped"));
+    }
+    SECTION("a playlist was played meanwhile") {
+        // The lowest one in the side bar has no songs.
+        for (int at = 300; at > 0 && !scene.view.asked_queue_request(); at -= 12) {
+            scene.click({80.0f, static_cast<float>(at)});
+            scene.screen = Screen::Library;
+            for (int row = 180; row < 480 && !scene.view.home_open() &&
+                                !scene.view.asked_queue_request() && scene.wait_until_loaded();
+                 row += 32) {
+                scene.double_click({500.0f, static_cast<float>(row)});
+            }
+        }
+        REQUIRE_FALSE(scene.view.home_open());
+        REQUIRE(scene.view.asked_queue_request());
+        fails(CommandOutcome::Failed, false);
+        for (int at = 0; at < 300 && !scene.view.home_open(); at += 6) {
+            scene.click({80.0f, static_cast<float>(at)});
+            scene.screen = Screen::Library;
+        }
+        REQUIRE(scene.view.home_open());
+        CHECK_FALSE(says(kProblem));
+        return;
+    }
+    SECTION("signed out meanwhile") {
+        scene.state.auth = am::common::AuthState::SignedOut;
+        SECTION("here") { scene.frame(); }
+        SECTION("from Now playing") { scene.follow_only(); }
+        fails(CommandOutcome::Failed, false);
+        scene.state.auth = am::common::AuthState::SignedIn;
+        for (int i = 0; i < 500 && !scene.library.state().home.page; ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK_FALSE(says(kProblem));
+    }
+    scene.frame();
+    for (y = 130; y < 480 && home.asked_station() == sent->id; y += 12) {
+        click();
+    }
+    CHECK(home.asked_station() > sent->id);
+}
+
 TEST_CASE("Home shows what was played last first, and only once (#680)", "[library][home]") {
     const ImVec2 size{960.0f, 600.0f};
     const Headless imgui{size};

@@ -150,6 +150,10 @@ class CatalogSearch {
     void set_storefront(std::string_view storefront);
     [[nodiscard]] std::uint64_t store_changes() const;
 
+    // Safe to call every frame. When it turns true, the names that were missing for want of a
+    // token are looked up once more (#898).
+    void follow_sign_in(bool signed_in);
+
     [[nodiscard]] SearchState state() const;
 
     // Cached and rate-limited; safe to call every frame.

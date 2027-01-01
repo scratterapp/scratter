@@ -242,6 +242,9 @@ inline std::string command_failure_text(const CommandResult& result,
     case Command::SetEqualizer:
         verb = "set the equalizer";
         break;
+    case Command::PlayStation:
+        verb = "play the station";
+        break;
     case Command::Quit:
         verb = "quit";
         break;
@@ -267,7 +270,7 @@ inline std::string command_failure_text(const CommandResult& result,
               : result.command == Command::ReplaceQueue || result.command == Command::AppendQueue ||
                       result.command == Command::PlayNext ||
                       result.command == Command::PlayFromQueue || result.command == Command::Next ||
-                      result.command == Command::Previous
+                      result.command == Command::Previous || result.command == Command::PlayStation
                   ? "this daemon was built without a web view, so it can't play Apple Music songs"
               : result.command == Command::Seek ? "the tone has no length to seek in"
               : result.command == Command::SignIn
@@ -284,7 +287,8 @@ inline std::string command_failure_text(const CommandResult& result,
         if (const std::string_view help = browser_help(browser);
             !help.empty() &&
             (result.command == Command::LoadTrack || result.command == Command::ReplaceQueue ||
-             result.command == Command::Next || result.command == Command::Previous)) {
+             result.command == Command::Next || result.command == Command::Previous ||
+             result.command == Command::PlayStation)) {
             return std::string{"Couldn't "} + verb + ": " + std::string{help};
         }
         why =
@@ -310,7 +314,8 @@ inline std::string command_failure_text(const CommandResult& result,
                       ? "the daemon is still reading the keyring, or there's no keyring"
                   : result.command == Command::LoadTrack ||
                           result.command == Command::ReplaceQueue ||
-                          result.command == Command::Next || result.command == Command::Previous
+                          result.command == Command::Next || result.command == Command::Previous ||
+                          result.command == Command::PlayStation
                       ? "the daemon couldn't start its browser"
                       : "the daemon tried and it went wrong";
         break;

@@ -124,7 +124,7 @@ under a sanitizer its code and ours must come from the same compiler.
 
 ## Playing songs on Linux
 
-`AM_WITH_QTWEBENGINE` builds the daemon on the system's QtWebEngine (6.7 or newer, #426).
+`AM_WITH_QTWEBENGINE` builds the daemon on the system's QtWebEngine (6.8 or newer, #426).
 It's off by default, and without it the daemon only plays its test tone. It uses the system's FFmpeg for AAC and the Widevine already installed on
 the system; without Widevine only previews play. Keep Widevine
 updated: Google revokes old versions every few months, and a revoked one gets no
@@ -199,7 +199,8 @@ The "Desktop development with C++" workload brings MSVC and a Windows 10/11 SDK
 WASAPI, DPAPI, Named Pipes, IOCP, DirectX 11 and C++/WinRT (SMTC) all ship with the
 Windows SDK. CMake fetches SDL3 and ImGui itself, as on Linux, and libcurl too
 (`src/net/CMakeLists.txt`): Windows has no system copy, so it's built with Schannel,
-Windows' own TLS, and uses the Windows certificate store. nghttp2 is built with it, for HTTP/2. CMake also
+Windows' own TLS, and uses the Windows certificate store. nghttp2 is built with it, for HTTP/2,
+and zlib, for gzip answers. CMake also
 downloads the WebView2 SDK from NuGet (`cmake/WebView2.cmake`); the WebView2 runtime
 itself is the one Windows already has.
 

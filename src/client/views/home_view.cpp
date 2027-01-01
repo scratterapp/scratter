@@ -1,5 +1,6 @@
 #include "client/views/home_view.hpp"
 
+#include "client/now_playing_text.hpp"
 #include "client/song_filter.hpp"
 #include "client/views/cover_art.hpp"
 #include "client/views/cover_tile.hpp"
@@ -30,20 +31,53 @@ constexpr std::string_view kRecentTitle = "Recently played";
 // of the page, whose tiles must keep their ids.
 constexpr std::size_t kRecentTiles = 1000;
 
+// A live station (Apple Music 1) is a stream, which the daemon can't play.
+bool can_play(const net::HomeItem& item, bool plays_stations) {
+    return has_item_songs(item) || (plays_stations && item.kind == net::HomeItemKind::Station &&
+                                    !item.is_live && common::is_station_id(item.id));
+}
+
 // Apple's own recommendations may have the group too, further down.
-bool shows_recent(const net::Recommendation& group) {
+bool shows_recent(const net::Recommendation& group, bool plays_stations) {
     return plain_letters(group.title) == plain_letters(kRecentTitle) &&
-           std::ranges::any_of(group.items, has_item_songs);
+           std::ranges::any_of(group.items, [plays_stations](const net::HomeItem& item) {
+               return can_play(item, plays_stations);
+           });
 }
 
 } // namespace
 
-void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu) {
+void HomeView::follow_station(const DaemonState& state) {
+    // A newer one's answer means this one's went by unseen.
+    if (station_ == 0 || !state.station_result || state.station_result->id < station_) {
+        return;
+    }
+    const RequestId asked = std::exchange(station_, 0);
+    const CommandResult& result = *state.station_result;
+    if (result.id != asked) {
+        return;
+    }
+    if (result.outcome == CommandOutcome::Ok) {
+        refresh_at_ = std::chrono::steady_clock::now() + refresh_after_play_;
+        return;
+    }
+    player_.refuse(player_.name(),
+                   result.outcome == CommandOutcome::Failed && !state.station_refused
+                       ? "couldn't load its songs right now"
+                       : command_failure_text(result));
+}
+
+void HomeView::draw(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
+                    std::string_view problem, SongMenu& menu) {
     using namespace palette;
+    follow_station(state);
     library_.load_home();
     const HomeState home = library_.state().home;
+    // A daemon from before autoplay hangs up on a PlayStationReq. So does one with autoplay but
+    // without stations, which isn't looked for: the two programs are installed together.
+    const bool plays_stations = state.autoplay != common::AutoplayState::Unsupported;
     if (layout() == Layout::Sleeve) {
-        draw_sleeve(fonts, home, problem, menu);
+        draw_sleeve(fonts, home, plays_stations, link, problem, menu);
         return;
     }
     const float em = ImGui::GetFontSize();
@@ -56,11 +90,14 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu
         return;
     }
 
+    const auto shown = [plays_stations](const net::HomeItem& item) {
+        return can_play(item, plays_stations);
+    };
     const CoverGrid grid = CoverGrid::fit();
     bool any = false;
     const auto draw_group = [&](std::string_view title, std::span<const net::HomeItem> items,
                                 std::size_t& which) {
-        if (std::ranges::none_of(items, has_item_songs)) {
+        if (std::ranges::none_of(items, shown)) {
             return;
         }
         any = true;
@@ -71,37 +108,37 @@ void HomeView::draw(const Fonts& fonts, std::string_view problem, SongMenu& menu
         ImGui::Dummy({0.0f, em * 0.2f});
         int column = 0;
         for (const net::HomeItem& item : items) {
-            if (!has_item_songs(item)) {
+            if (!shown(item)) {
                 continue;
             }
             if (column != 0) {
                 ImGui::SameLine(0.0f, grid.gap);
             }
-            const bool waiting = player_.waiting_for(item.id);
-            if (cover_tile(item, which++, grid, waiting, covers_, menu, library_)) {
-                ask(item);
+            if (cover_tile(item, which++, grid, waiting_for(item), covers_, menu, library_)) {
+                ask(item, link);
             }
             column = (column + 1) % grid.columns;
         }
     };
-    const bool recent_first =
-        home.recent && std::ranges::any_of(home.recent->items, has_item_songs);
+    const bool recent_first = home.recent && std::ranges::any_of(home.recent->items, shown);
     if (recent_first) {
         std::size_t which = kRecentTiles;
         draw_group(kRecentTitle, home.recent->items, which);
     }
     std::size_t which = 0;
     for (const net::Recommendation& group : home.page->groups) {
-        if (recent_first && shows_recent(group)) {
+        if (recent_first && shows_recent(group, plays_stations)) {
             // Its tiles still count: the ids after them must not change when
             // the row above comes late.
-            which += static_cast<std::size_t>(std::ranges::count_if(group.items, has_item_songs));
+            which += static_cast<std::size_t>(std::ranges::count_if(group.items, shown));
             continue;
         }
         draw_group(group.title.empty() ? "For you" : group.title, group.items, which);
     }
-    ImGui::Dummy({0.0f, em * 1.0f});
-    text(any ? "Stations aren't shown yet." : "Nothing to show yet.", kTextDim);
+    if (!any) {
+        ImGui::Dummy({0.0f, em * 1.0f});
+        text("Nothing to show yet.", kTextDim);
+    }
 }
 
 void HomeView::draw_status(const HomeState& home, std::string_view problem) {
@@ -130,14 +167,26 @@ void HomeView::draw_status(const HomeState& home, std::string_view problem) {
     }
 }
 
-void HomeView::ask(const net::HomeItem& item) {
-    if (!player_.waiting_for(item.id)) {
+bool HomeView::waiting_for(const net::HomeItem& item) const {
+    return player_.waiting_for(item.id) || (station_ != 0 && player_.id() == item.id);
+}
+
+void HomeView::ask(const net::HomeItem& item, DaemonLink& link) {
+    if (waiting_for(item)) {
+        return;
+    }
+    if (item.kind == net::HomeItemKind::Station) {
+        player_.sent(item.id, item_name(item));
+        last_station_ = link.play_station(item.id);
+        station_ = last_station_;
+    } else {
+        station_ = 0;
         player_.ask(item.href, item.id, item_name(item));
     }
 }
 
-void HomeView::draw_sleeve(const Fonts& fonts, const HomeState& home, std::string_view problem,
-                           SongMenu& menu) {
+void HomeView::draw_sleeve(const Fonts& fonts, const HomeState& home, bool plays_stations,
+                           DaemonLink& link, std::string_view problem, SongMenu& menu) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     if (!home.page) {
@@ -159,7 +208,7 @@ void HomeView::draw_sleeve(const Fonts& fonts, const HomeState& home, std::strin
                          std::size_t first_tile) {
         Shelf shelf{.title = title, .items = {}, .first_tile = first_tile};
         for (const net::HomeItem& item : items) {
-            if (has_item_songs(item)) {
+            if (can_play(item, plays_stations)) {
                 shelf.items.push_back(&item);
             }
         }
@@ -173,7 +222,7 @@ void HomeView::draw_sleeve(const Fonts& fonts, const HomeState& home, std::strin
     const bool has_recent = !shelves.empty();
     std::size_t tile = 0;
     for (const net::Recommendation& group : home.page->groups) {
-        if (!has_recent || !shows_recent(group)) {
+        if (!has_recent || !shows_recent(group, plays_stations)) {
             add(group.title.empty() ? "For you" : group.title, group.items, tile);
         }
         tile += group.items.size();
@@ -182,35 +231,42 @@ void HomeView::draw_sleeve(const Fonts& fonts, const HomeState& home, std::strin
     if (!shelves.empty()) {
         // The first one is large, so it's not in its row as well.
         std::vector<const net::HomeItem*>& first = shelves.front().items;
-        draw_hero(fonts, *first.front(), menu);
+        draw_hero(fonts, *first.front(), link, menu);
         first.erase(first.begin());
         ++shelves.front().first_tile;
     }
     for (const Shelf& shelf : shelves) {
         if (!shelf.items.empty()) {
-            draw_shelf(fonts, shelf.title, shelf.items, shelf.first_tile, menu);
+            draw_shelf(fonts, shelf.title, shelf.items, shelf.first_tile, link, menu);
         }
     }
     ImGui::Dummy({0.0f, em * 1.0f});
-    text(shelves.empty() ? "Nothing to show yet." : "Stations aren't shown yet.", kTextDim);
-    ImGui::Dummy({0.0f, em * 0.3f});
+    if (shelves.empty()) {
+        text("Nothing to show yet.", kTextDim);
+        ImGui::Dummy({0.0f, em * 0.3f});
+    }
     draw_status(home, problem);
 }
 
-void HomeView::draw_hero(const Fonts& fonts, const net::HomeItem& item, SongMenu& menu) {
+void HomeView::draw_hero(const Fonts& fonts, const net::HomeItem& item, DaemonLink& link,
+                         SongMenu& menu) {
     using namespace palette;
     const float em = ImGui::GetFontSize();
     const ImVec2 at = ImGui::GetCursorScreenPos();
     const float room = ImGui::GetContentRegionAvail().x;
     const float side = std::clamp(room * 0.24f, em * 7.0f, em * 12.0f);
-    const bool waiting = player_.waiting_for(item.id);
+    const bool waiting = waiting_for(item);
+    // A station's songs aren't known before it plays.
+    const bool has_songs = item.kind != net::HomeItemKind::Station;
     const std::string_view name = item_name(item);
 
     ImGui::PushID("hero");
     if (ImGui::InvisibleButton("##cover", {side, side}, ImGuiButtonFlags_EnableNav)) {
-        ask(item);
+        ask(item, link);
     }
-    menu.draw_item(item, name, true, library_);
+    if (has_songs) {
+        menu.draw_item(item, name, true, library_);
+    }
     ImDrawList& draw = *ImGui::GetWindowDrawList();
     draw_cover(draw, at, side, 0, covers_, item.artwork.url_template, item.artwork.width);
 
@@ -238,11 +294,13 @@ void HomeView::draw_hero(const Fonts& fonts, const net::HomeItem& item, SongMenu
 
     ImGui::SetCursorScreenPos({text_x, chips_y});
     if (chip("Play", true)) {
-        ask(item);
+        ask(item, link);
     }
-    ImGui::SameLine(0.0f, em * 0.5f);
-    if (chip("Show songs", false)) {
-        menu.show_songs(item, name);
+    if (has_songs) {
+        ImGui::SameLine(0.0f, em * 0.5f);
+        if (chip("Show songs", false)) {
+            menu.show_songs(item, name);
+        }
     }
     ImGui::PopID();
     ImGui::SetCursorScreenPos({at.x, at.y + side});
@@ -251,7 +309,7 @@ void HomeView::draw_hero(const Fonts& fonts, const net::HomeItem& item, SongMenu
 
 void HomeView::draw_shelf(const Fonts& fonts, std::string_view title,
                           std::span<const net::HomeItem* const> items, std::size_t first_tile,
-                          SongMenu& menu) {
+                          DaemonLink& link, SongMenu& menu) {
     const float em = ImGui::GetFontSize();
     const CoverGrid grid = CoverGrid::fit();
     const auto columns = static_cast<std::size_t>(grid.columns);
@@ -293,9 +351,8 @@ void HomeView::draw_shelf(const Fonts& fonts, std::string_view title,
             ImGui::SameLine(0.0f, grid.gap);
         }
         const net::HomeItem& item = *items[i];
-        if (cover_tile(item, first_tile + i, grid, player_.waiting_for(item.id), covers_, menu,
-                       library_)) {
-            ask(item);
+        if (cover_tile(item, first_tile + i, grid, waiting_for(item), covers_, menu, library_)) {
+            ask(item, link);
         }
     }
 }

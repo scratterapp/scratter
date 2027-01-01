@@ -17,6 +17,8 @@
 //   - The window only shows our own pages. A page can't take it anywhere else,
 //     and can't fetch or frame another of ours: only navigate() opens them.
 //   - Every popup is refused, without asking allow_popup().
+//   - Every permission the page asks for is refused. So is every download, which
+//     Qt does by itself for as long as nothing accepts one.
 //   - Nothing is kept on disk (user_data_dir isn't used), so the browser
 //     forgets everything when the daemon stops.
 //   - on_process_gone() never says Browser: the browser is this process.
@@ -38,6 +40,7 @@
 #include <QString>
 #include <QUrl>
 #include <QWebEnginePage>
+#include <QWebEnginePermission>
 #include <QWebEngineProfile>
 #include <QWebEngineScript>
 #include <QWebEngineScriptCollection>
@@ -242,6 +245,10 @@ class Browser {
         // createWindow() refuses them too, but only this has window.open() say so.
         page_.settings()->setAttribute(QWebEngineSettings::JavascriptCanOpenWindows, false);
         page_.settings()->setAttribute(QWebEngineSettings::DnsPrefetchEnabled, false);
+        // Nobody can see the page to answer it, so each permission it asks for is
+        // refused. Left unanswered, the request waits for ever.
+        QObject::connect(&page_, &QWebEnginePage::permissionRequested, &page_,
+                         [](const QWebEnginePermission& permission) { permission.deny(); });
         QObject::connect(&page_, &QWebEnginePage::renderProcessTerminated, &page_,
                          [this](QWebEnginePage::RenderProcessTerminationStatus status, int code) {
                              renderer_gone(status, code);

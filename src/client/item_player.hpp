@@ -75,7 +75,10 @@ class ItemPlayer {
         return Play{.id = id_, .name = name_, .queue = std::move(queue)};
     }
 
-    void forget() { asked_ = 0; }
+    void forget() {
+        asked_ = 0;
+        problem_.clear();
+    }
 
     [[nodiscard]] bool waiting() const { return asked_ != 0; }
     [[nodiscard]] bool waiting_for(std::string_view id) const { return asked_ != 0 && id_ == id; }

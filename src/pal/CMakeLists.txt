@@ -18,7 +18,7 @@ if(LINUX)
         linux/loopback_listener.cpp
         linux/process_launch.cpp
         linux/daemon_launch.cpp
-        linux/login_start_none.cpp
+        linux/login_start.cpp
         linux/tray_icon_none.cpp
         linux/crash_dumps.cpp
         linux/settings_files.cpp
@@ -62,8 +62,8 @@ if(AM_WITH_QTWEBENGINE)
     target_compile_definitions(am_pal PRIVATE AM_WITH_QTWEBENGINE) # pipewire_sink.cpp
     # The web view, apart from am_pal so only the daemon loads QtWebEngine, and
     # am-ui and the tools start without it.
-    # 6.7 is the first whose scheme handlers can read a request's body.
-    find_package(Qt6 6.7 REQUIRED COMPONENTS WebEngineCore)
+    # 6.8 is the first that asks about all of a page's permissions in one place.
+    find_package(Qt6 6.8 REQUIRED COMPONENTS WebEngineCore)
     add_library(am_pal_qt STATIC linux/qt_web_view.cpp)
     target_link_libraries(am_pal_qt PUBLIC am_pal PRIVATE Qt6::WebEngineCore)
     # It asks allows() about a redirect only once that's on its way, so the

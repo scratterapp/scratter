@@ -514,6 +514,49 @@ TEST_CASE("Home starts with what was played last, and its rows page sideways (#8
     }
 }
 
+TEST_CASE("Home in Sleeve plays stations too, the large one and the ones in rows (#484)",
+          "[library][sleeve][home]") {
+    const Sleeve imgui{kUsual};
+    Scene scene;
+    // The live one can't be played, so it's not there.
+    scene.server.answer(
+        am::net::recently_played_request("dev", "usr", "").url,
+        am::test::Answer{
+            .body =
+                R"({"data":[{"id":"ra.9","type":"stations","attributes":{"name":"Live","isLive":true}},)"
+                R"({"id":"ra.1","type":"stations","attributes":{"name":"Mood"}},)"
+                R"({"id":"ra.2","type":"stations","attributes":{"name":"Focus"}}]})"});
+    const bool offered = GENERATE(true, false);
+    CAPTURE(offered);
+    scene.state.autoplay = offered ? am::common::AutoplayState::Off
+                                   : am::common::AutoplayState::Unsupported; // an older daemon
+    REQUIRE(scene.wait_until_loaded());
+    scene.press(ImGuiKey_1, {ImGuiMod_Ctrl});
+    REQUIRE(scene.wait_for([&] {
+        const auto state = scene.library.state().home;
+        return state.page && state.recent;
+    }));
+    const float em = ImGui::GetFontSize();
+    const ImVec2 hero{em * 5.0f, em * 7.0f};
+
+    if (!offered) {
+        scene.click(hero);
+        CHECK(scene.home.asked_id() == "pl.1");
+        CHECK(scene.home.asked_station() == 0);
+        return;
+    }
+    scene.click(hero, ImGuiMouseButton_Right);
+    CHECK(ImGui::GetCurrentContext()->OpenPopupStack.empty()); // no songs to add or show
+    scene.click(hero);
+    CHECK(scene.home.asked_id() == "ra.1");
+    const auto asked = scene.home.asked_station();
+    CHECK(asked != 0);
+    scene.click({em * 5.0f, em * 24.0f});
+    CHECK(scene.home.asked_id() == "ra.2");
+    CHECK(scene.home.asked_station() > asked);
+    CHECK(scene.library.state().item_songs.id == 0);
+}
+
 TEST_CASE("signed out, every page of the library asks to sign in (#839)", "[library][sleeve]") {
     const Sleeve imgui{kUsual};
     Scene scene;

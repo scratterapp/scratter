@@ -165,6 +165,9 @@ void LibraryView::set_queue_open(bool open) {
 
 void LibraryView::follow(const DaemonState& state) {
     song_menu_.follow(state);
+    if (home_ != nullptr && state.has_auth && state.auth != AuthState::SignedIn) {
+        home_->forget_play(); // or its station's answer would show at the next sign-in
+    }
     // A new daemon connection: any queue feedback from before it no longer applies.
     if (state.connection_count != seen_connection_) {
         seen_connection_ = state.connection_count;
@@ -476,7 +479,11 @@ void LibraryView::draw_middle(const Fonts& fonts, const DaemonState& state, Libr
     const bool artist_was_open = search_ != nullptr && search_->artist_open();
     item_page_ = item_page_ && signed_in && page_was_open;
     if (home_open_ && !item_page_ && home_ != nullptr && signed_in) {
-        home_->draw(fonts, refused(home_->asked_id()), song_menu_);
+        const RequestId before = home_->asked_station();
+        home_->draw(fonts, state, link, refused(home_->asked_id()), song_menu_);
+        if (search_ != nullptr && home_->asked_station() != before) {
+            search_->forget_play(); // the station plays instead
+        }
     } else if ((albums_open_ || item_page_) && albums_ != nullptr && signed_in) {
         if (layout() == Layout::Sleeve && !item_page_ && !page_was_open) {
             draw_library_chips(state, lib);

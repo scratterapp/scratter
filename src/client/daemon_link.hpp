@@ -49,6 +49,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -63,6 +64,9 @@ struct DaemonLinkOptions {
     // A command sent after the HelloAck isn't given up on before this long
     // has passed since the HelloAck. After that, reply_timeout alone.
     std::chrono::milliseconds first_reply_timeout{10000};
+    // How long a station's songs may take. The daemon gives up after 60 seconds and says so, so
+    // this only ends the wait for one that never does.
+    std::chrono::milliseconds station_timeout{75000};
 };
 
 class DaemonLink {
@@ -124,6 +128,11 @@ class DaemonLink {
     // has it; DaemonState::autoplay follows. Not while that's Unsupported: a daemon from before it
     // drops the connection.
     RequestId set_autoplay(bool on);
+    // Plays an Apple Music station, "ra.1441164595" (#484). Ok once the daemon is asking for its
+    // songs; DaemonState::station_result says how that ended: Ok once it plays, or once something
+    // pressed later called it off. Until then the queue stays. Not while DaemonState::autoplay is
+    // Unsupported, as for set_autoplay().
+    RequestId play_station(std::string_view station_id);
     // Sets all of the equalizer (#422). Ok once the daemon has it;
     // DaemonState::equalizer follows. Only when has_equalizer: a daemon from
     // before it drops the connection.

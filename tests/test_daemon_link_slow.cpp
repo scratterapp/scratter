@@ -20,6 +20,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <latch>
 #include <memory>
 #include <optional>
 #include <span>
@@ -81,7 +82,9 @@ am::common::FrameHeader header(Opcode opcode) {
 
 // Answers the hello, says the queue has a revision, and then blocks its event
 // loop for `stall`, as the real one does while the browser starts. After that
-// it answers a request for the queue, and acknowledges a pause unless it's `hung`.
+// it answers a request for the queue, and acknowledges a pause unless it's `hung`. Station ra.good
+// has songs, ra.empty hasn't, it can't play ra.no, never says how ra.silent ended,
+// never answers ra.lost, and ends ra.late only after refusing ra.no.
 struct SlowDaemon {
     Reactor reactor;
     std::chrono::milliseconds stall;
@@ -94,8 +97,14 @@ struct SlowDaemon {
     std::atomic<bool> quit_after_first_hello = false;
     std::atomic<bool> quit_before_later_hellos = false;
     int hellos = 0;
+    std::optional<am::common::FrameHeader> late; // the ra.late request, until it's answered
+    std::atomic<int> pauses = 0;                 // PauseReqs received, over every connection
+    std::atomic<int> plays = 0;
     std::atomic<bool> sends_address = true; // for a sign-in, which otherwise ends without one
-    std::atomic<int> pauses = 0;            // PauseReqs received, over every connection
+    // When set, the next hello is answered with a QuitEvent and a close. `closed` says it's done.
+    enum class Leaves : std::uint8_t { No, HelloRead, HelloUnread };
+    std::atomic<Leaves> leaves = Leaves::No;
+    std::latch closed{1};
 
     SlowDaemon(Reactor r, std::chrono::milliseconds s, bool h)
         : reactor(std::move(r)), stall(s), hung(h) {}
@@ -134,7 +143,29 @@ struct SlowDaemon {
         }
     }
 
+    void quit_and_close(IpcChannel* channel, Leaves how) {
+        if (how == Leaves::HelloRead) {
+            (void)channel->receive(buffer);
+        }
+        (void)channel->send(am::common::encode_message(
+            header(Opcode::HelloAck),
+            am::common::HelloBody{.name = am::common::make_peer_name("fake")}));
+        if (how == Leaves::HelloRead) {
+            // The window asks for the queue, and so sends to a daemon that's gone.
+            (void)channel->send(am::common::encode_message(
+                header(Opcode::QueueChangedEvent),
+                am::common::QueueStatusBody{.count = 0, .revision = 5, .reserved = {}}));
+        }
+        (void)channel->send(am::common::encode_header(header(Opcode::QuitEvent)));
+        std::erase_if(clients, [&](const auto& c) { return c.get() == channel; });
+        closed.count_down();
+    }
+
     void read(IpcChannel* channel) {
+        if (const Leaves how = leaves.exchange(Leaves::No); how != Leaves::No) {
+            quit_and_close(channel, how);
+            return;
+        }
         for (;;) {
             auto r = channel->receive(buffer);
             if (!r || r->status == IoStatus::PeerClosed) {
@@ -197,7 +228,42 @@ struct SlowDaemon {
             if (!hung) {
                 acknowledge(channel, request->seq_id, Opcode::PauseReq);
             }
+        } else if (request->opcode == Opcode::PlayReq) {
+            ++plays;
+            acknowledge(channel, request->seq_id, Opcode::PlayReq);
+        } else if (request->opcode == Opcode::PlayStationReq) {
+            const auto body = am::common::decode_body<am::common::PlayStationBody>(
+                frame.subspan(am::common::kFrameHeaderBytes));
+            const std::string id{body ? am::common::station_id(*body) : std::string_view{}};
+            using am::common::CommandStatus;
+            if (id == "ra.lost") {
+                return;
+            }
+            if (id == "ra.late") {
+                late = *request;
+            }
+            if (id == "ra.no") {
+                say(channel, Opcode::CommandNak, *request, CommandStatus::NotSupported);
+                if (late) {
+                    say(channel, Opcode::StationResultEvent, *late, CommandStatus::Ok);
+                }
+                return;
+            }
+            acknowledge(channel, request->seq_id, Opcode::PlayStationReq);
+            if (id != "ra.silent" && id != "ra.late") {
+                say(channel, Opcode::StationResultEvent, *request,
+                    id == "ra.good" ? CommandStatus::Ok : CommandStatus::Failed);
+            }
         }
+    }
+
+    static void say(IpcChannel* channel, Opcode opcode, const am::common::FrameHeader& request,
+                    am::common::CommandStatus status) {
+        (void)channel->send(am::common::encode_message(
+            header(opcode), am::common::CommandResultBody{.request_seq_id = request.seq_id,
+                                                          .request_opcode = request.opcode,
+                                                          .status = status,
+                                                          .reserved = {}}));
     }
 
     static void say_auth(IpcChannel* channel, am::common::AuthState state) {
@@ -286,6 +352,110 @@ TEST_CASE("a just-connected daemon that never answers is still given up on", "[d
     CHECK(daemon->pauses.load() == 1);
 }
 
+TEST_CASE("the window's link plays a station and hears how it ended (#484)", "[daemon_link]") {
+    const RuntimeDir dir;
+    const std::string name = unique_name();
+    auto daemon = SlowDaemon::start(name, 0ms, false);
+    auto link = DaemonLink::start(
+        {.name = name, .retry_interval = 100ms, .reply_timeout = 5s, .first_reply_timeout = 20s},
+        {});
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(wait_for(l, connected));
+    const auto ended = [&l](RequestId id) {
+        std::optional<CommandOutcome> outcome;
+        wait_for(l, [&](const DaemonState& s) {
+            if (s.station_result && s.station_result->id == id) {
+                outcome = s.station_result->outcome;
+            }
+            return outcome.has_value();
+        });
+        return outcome;
+    };
+
+    CHECK(ended(l.play_station("ra.good")) == CommandOutcome::Ok);
+    // Nothing was playing, so it's told to.
+    CHECK(wait_for(l, [&](const DaemonState&) { return daemon->plays.load() == 1; }));
+    CHECK(ended(l.play_station("ra.empty")) == CommandOutcome::Failed);
+    CHECK_FALSE(l.state().station_refused); // Apple was asked
+    CHECK(ended(l.play_station("ra.no")) == CommandOutcome::NotSupported);
+    CHECK(l.state().station_refused);
+    CHECK(ended(l.play_station("not a station")) == CommandOutcome::BadRequest);
+
+    const RequestId last = l.play_station("ra.silent");
+    CHECK(outcome_of(l, last) == CommandOutcome::Ok); // only that it's asking
+    CHECK(l.state().station_result->id < last);
+    CHECK(daemon->plays.load() == 1);
+    daemon.reset();
+    CHECK(ended(last) == CommandOutcome::ConnectionLost);
+    CHECK(wait_for(l, [](const DaemonState& s) { return !connected(s); }));
+    CHECK(ended(l.play_station("ra.good")) == CommandOutcome::NotConnected);
+}
+
+TEST_CASE("a station the daemon never says anything about is given up on (#484)", "[daemon_link]") {
+    const RuntimeDir dir;
+    const std::string name = unique_name();
+    auto daemon = SlowDaemon::start(name, 0ms, false);
+    auto link = DaemonLink::start({.name = name,
+                                   .retry_interval = 100ms,
+                                   .reply_timeout = 5s,
+                                   .first_reply_timeout = 20s,
+                                   .station_timeout = 300ms},
+                                  {});
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(wait_for(l, connected));
+
+    const auto sent = Clock::now();
+    const RequestId id = l.play_station("ra.silent");
+    REQUIRE(wait_for(
+        l, [id](const DaemonState& s) { return s.station_result && s.station_result->id == id; }));
+    CHECK(Clock::now() - sent >= 300ms);
+    CHECK(l.state().station_result->outcome == CommandOutcome::TimedOut);
+    CHECK_FALSE(l.state().station_refused);
+    // The connection is fine.
+    CHECK(outcome_of(l, l.pause()) == CommandOutcome::Ok);
+    CHECK(l.state().connection_count == 1);
+}
+
+TEST_CASE("an older station's end never hides a newer one's (#484)", "[daemon_link]") {
+    const RuntimeDir dir;
+    const std::string name = unique_name();
+    auto daemon = SlowDaemon::start(name, 0ms, false);
+    auto link = DaemonLink::start(
+        {.name = name, .retry_interval = 100ms, .reply_timeout = 5s, .first_reply_timeout = 20s},
+        {});
+    REQUIRE(link.has_value());
+    DaemonLink& l = **link;
+    REQUIRE(wait_for(l, connected));
+
+    SECTION("the connection drops with one being fetched and one not acknowledged yet") {
+        const RequestId fetched = l.play_station("ra.silent");
+        CHECK(outcome_of(l, fetched) == CommandOutcome::Ok);
+        const RequestId newest = l.play_station("ra.lost");
+        // Sent by the time a later command is answered.
+        CHECK(outcome_of(l, l.pause()) == CommandOutcome::Ok);
+        daemon.reset();
+        CHECK(wait_for(l, [](const DaemonState& s) { return !connected(s); }));
+        const DaemonState s = l.state();
+        REQUIRE(s.station_result.has_value());
+        CHECK(s.station_result->id == newest);
+        CHECK(s.station_result->outcome == CommandOutcome::ConnectionLost);
+    }
+    SECTION("the older one's songs come just after the newer one was refused") {
+        const RequestId older = l.play_station("ra.late");
+        CHECK(outcome_of(l, older) == CommandOutcome::Ok);
+        const RequestId newest = l.play_station("ra.no");
+        // Its songs came all the same, so it plays.
+        CHECK(wait_for(l, [&](const DaemonState&) { return daemon->plays.load() == 1; }));
+        const DaemonState s = l.state();
+        REQUIRE(s.station_result.has_value());
+        CHECK(s.station_result->id == newest);
+        CHECK(s.station_result->outcome == CommandOutcome::NotSupported);
+        CHECK(s.station_refused);
+    }
+}
+
 TEST_CASE("a sign-in page's address is due from the click until it can't come any more (#853)",
           "[daemon_link][auth]") {
     const RuntimeDir dir;
@@ -345,6 +515,27 @@ TEST_CASE("a QuitEvent before the hello is answered changes nothing (#803)", "[d
     REQUIRE(
         wait_for(l, [](const DaemonState& s) { return connected(s) && s.connection_count == 2; }));
     CHECK(l.state().daemon_quits == told);
+}
+
+TEST_CASE("a QuitEvent from a daemon that has already closed still counts", "[daemon_link]") {
+    const RuntimeDir dir;
+    const std::string name = unique_name();
+    auto daemon = SlowDaemon::start(name, 0ms, false);
+    SECTION("the window finds out by a send") { daemon->leaves = SlowDaemon::Leaves::HelloRead; }
+    SECTION("the daemon left the hello unread") {
+        daemon->leaves = SlowDaemon::Leaves::HelloUnread;
+    }
+    // The first change is reported right after the hello went out, on the link's own thread.
+    // Holding it there means the daemon has closed before the link reads anything.
+    auto link = DaemonLink::start(
+        {.name = name, .retry_interval = 1h, .reply_timeout = 2s, .first_reply_timeout = 2s},
+        [&] { daemon->closed.wait(); });
+    REQUIRE(link.has_value());
+
+    REQUIRE(wait_for(**link, [](const DaemonState& s) {
+        return s.looked && s.status == LinkStatus::NotRunning; // hung up, all read
+    }));
+    CHECK((*link)->state().daemon_quits);
 }
 
 TEST_CASE("once the connection has settled, a command gets reply_timeout", "[daemon_link]") {

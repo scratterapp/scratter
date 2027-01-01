@@ -25,7 +25,7 @@ scratterd
 
 ## Turning it on
 
-Windows always has it. On Linux it's a CMake option, which needs QtWebEngine 6.7 or newer
+Windows always has it. On Linux it's a CMake option, which needs QtWebEngine 6.8 or newer
 ([SETUP.md](SETUP.md) says what to install):
 
 ```sh

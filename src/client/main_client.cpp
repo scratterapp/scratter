@@ -478,6 +478,8 @@ int run_window(int argc, char** argv) {
             user_library.load_storefront();
         }
         catalog_search.set_storefront(in_library.storefront);
+        catalog_search.follow_sign_in(state.has_auth &&
+                                      state.auth == am::common::AuthState::SignedIn);
         // Signing out clears them, also in a hidden window that draws nothing.
         search_view.follow_sign_in(state);
         searches_keeper.update(search_view.recent());

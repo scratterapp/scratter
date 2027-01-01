@@ -101,7 +101,8 @@ set(AM_TESTS
 # browser's files are and that its sandbox can start, test_secret_vault plays a
 # broken keyring on a private D-Bus bus,
 # test_device_reservation plays WirePlumber holding a sound card on one, and
-# test_signalfd_shutdown sends itself SIGINT and SIGTERM. test_posix_shm covers
+# test_signalfd_shutdown sends itself SIGINT and SIGTERM, and plays logind at a
+# logout (#649). test_posix_shm covers
 # the ways /dev/shm can refuse a mapping, and test_launch_ui what test_daemon's
 # MPRIS Raise doesn't reach in launch_ui(). test_flag_bits checks how the
 # Linux code tests and joins POSIX and PipeWire flags. test_loopback_peer_linux
@@ -214,6 +215,8 @@ if(LINUX)
     target_link_libraries(test_device_reservation PRIVATE PkgConfig::LIBSYSTEMD)
     # Plays a sound card that breaks, in place of alsa-lib's playback calls.
     target_link_libraries(test_alsa_recovery PRIVATE PkgConfig::ALSA)
+    # Plays a logout, in place of libsystemd's sd-login calls.
+    target_link_libraries(test_signalfd_shutdown PRIVATE PkgConfig::LIBSYSTEMD)
     # Plays a broken keyring with sd-bus, and resets libsecret between tests.
     target_link_libraries(test_secret_vault PRIVATE am_client_library am_client_search am_net
                                                     PkgConfig::LIBSYSTEMD PkgConfig::LIBSECRET)
@@ -905,6 +908,34 @@ else()
     add_test(NAME token_service_js
              COMMAND "${am_node_path}" "${PROJECT_SOURCE_DIR}/tools/token_service/worker.test.mjs"
                      "$<TARGET_FILE:take_token>")
+endif()
+
+# The complete sign-in, with only Apple faked: the daemon, amctl and the window's
+# link against a headless Chromium that sign_in_browser.js drives. Without Node
+# or Chromium the tests print AM_TEST_SKIPPED.
+if(LINUX AND AM_WITH_QTWEBENGINE)
+    set(am_sign_in_node "")
+    if(am_node_version VERSION_GREATER_EQUAL 18)
+        set(am_sign_in_node "${am_node_path}")
+    endif()
+    find_program(AM_CHROMIUM_EXECUTABLE NAMES chromium chromium-browser)
+    set(am_sign_in_chromium "")
+    if(AM_CHROMIUM_EXECUTABLE)
+        set(am_sign_in_chromium "${AM_CHROMIUM_EXECUTABLE}")
+    endif()
+    add_executable(test_sign_in_journeys test_sign_in_journeys.cpp)
+    target_link_libraries(test_sign_in_journeys PRIVATE am_client_core Catch2::Catch2WithMain
+                                                        PkgConfig::LIBSYSTEMD)
+    target_compile_definitions(test_sign_in_journeys PRIVATE
+        AM_DAEMON_PATH="$<TARGET_FILE:${AM_DAEMON_TARGET}>"
+        AM_AMCTL_PATH="$<TARGET_FILE:amctl>"
+        AM_NODE_PATH="${am_sign_in_node}"
+        AM_CHROMIUM_PATH="${am_sign_in_chromium}"
+        AM_SIGN_IN_BROWSER="${CMAKE_CURRENT_SOURCE_DIR}/sign_in_browser.js")
+    add_dependencies(test_sign_in_journeys ${AM_DAEMON_TARGET} amctl)
+    am_enable_warnings(test_sign_in_journeys)
+    catch_discover_tests(test_sign_in_journeys DISCOVERY_MODE PRE_TEST
+                         PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED")
 endif()
 
 # On Windows a debug build's failed REQUIRE (Catch2 runs without exceptions, so

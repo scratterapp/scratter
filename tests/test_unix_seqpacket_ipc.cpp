@@ -717,6 +717,39 @@ TEST_CASE("messages sent just before a hang-up are still received", "[ipc]") {
     CHECK(after->status == IoStatus::PeerClosed);
 }
 
+TEST_CASE("what the other end sent before closing outlives a failed send or an unread message",
+          "[ipc]") {
+    Connection c;
+    std::array<std::byte, 64> buffer{};
+
+    bool sends_after = false;
+    SECTION("a send after the close") { sends_after = true; }
+    SECTION("closed with a message of ours unread") {
+        REQUIRE(c.client.send(message_of(8, 1)).value() == IoStatus::Done);
+    }
+    REQUIRE(c.server.send(message_of(32, 7)).value() == IoStatus::Done);
+    REQUIRE(c.server.send(message_of(16, 8)).value() == IoStatus::Done);
+    {
+        [[maybe_unused]] IpcChannel gone = std::move(c.server);
+    }
+    if (sends_after) {
+        CHECK(c.client.send(message_of(8, 2)).value() == IoStatus::PeerClosed);
+    }
+
+    // The owner is still called, so it reads to the end and lets the channel go.
+    bool readable = false;
+    c.client.set_readable_callback([&] { readable = true; });
+    CHECK(run_until(c.reactor, [&] { return readable; }));
+
+    for (const std::size_t bytes : {32U, 16U}) {
+        const auto received = c.client.receive(buffer);
+        REQUIRE(received.has_value());
+        CHECK(received->status == IoStatus::Done);
+        CHECK(received->bytes == bytes);
+    }
+    CHECK(c.client.receive(buffer).value().status == IoStatus::PeerClosed);
+}
+
 TEST_CASE("a channel can be destroyed from inside its own callback", "[ipc]") {
     Connection c;
     std::optional<IpcChannel> server = std::move(c.server);
