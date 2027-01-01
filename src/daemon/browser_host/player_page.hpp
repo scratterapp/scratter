@@ -450,7 +450,7 @@ function queueNext(mine) {
     if (mine !== loads || music !== instance) return; // the page has moved on
     queueing = false;
     const items = instance.queue?.items ?? [];
-    queued = { id, index: items.length - 1, item: items.at(-1) };
+    queued = { id, index: items.length - 1, item: items.at(-1), at: performance.now() };
     if (id !== nextId) replaceNext(mine); // amNext() came meanwhile
     askForSimilar();
   }, (e) => {
@@ -476,6 +476,7 @@ function onTimeChanged() {
     queueNext(loads);
     askForSimilar();
   }
+  if (queued && nextId && !queueing && !endSent) replaceNext(loads); // it may have had to wait
   takeOutNext();
   onItemChanged();
   askForNextLicence();
@@ -527,10 +528,24 @@ function dropNext() {
   }
 }
 
+// Whether MusicKit is still swapping the audio it had joined on for the queued song's. Changing the
+// next song again meanwhile can leave it with the newest in its queue but never loaded, or loaded
+// with a hole before it, and that song would start up to 3 seconds late (#815). Near the end there's
+// no time to wait.
+const kSwapMillis = 3000;
+
+function swapping() {
+  const loading = songBuffer()?.currentItem?.id;
+  return Boolean(loading) && !(loading === queued.id && nextLoaded()) &&
+    performance.now() - queued.at < kSwapMillis && millisLeft() > kTakeOutMillis;
+}
+
 // With no next song, the queued one stays until takeOutNext(): it may come back, as when the
-// repeat button passes Repeat One, and then the change has no gap.
+// repeat button passes Repeat One, and then the change has no gap. A change that has to wait is
+// made when the clock moves.
 function replaceNext(mine) {
   if (queued?.id === nextId || (queued && !nextId && millisLeft() > kTakeOutMillis)) return;
+  if (queued && nextId && swapping()) return;
   dropNext();
   queueNext(mine);
 }

@@ -125,6 +125,10 @@ ever holds the songs the daemon named, in order:
   takes it out with its audio (#706). It's still `queue.remove` in a song's last
   4 seconds, and while MusicKit loads the queued song: up to 0.7 s of the
   removed song can be heard, or this one's end is cut.
+- A second change while MusicKit still swaps that audio waits until the first
+  one's song has begun to load, for 3 seconds at most and not in a song's last 4.
+  Without the wait, MusicKit can keep the newest song in its queue and never load
+  it, and it then starts up to 3 seconds late (#815).
 - MusicKit asks for the next song's licence once, in the last 15 seconds. If the
   next song has just changed, that can be the old one's, and MusicKit has stopped
   listening to `timeupdate` by then. So in that time the page calls MusicKit's
