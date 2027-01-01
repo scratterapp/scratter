@@ -61,7 +61,7 @@ function(am_add_notice name file)
     am_add_notice_text("${name}" "${text}")
 endfunction()
 
-# For a license that is only a comment in a source file: from `begin` up to `end`.
+# For a license that is only part of a file: from `begin` up to `end`.
 function(am_add_notice_from_comment name file begin end)
     file(READ "${file}" text)
     string(FIND "${text}" "${begin}" start)
@@ -87,6 +87,15 @@ am_add_notice("Dear ImGui" "${imgui_dir}/LICENSE.txt")
 am_add_notice("ProggyClean and ProggyForever (part of Dear ImGui)"
     "${licenses}/Proggy-fonts.txt")
 am_add_notice("FreeType, under the FreeType License" "${freetype_dir}/docs/FTL.TXT")
+# Its BDF and PCF drivers have their own licenses (FreeType's LICENSE.TXT).
+am_add_notice_from_comment("BDF driver (part of FreeType)"
+    "${freetype_dir}/src/bdf/README" "Copyright" "Credits")
+am_add_notice_from_comment("PCF driver (part of FreeType)"
+    "${freetype_dir}/src/pcf/README" "Copyright" "Credits")
+am_add_notice_from_comment("PCF bit and byte order functions (part of FreeType)"
+    "${freetype_dir}/src/pcf/pcfutil.c" "Copyright" "*/")
+am_add_notice_from_comment("Hash functions from the BDF driver (part of FreeType)"
+    "${freetype_dir}/src/base/fthash.c" "Copyright" "*/")
 am_add_notice("nghttp2" "${nghttp2_dir}/COPYING")
 am_add_notice("zlib" "${zlib_dir}/LICENSE")
 am_add_notice("curl" "${curl_dir}/COPYING")
