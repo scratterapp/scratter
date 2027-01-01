@@ -3416,6 +3416,22 @@ test('after Stop and Play, the song MusicKit goes on to by itself isn\'t started
     assert.equal(music.played, played);
 });
 
+test('after Stop and Play while the song loads, the next one isn\'t started again either (#904)', async () => {
+    const p = openPage();
+    const music = await configure(p);
+    p.page.amLoad('1', '1', '2');
+    await settle();
+    p.page.amStop();
+    p.page.amPlay();
+    await load(music);
+    music.laters.at(-1).resolve();
+    await settle();
+    music.state(S.playing);
+    music.calls.length = 0;
+    await goOn(p, music, '2', '2');
+    assert.deepEqual(music.calls, []);
+});
+
 test('a song stopped and played again after MusicKit went on to it is started again (#904)', async () => {
     const p = openPage();
     const music = await configure(p);

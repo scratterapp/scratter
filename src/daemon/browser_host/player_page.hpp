@@ -1223,7 +1223,7 @@ window.amPlay = () => {
   }
   // It plays again, so MusicKit goes on to the next song by itself as before. After the end
   // it's that next song that was stopped.
-  if (ready && !endSent) stopped = false;
+  if (!endSent) stopped = false;
   if (music && ready && !moving) play();
 };
 
