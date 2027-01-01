@@ -66,14 +66,17 @@ int main(int argc, char** argv) {
 
     const std::string json = am::test::make_playlist_json(kTracks);
     const am::test::PaddedBody body(json);
-    auto parser = am::net::CatalogParser::create();
+    auto parser = am::net::CatalogParser::create_for(json.size());
     auto arena = am::common::LinearArena::create(std::size_t{1} << 20U);
     if (!parser || !arena) {
         std::fprintf(stderr, "couldn't make the parser or the arena\n");
         return 1;
     }
 
+    counting.store(true);
     const auto first = parser->parse_playlist(body.span(), *arena);
+    counting.store(false);
+    const long first_allocations = allocations.exchange(0);
     if (!first || first->tracks.size() != kTracks) {
         std::fprintf(stderr, "the playlist didn't parse\n");
         return 1;
@@ -109,6 +112,7 @@ int main(int argc, char** argv) {
                 arena_bytes / 1024);
     std::printf("%ld parses: median %.3f ms (%.0f MB/s), slowest %.3f ms\n", parses, median,
                 megabytes_per_second, slowest);
+    allocations.fetch_add(first_allocations); // the app parses once with each parser
     std::printf("allocations during the parses: %ld\n", allocations.load());
     std::printf("tracks read: %zu\n", tracks);
 

@@ -6,8 +6,9 @@
 // `body` must have kBodyPadding readable bytes after it (simdjson vector loads;
 // HttpResponse::body guarantees this). Unread fields are only checked for UTF-8
 // and boundaries, not inner syntax, to stay single-pass. Parser memory is
-// allocated upfront in create(); parsing allocates only in `arena`. Not
-// thread-safe: use one parser per thread.
+// allocated upfront in create(); parsing allocates only in `arena`, unless a
+// body has far more items for its size than Apple's do. Not thread-safe: use
+// one parser per thread.
 
 #include "common/arena_allocator.hpp"
 

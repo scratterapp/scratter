@@ -378,6 +378,7 @@ response has, most of which the parser skips) and replaces the global
 | Date | Change | Median parse | Slowest | Allocations | Notes |
 | --- | --- | --- | --- | --- | --- |
 | 2026-11-25 | #105: the first parser, `linux-release` with Clang 20 | 0.33 ms (1.47 GB/s) | 0.81 ms | 0 | Cloud container, 4 cores of a 2.3 GHz Xeon. 111 KB in the arena for the 500 tracks. The debug build takes about 11 ms |
+| 2026-12-31 | #912: goes through each list once, `windows-msvc-release` | 0.76 ms, 0.94 ms before | 1.13 to 1.68 ms | 0 | kero's laptop, three runs of 1000 parses each, before and after in turns. The first parse is counted now too |
 
 ## Ideas to try next
 
