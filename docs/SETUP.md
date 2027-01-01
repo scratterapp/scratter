@@ -110,8 +110,9 @@ makepkg -si
 
 To try the package before there's a tag, `packaging/linux/check-package.sh` builds it from your
 last commit, runs the Qt player's tests, and installs, opens and removes it, all in Docker
-containers (about 5 minutes). The "Arch package" job on GitHub does the same when a pull
-request changes the package, the build or the Qt player.
+containers (about 5 minutes). A package that passes is left in `build/`. The "Arch package" job
+on GitHub does the same when a pull request changes the package, the build or the Qt player, and
+for the package in a release.
 
 Swap `linux-debug` for `linux-asan` (AddressSanitizer + UBSan) or `linux-tsan`
 (ThreadSanitizer) to run the same tests under a sanitizer. `linux-fuzz` also

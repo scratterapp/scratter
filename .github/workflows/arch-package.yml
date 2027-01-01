@@ -3,11 +3,10 @@ name: Arch package
 # Builds the Arch package from the code here and tries it (packaging/linux/check-package.sh). It's
 # also the only job that builds the Qt player and runs its tests, since Ubuntu's Qt is too old.
 # It takes a while, so a pull request runs it only when it changes the package, the build, the
-# Qt player or the sign-in. Before a release, run it by hand on the commit to be tagged; the tag
-# runs it again.
+# Qt player or the sign-in. release.yml calls it too, and a version tag's draft release gets the
+# package that this run built and tried.
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
   workflow_dispatch:
   pull_request:
     paths:
@@ -66,3 +65,8 @@ jobs:
         run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build, install, try and remove the package
         run: packaging/linux/check-package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arch-package
+          path: build/*.pkg.tar.zst
+          if-no-files-found: error
