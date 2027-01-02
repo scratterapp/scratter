@@ -8,15 +8,16 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <utility>
 
 namespace am::client {
 
-[[nodiscard]] constexpr pal::TitleBarColor title_bar_color(const ImVec4& color) {
+[[nodiscard]] inline pal::TitleBarColor title_bar_color(const ImVec4& color) {
     const auto byte = [](float v) {
-        return static_cast<std::uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+        return static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
     };
     return {.red = byte(color.x), .green = byte(color.y), .blue = byte(color.z)};
 }
