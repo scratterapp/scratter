@@ -2,6 +2,9 @@
 
 #include "common/arena_allocator.hpp"
 #include "common/https_url.hpp"
+#include "daemon/native_player/aac_decoder.hpp"
+#include "daemon/native_player/song_feed.hpp"
+#include "daemon/native_player/song_reader.hpp"
 #include "net/catalog_parser.hpp"
 #include "net/developer_token.hpp"
 #include "net/http_client.hpp"
@@ -26,6 +29,7 @@ namespace {
 
 using common::PlaybackState;
 
+constexpr std::chrono::milliseconds kFeedEvery{10};
 // Room for one song of the catalog's answer.
 constexpr std::size_t kArenaBytes = std::size_t{64} * 1024;
 constexpr std::string_view kCoverSide = "600";
@@ -154,8 +158,8 @@ struct Opened {
 } // namespace
 
 struct SongWorker::State {
-    State(pal::CdmHost host, SongWorkerOptions worker_options)
-        : options(std::move(worker_options)), cdm(std::move(host)) {}
+    State(audio::AudioPath& path, pal::CdmHost host, SongWorkerOptions worker_options)
+        : options(std::move(worker_options)), cdm(std::move(host)), audio(path) {}
 
     ~State() {
         {
@@ -269,8 +273,8 @@ struct SongWorker::State {
         return reply;
     }
 
-    // Says what the song is.
-    [[nodiscard]] Step<void> describe(const Song& song) {
+    // Says what the song is, and returns how long the catalog says it lasts.
+    [[nodiscard]] Step<std::chrono::milliseconds> describe(const Song& song) {
         std::string store;
         {
             const std::lock_guard lock(mutex);
@@ -314,8 +318,9 @@ struct SongWorker::State {
         PageEvent event;
         event.kind = PageEventKind::Track;
         event.track = track_of(songs->front(), song.id);
+        const std::chrono::milliseconds duration = event.track.duration;
         report(song, std::move(event));
-        return {};
+        return duration;
     }
 
     // Everything up to the key: where the song is, its parts and the licence.
@@ -391,6 +396,157 @@ struct SongWorker::State {
                       .session = std::move(*session)};
     }
 
+    [[nodiscard]] Unlock unlock() {
+        return [this, subsamples = std::vector<pal::CdmSubsample>{}](
+                   const SongPacket& sample, std::span<std::byte> clear) mutable {
+            subsamples.clear();
+            for (const Subsample& subsample : sample.lock->subsamples) {
+                subsamples.push_back(
+                    {.clear_bytes = subsample.clear_bytes, .locked_bytes = subsample.locked_bytes});
+            }
+            return cdm
+                .decrypt({.data = sample.data,
+                          .key_id = sample.lock->key_id,
+                          .iv = sample.lock->iv,
+                          .subsamples = subsamples},
+                         clear)
+                .has_value();
+        };
+    }
+
+    // Calls `write` until it says there is no more.
+    [[nodiscard]] Step<void> feed_while(const Song& song, const auto& write) {
+        std::unique_lock lock(mutex);
+        for (;;) {
+            if (stale(song)) {
+                return std::unexpected(Halt{});
+            }
+            if (!write()) {
+                return {};
+            }
+            woken.wait_for(lock, kFeedEvery);
+        }
+    }
+
+    // The song from its start to its end, decoded as the audio path takes it.
+    [[nodiscard]] Step<void> play_through(const Song& song, const Opened& opened,
+                                          std::chrono::milliseconds catalog) {
+        const std::vector<net::SongPart>& parts = opened.playlist.parts;
+        SongFeed feed(audio);
+        std::optional<AacDecoder> decoder;
+        Pcm pcm;
+        std::uint64_t decoded = 0; // frames at the sink's rate
+        std::uint32_t song_rate = 0;
+        std::int64_t last_length = 0;
+        double listed = 0.0; // seconds, by the playlist
+        bool heard = false;
+
+        const auto send = [&] -> Step<void> {
+            if (pcm.left.empty()) {
+                return {};
+            }
+            std::size_t at = 0;
+            const auto fed = feed_while(song, [&] {
+                const std::size_t written =
+                    feed.write(std::span(pcm.left).subspan(at), std::span(pcm.right).subspan(at),
+                               SongFeed::Clock::now());
+                at += written;
+                if (!heard && written > 0) {
+                    heard = true;
+                    PageEvent event;
+                    event.kind = PageEventKind::State;
+                    event.state = PlaybackState::Playing;
+                    event.load = song.load;
+                    push_locked(std::move(event));
+                }
+                return at < pcm.left.size();
+            });
+            decoded += pcm.left.size();
+            pcm.left.clear();
+            pcm.right.clear();
+            return fed;
+        };
+
+        // The next part is asked for while this one plays, so it's here in time.
+        net::RequestId next = 0;
+        {
+            const std::lock_guard lock(mutex);
+            forget_requests_locked();
+            if (!stale(song)) {
+                next = ask_locked(part_request(parts.front()));
+            }
+        }
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            const auto reply = wait_for(song, next);
+            if (!reply) {
+                return std::unexpected(reply.error());
+            }
+            if (const auto ok = answered(*reply, part_status(parts[i]), false); !ok) {
+                return std::unexpected(ok.error());
+            }
+            if (i + 1 < parts.size()) {
+                const std::lock_guard lock(mutex);
+                if (stale(song)) {
+                    return std::unexpected(Halt{});
+                }
+                next = ask_locked(part_request(parts[i + 1]));
+            }
+            const auto part = read_part(opened.head, reply->response.body);
+            if (!part) {
+                return halt(PageError::Other, "a damaged part");
+            }
+            if (!decoder) {
+                auto made = AacDecoder::create(*part, audio.sample_rate_hz(), unlock());
+                if (!made) {
+                    return halt(PageError::Other, "audio this can't decode");
+                }
+                decoder.emplace(std::move(*made));
+                song_rate = part->sample_rate_hz;
+            }
+            listed += parts[i].seconds;
+            for (const SongPacket& packet : part->packets) {
+                if (const auto done = decoder->decode(packet, pcm); !done) {
+                    return done.error() == SongError::Unlock
+                               ? halt(PageError::License, "a sample didn't unlock")
+                               : halt(PageError::Other, "a damaged sample");
+                }
+                if (pcm.left.size() >= audio.target_frames()) {
+                    if (const auto sent = send(); !sent) {
+                        return sent;
+                    }
+                }
+            }
+            last_length = part->packets.back().length;
+        }
+        if (const auto done = decoder->finish(pcm); !done) {
+            return halt(PageError::Other, "a damaged sample");
+        }
+        if (const auto sent = send(); !sent) {
+            return sent;
+        }
+
+        constexpr std::string_view kEditList = "elst";
+        const bool edit_list =
+            !std::ranges::search(opened.head, std::as_bytes(std::span(kEditList))).empty();
+        std::fprintf(stderr,
+                     "native player: song %llu: %u Hz, %s edit list, last packet %lld samples, "
+                     "decoded %.3f s, playlist %.3f s, catalog %.3f s\n",
+                     static_cast<unsigned long long>(song.id), song_rate,
+                     edit_list ? "with an" : "no", static_cast<long long>(last_length),
+                     static_cast<double>(decoded) / audio.sample_rate_hz(), listed,
+                     static_cast<double>(catalog.count()) / 1000.0);
+
+        // Silence until the song's last sample has left the ring and a moment more, so the end
+        // isn't cut off.
+        const std::vector<float> silence(audio.target_frames());
+        const std::size_t after = audio.sample_rate_hz() / 10;
+        std::size_t written = 0;
+        return feed_while(song, [&] {
+            written += feed.write(silence, silence, SongFeed::Clock::now());
+            return audio.capacity_frames() - audio.free_frames() + after > written;
+        });
+    }
+
     [[nodiscard]] Step<void> play(const Song& song) {
         {
             std::unique_lock lock(mutex);
@@ -404,13 +560,15 @@ struct SongWorker::State {
                 return halt(PageError::Other, "sign in first, as there are no previews yet");
             }
         }
-        if (const auto described = describe(song); !described) {
-            return std::unexpected(described.error());
+        const auto duration = describe(song);
+        if (!duration) {
+            return std::unexpected(duration.error());
         }
-        if (const auto opened = open(song); !opened) {
+        const auto opened = open(song);
+        if (!opened) {
             return std::unexpected(opened.error());
         }
-        return halt(PageError::Other, "can't play a song yet");
+        return play_through(song, *opened, *duration);
     }
 
     void run() {
@@ -428,7 +586,10 @@ struct SongWorker::State {
 
             const auto played = play(song);
             PageEvent event;
-            if (!played && played.error().error) {
+            if (played) {
+                event.kind = PageEventKind::Ended;
+                report(song, std::move(event));
+            } else if (played.error().error) {
                 std::fprintf(stderr, "native player: song %llu didn't play: %s\n",
                              static_cast<unsigned long long>(song.id),
                              played.error().detail.c_str());
@@ -442,6 +603,7 @@ struct SongWorker::State {
 
     SongWorkerOptions options;
     pal::CdmHost cdm; // the thread's own
+    audio::AudioPath& audio;
     // Under `mutex`, as is everything below but `http` and `thread`.
     std::string developer_token;
     std::optional<std::string> user_token; // nothing until the daemon says
@@ -459,9 +621,9 @@ struct SongWorker::State {
     bool quit = false;
 };
 
-std::expected<SongWorker, std::string> SongWorker::start(pal::CdmHost cdm,
+std::expected<SongWorker, std::string> SongWorker::start(audio::AudioPath& audio, pal::CdmHost cdm,
                                                          SongWorkerOptions options) {
-    auto state = std::make_unique<State>(std::move(cdm), std::move(options));
+    auto state = std::make_unique<State>(audio, std::move(cdm), std::move(options));
     auto http = net::HttpClient::create(
         [raw = state.get()](const net::HttpResponse& response) { raw->on_reply(response); });
     if (!http) {

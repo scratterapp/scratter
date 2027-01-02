@@ -1,8 +1,9 @@
-// SongWorker (daemon/native_player/song_worker.hpp) with a local server in Apple's place,
-// tests/fake_cdm.cpp in Widevine's and made-up tones for songs.
+// SongWorker (daemon/native_player/song_worker.hpp) on the real AudioPath, with a local server in
+// Apple's place, tests/fake_cdm.cpp in Widevine's and made-up tones for songs.
 
 #include "daemon/native_player/song_worker.hpp"
 
+#include "daemon/audio_engine/tone_pacer.hpp"
 #include "http_test_server.hpp"
 #include "song_files.hpp"
 
@@ -22,6 +23,8 @@
 
 namespace {
 
+using am::audio::AudioPath;
+using am::audio::PlaybackState;
 using am::daemon::PageError;
 using am::daemon::PageEvent;
 using am::daemon::PageEventKind;
@@ -30,6 +33,7 @@ using am::test::Answer;
 using am::test::Bytes;
 using namespace std::chrono_literals;
 
+constexpr std::uint32_t kRate = 48000;
 constexpr int kSongRate = 44100;
 constexpr double kLow = 440.0;
 constexpr double kHigh = 2000.0;
@@ -181,23 +185,35 @@ class FakeApple {
     am::test::TestServer server_; // Last, so its threads stop before the rest goes.
 };
 
-// The daemon's side: it starts the worker and takes its events.
+// The daemon's side: it starts and stops the audio path and the worker together, and plays the
+// sound card.
 struct Player {
-    explicit Player(FakeApple& apple, bool signed_in = true) {
+    explicit Player(FakeApple& apple, bool signed_in = true)
+        : audio(std::make_unique<AudioPath>(kRate)) {
         auto cdm = am::pal::CdmHost::load(AM_FAKE_CDM);
         REQUIRE(cdm.has_value());
-        auto started = SongWorker::start(std::move(*cdm), {.route = apple.route()});
+        auto started = SongWorker::start(*audio, std::move(*cdm), {.route = apple.route()});
         REQUIRE(started.has_value());
         worker.emplace(std::move(*started));
         worker->set_developer_token("made.up.developer-token");
         worker->set_user_token(signed_in ? "made-up-user-token" : "");
     }
 
-    // Takes events until `done` or `timeout`.
+    // The sound card takes what is due by the clock until `done` or `timeout`.
     bool run(std::chrono::milliseconds timeout, const std::function<bool()>& done = {}) {
         const auto start = std::chrono::steady_clock::now();
+        am::audio::TonePacer card(kRate);
+        card.start(start);
+        std::size_t due = 0;
+        std::vector<float> out(256 * AudioPath::kChannels);
         while (std::chrono::steady_clock::now() - start < timeout) {
             std::this_thread::sleep_for(2ms);
+            for (due += card.due(std::chrono::steady_clock::now()); due >= 256; due -= 256) {
+                audio->render(out);
+                for (std::size_t i = 0; i < out.size(); i += 2) {
+                    heard.push_back(out[i]);
+                }
+            }
             for (PageEvent& event : worker->take_events()) {
                 events.push_back(std::move(event));
             }
@@ -221,8 +237,31 @@ struct Player {
         return run(timeout, [&] { return count(kind) > 0; });
     }
 
+    // Seconds from the first sound to the last.
+    [[nodiscard]] double seconds_of_sound() const {
+        const auto loud = [](float s) { return std::abs(s) > 0.05f; };
+        const auto first_sound = std::ranges::find_if(heard, loud);
+        const auto last_sound = std::find_if(heard.rbegin(), heard.rend(), loud).base();
+        return first_sound < last_sound ? static_cast<double>(last_sound - first_sound) / kRate
+                                        : 0.0;
+    }
+
+    // The frequency of the 100 ms of sound that end at the last one.
+    [[nodiscard]] double last_hz() const {
+        const auto loud = [](float s) { return std::abs(s) > 0.05f; };
+        const auto end = std::find_if(heard.rbegin(), heard.rend(), loud);
+        REQUIRE(heard.rend() - end >= static_cast<std::ptrdiff_t>(kRate / 10));
+        int crossings = 0;
+        for (auto it = end; it != end + kRate / 10 - 1; ++it) {
+            crossings += (*it > 0.0f) != (*(it + 1) > 0.0f) ? 1 : 0;
+        }
+        return crossings * 10.0 / 2.0;
+    }
+
+    std::unique_ptr<AudioPath> audio;
     std::optional<SongWorker> worker;
     std::vector<PageEvent> events;
+    std::vector<float> heard; // the left channel
 };
 
 PageError error_of(FakeApple& apple, bool signed_in = true) {
@@ -230,18 +269,52 @@ PageError error_of(FakeApple& apple, bool signed_in = true) {
     player.worker->load(1, 5);
     REQUIRE(player.run_to(PageEventKind::Error));
     CHECK(player.first(PageEventKind::Error)->load == 5);
+    CHECK(player.seconds_of_sound() == 0.0);
     return player.first(PageEventKind::Error)->error;
 }
 
 } // namespace
+
+TEST_CASE("a song plays from its first sound to its last, then ends once", "[song_worker]") {
+    FakeApple apple;
+    apple.add(1, make(2.5, kLow, true));
+    Player player(apple);
+    player.worker->load(1, 7);
+    REQUIRE(player.run_to(PageEventKind::Ended));
+
+    const PageEvent* track = player.first(PageEventKind::Track);
+    REQUIRE(track != nullptr);
+    CHECK(track == &player.events.front());
+    CHECK(track->load == 7);
+    CHECK(track->track.catalog_id == 1);
+    CHECK(track->track.title == "Song 1");
+    CHECK(track->track.artist == "The Testers");
+    CHECK(track->track.album == "Tones");
+    CHECK(track->track.duration == 2500ms);
+    CHECK(track->track.artwork_url == "https://is1-ssl.mzstatic.com/image/600x600bb.jpg");
+    CHECK_FALSE(track->track.preview);
+    const PageEvent* state = player.first(PageEventKind::State);
+    REQUIRE(state != nullptr);
+    CHECK(state->state == PlaybackState::Playing);
+    CHECK(state->load == 7);
+    CHECK(player.first(PageEventKind::Ended)->load == 7);
+
+    CHECK(std::abs(player.seconds_of_sound() - 2.5) < 0.05);
+    CHECK(std::abs(player.last_hz() - kHigh) < 50.0);
+    CHECK(player.audio->late_buffers() == 0);
+    CHECK(player.audio->dropped_frames() == 0);
+
+    player.run(300ms);
+    CHECK(player.count(PageEventKind::Ended) == 1);
+    CHECK(player.count(PageEventKind::Error) == 0);
+}
 
 TEST_CASE("the tokens go to Apple's services and never with the song itself", "[song_worker]") {
     FakeApple apple;
     apple.add(1, make(0.3, kLow));
     Player player(apple);
     player.worker->load(1, 1);
-    REQUIRE(player.run_to(PageEventKind::Error));
-    CHECK(apple.requests().size() == 7);
+    REQUIRE(player.run_to(PageEventKind::Ended));
 
     for (const std::string& request : apple.requests()) {
         const bool service = request.contains(" /v1/") || request.contains("/webPlayback") ||
@@ -253,7 +326,7 @@ TEST_CASE("the tokens go to Apple's services and never with the song itself", "[
     }
 }
 
-TEST_CASE("a song that can't be had says why", "[song_worker]") {
+TEST_CASE("a song that can't be had says why, and writes nothing", "[song_worker]") {
     FakeApple apple;
     apple.add(1, make(0.3, kLow));
 
@@ -273,7 +346,7 @@ TEST_CASE("a song that can't be had says why", "[song_worker]") {
         apple.fail("/v1/catalog/", {.status = 404});
         CHECK(error_of(apple) == PageError::NotFound);
     }
-    SECTION("the connection drops on the song's file") {
+    SECTION("the connection drops on a part of the song") {
         apple.fail("/song.mp4", {.hang_up = true});
         CHECK(error_of(apple) == PageError::Network);
     }
