@@ -78,6 +78,9 @@ add_library(am_net STATIC
     music_api.cpp
     token_update.cpp
 )
+if(AM_WITH_NATIVE_PLAYER)
+    target_sources(am_net PRIVATE song_playback.cpp)
+endif()
 target_link_libraries(am_net PUBLIC am_pal am_common PRIVATE ${AM_CURL_TARGET} simdjson::simdjson)
 am_enable_warnings(am_net)
 
