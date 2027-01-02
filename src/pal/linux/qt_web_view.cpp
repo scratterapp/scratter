@@ -185,9 +185,7 @@ class QtThread {
         words_.emplace_back(kScriptEngineSwitch);
         words_.emplace_back(kSilentOutputSwitch);
         if (const auto widevine = find_widevine_cdm()) {
-            words_.push_back(
-                "--widevine-path=" +
-                (*widevine / "_platform_specific/linux_x64/libwidevinecdm.so").string());
+            words_.push_back("--widevine-path=" + widevine->string());
         } else {
             std::fprintf(stderr, "browser: no Widevine found, so only previews can play; install "
                                  "Google Chrome, or your distribution's Widevine package\n");

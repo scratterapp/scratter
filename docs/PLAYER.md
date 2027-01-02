@@ -45,9 +45,10 @@ whole process, and QtWebEngine runs inside the daemon (#144). So the daemon chec
 (`user_namespaces_work()` in `src/pal/linux/browser_sandbox.cpp`), and if it can't work it refuses
 the song with `Failed` and says why in its log, while whatever was playing goes on.
 
-Widevine comes from the first of a short list of places browsers install it
-(`src/pal/linux/browser_files.cpp`). Keeping it current is the system package's job: Google revokes
-old versions, and a revoked one is refused every license.
+Widevine comes from the system's Chromium or Chrome folder, or else it's the newest copy that
+another browser keeps, such as Brave or Firefox (`src/pal/linux/browser_files.cpp`). Keeping the
+system's copy current is its package's job: Google revokes old versions, and a revoked one is
+refused every license.
 
 Nothing the browser keeps reaches the disk: its profile is off the record. The player page also
 keeps MusicKit's `localStorage` and `sessionStorage` in memory of its own.
