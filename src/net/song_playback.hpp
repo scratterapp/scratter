@@ -8,10 +8,14 @@
 
 #include "net/http_client.hpp"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace am::net {
 
@@ -59,6 +63,23 @@ struct SongAddresses {
     std::string key_server{};
 };
 
+// A byte range of a file. A length of 0 is the whole file.
+struct SongPart {
+    std::string url;
+    std::uint64_t offset = 0;
+    std::uint64_t length = 0;
+    double seconds = 0;
+};
+
+using SongKeyId = std::array<std::byte, 16>;
+
+struct SongPlaylist {
+    std::string key_uri; // as the playlist has it, for the licence server
+    SongPart start;      // what every part needs before it; empty url if nothing
+    std::vector<SongPart> parts;
+    SongKeyId key_id{};
+};
+
 // `url` is another only in tests.
 [[nodiscard]] HttpRequest web_playback_request(std::string_view developer_token,
                                                std::string_view user_token, std::uint64_t song_id,
@@ -66,5 +87,13 @@ struct SongAddresses {
 
 [[nodiscard]] std::expected<SongAddresses, SongFailure>
 read_web_playback(const HttpResponse& response);
+
+// The result is the response's body.
+[[nodiscard]] std::expected<std::span<const std::byte>, SongFailure>
+read_certificate(const HttpResponse& response);
+
+// Relative addresses in it are resolved against `url`, where it came from.
+[[nodiscard]] std::expected<SongPlaylist, SongFailure>
+read_song_playlist(const HttpResponse& response, std::string_view url);
 
 } // namespace am::net

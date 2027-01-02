@@ -51,6 +51,10 @@ constexpr std::string header(const HttpRequest& request, std::string_view name) 
     return "";
 }
 
+std::string text(std::span<const std::byte> data) {
+    return {reinterpret_cast<const char*>(data.data()), data.size()};
+}
+
 constexpr std::string_view kPlayback = R"({"songList":[{
   "songId":"1440857786",
   "hls-key-server-url":"https://play.itunes.apple.com/license",
@@ -59,6 +63,20 @@ constexpr std::string_view kPlayback = R"({"songList":[{
     {"flavor":"32:ctrp64","URL":"https://aod.itunes.apple.com/low.m3u8"},
     {"flavor":"28:ctrp256","URL":"https://aod.itunes.apple.com/dir/high.m3u8?k=1"}
   ]}]})";
+
+// 16 bytes 0x00 to 0x0f.
+constexpr std::string_view kKeyUri = "data:;base64,AAECAwQFBgcICQoLDA0ODw==";
+constexpr std::string_view kPlaylistUrl = "https://aod.itunes.apple.com/dir/high.m3u8?k=1/2";
+
+constexpr std::string playlist(std::string_view lines) {
+    return "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-KEY:METHOD=ISO-23001-7,URI=\"" +
+           std::string(kKeyUri) + "\"\n" + std::string(lines) + "#EXT-X-ENDLIST\n";
+}
+
+auto read_playlist(std::string_view body) {
+    Answer answer(body);
+    return am::net::read_song_playlist(answer.response(), kPlaylistUrl);
+}
 
 } // namespace
 
@@ -141,4 +159,90 @@ TEST_CASE("a damaged web playback answer is an error") {
         REQUIRE_FALSE(addresses.has_value());
         CHECK(addresses.error().error == SongError::Other);
     }
+}
+
+TEST_CASE("the certificate is the whole answer") {
+    Answer answer("certificate bytes");
+    const auto certificate = am::net::read_certificate(answer.response());
+    REQUIRE(certificate.has_value());
+    CHECK(text(*certificate) == "certificate bytes");
+
+    Answer busy("", 429);
+    CHECK(am::net::read_certificate(busy.response()).error().error == SongError::TooManyRequests);
+    // No token went with it, so a 401 or 403 says nothing about one.
+    Answer expired("", 403);
+    CHECK(am::net::read_certificate(expired.response()).error().error == SongError::Other);
+}
+
+TEST_CASE("a playlist of byte ranges gives the key and where each part is") {
+    const auto read = read_playlist(playlist("#EXT-X-MAP:URI=\"song.mp4\",BYTERANGE=\"1000@0\"\n"
+                                             "#EXTINF:10.007,\n"
+                                             "#EXT-X-BYTERANGE:500@1000\nsong.mp4\n"
+                                             "#EXTINF:9.5,\n"
+                                             "#EXT-X-BYTERANGE:600@2000\nsong.mp4\n"));
+    REQUIRE(read.has_value());
+    CHECK(read->key_uri == kKeyUri);
+    for (std::size_t i = 0; i < read->key_id.size(); ++i) {
+        CHECK(read->key_id[i] == static_cast<std::byte>(i));
+    }
+    CHECK(read->start.url == "https://aod.itunes.apple.com/dir/song.mp4");
+    CHECK(read->start.offset == 0);
+    CHECK(read->start.length == 1000);
+    REQUIRE(read->parts.size() == 2);
+    CHECK(read->parts[0].url == "https://aod.itunes.apple.com/dir/song.mp4");
+    CHECK(read->parts[0].offset == 1000);
+    CHECK(read->parts[0].length == 500);
+    CHECK(read->parts[0].seconds == 10.007);
+    CHECK(read->parts[1].offset == 2000);
+    CHECK(read->parts[1].seconds == 9.5);
+}
+
+TEST_CASE("a byte range without an offset starts where the one before it ends") {
+    const auto read = read_playlist(playlist("#EXT-X-MAP:URI=\"song.mp4\",BYTERANGE=\"1000\"\n"
+                                             "#EXTINF:10,\n#EXT-X-BYTERANGE:500\nsong.mp4\n"
+                                             "#EXTINF:10,\n#EXT-X-BYTERANGE:600\nsong.mp4\n"));
+    REQUIRE(read.has_value());
+    CHECK(read->start.offset == 0);
+    REQUIRE(read->parts.size() == 2);
+    CHECK(read->parts[0].offset == 1000);
+    CHECK(read->parts[1].offset == 1500);
+}
+
+TEST_CASE("parts can be whole files, at any kind of address, with Windows line ends") {
+    std::string body = playlist("#EXTINF:1,a title\n/root/one.mp4\n"
+                                "#EXTINF:2,\nhttps://other.example/two.mp4\n");
+    for (std::size_t at = body.find('\n'); at != std::string::npos; at = body.find('\n', at + 2)) {
+        body.insert(at, 1, '\r');
+    }
+    const auto read = read_playlist(body);
+    REQUIRE(read.has_value());
+    CHECK(read->start.url.empty());
+    REQUIRE(read->parts.size() == 2);
+    CHECK(read->parts[0].url == "https://aod.itunes.apple.com/root/one.mp4");
+    CHECK(read->parts[0].length == 0);
+    CHECK(read->parts[1].url == "https://other.example/two.mp4");
+}
+
+TEST_CASE("a damaged playlist is an error") {
+    for (const std::string& body : {
+             // no key
+             std::string("#EXTM3U\n#EXTINF:1,\nsong.mp4\n"),
+             // a key of 3 bytes
+             std::string("#EXTM3U\n#EXT-X-KEY:METHOD=ISO-23001-7,URI=\"data:;base64,AAEC\"\n"
+                         "#EXTINF:1,\nsong.mp4\n"),
+             playlist("#EXT-X-MAP:BYTERANGE=\"9@0\"\n#EXTINF:1,\nsong.mp4\n"), // no address
+             playlist("#EXTINF:nonsense,\nsong.mp4\n"),
+             playlist("song.mp4\n"), // no length
+             playlist("#EXTINF:1,\n#EXT-X-BYTERANGE:0@0\nsong.mp4\n"),
+             playlist("#EXTINF:1,\n#EXT-X-BYTERANGE:10@\nsong.mp4\n"),
+             playlist("#EXT-X-MAP:URI=\"a.mp4\",BYTERANGE=\"9@0\"\n"
+                      "#EXTINF:1,\n#EXT-X-BYTERANGE:10\nb.mp4\n"), // another file to follow
+         }) {
+        INFO(body);
+        const auto read = read_playlist(body);
+        REQUIRE_FALSE(read.has_value());
+        CHECK(read.error().error == SongError::Other);
+    }
+    Answer gone("", 404);
+    CHECK_FALSE(am::net::read_song_playlist(gone.response(), kPlaylistUrl).has_value());
 }

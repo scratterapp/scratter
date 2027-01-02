@@ -1,7 +1,11 @@
 #include "net/song_playback.hpp"
 
+#include <curl/curl.h>
 #include <simdjson.h>
 
+#include <charconv>
+#include <memory>
+#include <optional>
 #include <utility>
 
 namespace am::net {
@@ -10,6 +14,37 @@ namespace {
 
 // Apple's name for 256 kbit/s AAC, locked with Widevine.
 constexpr std::string_view kFlavor = "28:ctrp256";
+constexpr std::string_view kKeyPrefix = "data:;base64,";
+
+constexpr std::string_view kBase64 =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+// Whole groups of four, with padding at the end only.
+constexpr std::optional<std::vector<std::byte>> from_base64(std::string_view text) {
+    if (text.size() % 4 != 0) {
+        return std::nullopt;
+    }
+    for (int i = 0; i < 2 && text.ends_with('='); ++i) {
+        text.remove_suffix(1);
+    }
+    std::vector<std::byte> out;
+    out.reserve(text.size() * 3 / 4);
+    std::uint32_t bits = 0;
+    int held = 0;
+    for (const char c : text) {
+        const std::size_t value = kBase64.find(c);
+        if (value == std::string_view::npos) {
+            return std::nullopt;
+        }
+        bits = (bits << 6U) | static_cast<std::uint32_t>(value);
+        held += 6;
+        if (held >= 8) {
+            held -= 8;
+            out.push_back(static_cast<std::byte>((bits >> static_cast<unsigned>(held)) & 0xFFU));
+        }
+    }
+    return out;
+}
 
 // As music_api.cpp does: each token goes straight into the one string that carries it, which
 // HttpClient wipes.
@@ -36,7 +71,8 @@ constexpr std::unexpected<SongFailure> failed(SongError error, std::string detai
     return std::unexpected(SongFailure{.detail = std::move(detail), .error = error});
 }
 
-constexpr std::expected<void, SongFailure> check(const HttpResponse& response) {
+// `with_tokens`: a 401 or 403 is about the tokens only if some went out.
+constexpr std::expected<void, SongFailure> check(const HttpResponse& response, bool with_tokens) {
     switch (response.error) {
     case HttpError::None:
         break;
@@ -54,10 +90,10 @@ constexpr std::expected<void, SongFailure> check(const HttpResponse& response) {
     if (response.status == 429) {
         return failed(SongError::TooManyRequests);
     }
-    if (response.status == 401) {
+    if (with_tokens && response.status == 401) {
         return failed(SongError::Token);
     }
-    if (response.status == 403) {
+    if (with_tokens && response.status == 403) {
         return failed(SongError::SignIn);
     }
     return failed(SongError::Other);
@@ -93,6 +129,172 @@ std::string code(simdjson::dom::object object, std::string_view key) {
                                                                     : std::string();
 }
 
+struct UrlCleanup {
+    void operator()(CURLU* url) const noexcept { curl_url_cleanup(url); }
+};
+struct CurlFree {
+    void operator()(char* text) const noexcept { curl_free(text); }
+};
+
+// `reference`, which may be relative, as found in the file at `base`. Empty if neither works.
+std::string resolve(const std::string& base, const std::string& reference) {
+    const std::unique_ptr<CURLU, UrlCleanup> url(curl_url());
+    char* out = nullptr;
+    if (!url || curl_url_set(url.get(), CURLUPART_URL, base.c_str(), 0) != CURLUE_OK ||
+        curl_url_set(url.get(), CURLUPART_URL, reference.c_str(), 0) != CURLUE_OK ||
+        curl_url_get(url.get(), CURLUPART_URL, &out, 0) != CURLUE_OK) {
+        return {};
+    }
+    const std::unique_ptr<char, CurlFree> owned(out);
+    return owned.get();
+}
+
+// The text between the quotes of NAME="..." in a playlist line.
+constexpr std::string_view quoted(std::string_view line, std::string_view name) {
+    const std::string start = std::string(name) + "=\"";
+    const std::size_t at = line.find(start);
+    if (at == std::string_view::npos) {
+        return {};
+    }
+    line.remove_prefix(at + start.size());
+    const std::size_t end = line.find('"');
+    return end == std::string_view::npos ? std::string_view{} : line.substr(0, end);
+}
+
+constexpr bool number(std::string_view text, std::uint64_t& value) {
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    return error == std::errc{} && end == text.data() + text.size();
+}
+
+// "LENGTH" or "LENGTH@OFFSET". Without an offset, the range starts at `follows`, where the one
+// before it in the same file ended.
+constexpr bool read_range(std::string_view text, std::optional<std::uint64_t> follows,
+                          SongPart& part) {
+    const std::size_t at = text.find('@');
+    if (!number(text.substr(0, at), part.length) || part.length == 0) {
+        return false;
+    }
+    if (at != std::string_view::npos) {
+        if (!number(text.substr(at + 1), part.offset)) {
+            return false;
+        }
+    } else if (follows) {
+        part.offset = *follows;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+// The playlist's tags and addresses, one line at a time.
+class PlaylistReader {
+  public:
+    constexpr explicit PlaylistReader(std::string_view url) : url_(url) {}
+
+    // False if the line is damaged.
+    [[nodiscard]] bool line(std::string_view line) {
+        if (line.starts_with("#EXT-X-KEY:")) {
+            return key(quoted(line, "URI"));
+        }
+        if (line.starts_with("#EXT-X-MAP:")) {
+            return map(line);
+        }
+        if (line.starts_with("#EXTINF:")) {
+            return length(line.substr(line.find(':') + 1));
+        }
+        if (line.starts_with("#EXT-X-BYTERANGE:")) {
+            range_ = line.substr(line.find(':') + 1);
+            return true;
+        }
+        return line.empty() || line.starts_with('#') || part(line);
+    }
+
+    // Nothing if the playlist has no key or no parts.
+    [[nodiscard]] constexpr std::optional<SongPlaylist> take() {
+        if (playlist_.key_uri.empty() || playlist_.parts.empty()) {
+            return std::nullopt;
+        }
+        return std::move(playlist_);
+    }
+
+  private:
+    // Keys for other players are passed over.
+    constexpr bool key(std::string_view uri) {
+        if (!uri.starts_with(kKeyPrefix) || !playlist_.key_uri.empty()) {
+            return true;
+        }
+        const auto id = from_base64(uri.substr(kKeyPrefix.size()));
+        if (!id || id->size() != playlist_.key_id.size()) {
+            return false;
+        }
+        std::ranges::copy(*id, playlist_.key_id.begin());
+        playlist_.key_uri = uri;
+        return true;
+    }
+
+    bool map(std::string_view line) {
+        SongPart& start = playlist_.start;
+        const std::string_view uri = quoted(line, "URI");
+        start.url = uri.empty() ? std::string() : resolve(url_, std::string(uri));
+        if (start.url.empty()) {
+            return false;
+        }
+        const std::string_view range = quoted(line, "BYTERANGE");
+        if (range.empty()) {
+            return true;
+        }
+        // Without an offset, the start is the start of the file.
+        if (!read_range(range, 0, start)) {
+            return false;
+        }
+        follow(start);
+        return true;
+    }
+
+    bool length(std::string_view text) {
+        text = text.substr(0, text.find(','));
+        double seconds = 0;
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), seconds);
+        // `!(>= 0)` also refuses "nan".
+        if (error != std::errc{} || end != text.data() + text.size() || !(seconds >= 0)) {
+            return false;
+        }
+        seconds_ = seconds;
+        return true;
+    }
+
+    bool part(std::string_view address) {
+        SongPart part;
+        part.url = resolve(url_, std::string(address));
+        if (part.url.empty() || !seconds_) {
+            return false;
+        }
+        part.seconds = *std::exchange(seconds_, std::nullopt);
+        if (!range_.empty()) {
+            const auto follows = part.url == last_url_ ? std::optional(last_end_) : std::nullopt;
+            if (!read_range(range_, follows, part)) {
+                return false;
+            }
+            follow(part);
+            range_ = {};
+        }
+        playlist_.parts.push_back(std::move(part));
+        return true;
+    }
+
+    constexpr void follow(const SongPart& part) {
+        last_url_ = part.url;
+        last_end_ = part.offset + part.length;
+    }
+
+    std::string url_;
+    SongPlaylist playlist_;
+    std::string_view range_;        // the byte range of the part that comes next, if it has one
+    std::string last_url_;          // the file of the range before
+    std::uint64_t last_end_ = 0;    // and where that range ended
+    std::optional<double> seconds_; // of the part whose address comes next
+};
+
 } // namespace
 
 HttpRequest web_playback_request(std::string_view developer_token, std::string_view user_token,
@@ -105,7 +307,7 @@ HttpRequest web_playback_request(std::string_view developer_token, std::string_v
 }
 
 std::expected<SongAddresses, SongFailure> read_web_playback(const HttpResponse& response) {
-    if (const auto ok = check(response); !ok) {
+    if (const auto ok = check(response, true); !ok) {
         return std::unexpected(ok.error());
     }
     simdjson::dom::parser parser;
@@ -136,6 +338,40 @@ std::expected<SongAddresses, SongFailure> read_web_playback(const HttpResponse& 
         return failed(SongError::NotPlayable, type.empty() ? type : "failureType " + type);
     }
     return addresses;
+}
+
+std::expected<std::span<const std::byte>, SongFailure>
+read_certificate(const HttpResponse& response) {
+    if (const auto ok = check(response, false); !ok) {
+        return std::unexpected(ok.error());
+    }
+    return response.body;
+}
+
+std::expected<SongPlaylist, SongFailure> read_song_playlist(const HttpResponse& response,
+                                                            std::string_view url) {
+    if (const auto ok = check(response, false); !ok) {
+        return std::unexpected(ok.error());
+    }
+    std::string_view text(reinterpret_cast<const char*>(response.body.data()),
+                          response.body.size());
+    PlaylistReader reader(url);
+    while (!text.empty()) {
+        const std::size_t end = text.find('\n');
+        std::string_view line = text.substr(0, end);
+        text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
+        if (line.ends_with('\r')) {
+            line.remove_suffix(1);
+        }
+        if (!reader.line(line)) {
+            return failed(SongError::Other);
+        }
+    }
+    auto playlist = reader.take();
+    if (!playlist) {
+        return failed(SongError::Other);
+    }
+    return std::move(*playlist);
 }
 
 } // namespace am::net
