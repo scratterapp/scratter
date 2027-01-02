@@ -19,6 +19,7 @@ using am::client::CoverSample;
 using am::client::kColorSample;
 using am::client::LinearRgb;
 using am::client::OkLab;
+using am::client::top_edge_color;
 
 namespace {
 
@@ -131,4 +132,13 @@ TEST_CASE("a speck of another color isn't taken for a main one (#839)", "[cover_
     for (const OkLab& color : with_speck) {
         CHECK(color.a < 0.0f); // all green
     }
+}
+
+TEST_CASE("the top edge's color is the average of the first row alone", "[cover_colors]") {
+    const std::vector<std::uint8_t> pixels{0,   51, 255, 255, 102, 51, 255, 255, // the top
+                                           255, 0,  0,   255, 255, 0,  0,   255};
+    const auto [red, green, blue] = top_edge_color(pixels, 2);
+    CHECK(std::abs(red - 0.2f) < 1e-5f);
+    CHECK(std::abs(green - 0.2f) < 1e-5f);
+    CHECK(std::abs(blue - 1.0f) < 1e-5f);
 }

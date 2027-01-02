@@ -7,6 +7,7 @@
 #include "client/views/cover_art.hpp"
 
 #include <SDL3/SDL_render.h>
+#include <imgui.h>
 
 #include <optional>
 #include <string_view>
@@ -30,9 +31,16 @@ class Backdrop {
     // What it shows or fades to; none for plain dark.
     [[nodiscard]] const std::optional<CoverColors>& colors() const { return shown_; }
 
+    // The top edge's average color as last drawn, for the title bar.
+    [[nodiscard]] const ImVec4& top_color() const { return top_color_; }
+    // Starts from that color along the whole top edge and eases into the cover's, so a title bar
+    // in it has no edge below it. After draw().
+    void ease_from_top() const;
+
   private:
     struct Layer {
         TexturePtr texture; // null: plain dark
+        ImVec4 top;
         double since = 0.0;
     };
     void show(SDL_Renderer& renderer, const std::optional<CoverColors>& colors);
@@ -40,6 +48,7 @@ class Backdrop {
     CoverArt& covers_;
     std::optional<CoverColors> shown_;
     std::vector<Layer> layers_; // the newest last, fading in over those before it
+    ImVec4 top_color_;
 };
 
 } // namespace am::client
