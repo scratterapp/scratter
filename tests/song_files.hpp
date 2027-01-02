@@ -1,5 +1,5 @@
-// Makes short songs in memory with FFmpeg's own AAC encoder and MP4 writer. For
-// test_song_reader.cpp.
+// Makes short songs in memory with FFmpeg's own AAC encoder and MP4 writer, plain or locked with a
+// known key. For test_song_reader.cpp.
 #pragma once
 
 #include <catch2/catch_test_macros.hpp>
@@ -11,17 +11,33 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <numbers>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace am::test {
 
 using Bytes = std::vector<std::byte>;
+
+// 00 01 02 ... and 10 11 12 ..., as the writer takes them and as bytes.
+inline constexpr const char* kKeyHex = "000102030405060708090a0b0c0d0e0f";
+inline constexpr const char* kKeyIdHex = "101112131415161718191a1b1c1d1e1f";
+
+[[nodiscard]] constexpr std::array<std::byte, 16> counting_from(int first) {
+    std::array<std::byte, 16> bytes{};
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        bytes[i] = static_cast<std::byte>(first + static_cast<int>(i));
+    }
+    return bytes;
+}
+static_assert(counting_from(0x10).back() == std::byte{0x1f});
 
 [[nodiscard]] inline std::vector<float> tone(std::size_t samples, int rate, double hz) {
     std::vector<float> out(samples);
@@ -34,6 +50,11 @@ using Bytes = std::vector<std::byte>;
 
 struct SongFile {
     int rate = 44100;
+    bool locked = false;
+    // Apple's shape: a start, then parts of about a second.
+    bool in_parts = false;
+    // Whether the file says how long the encoder's silence is. A file in one piece always does.
+    bool edit_list = true;
 };
 
 struct FreeEncoder {
@@ -70,7 +91,20 @@ struct FreeMuxer {
     stream->time_base = {1, song.rate};
     REQUIRE(avio_open_dyn_buf(&muxer->pb) == 0);
 
-    REQUIRE(avformat_write_header(muxer.get(), nullptr) >= 0);
+    AVDictionary* options = nullptr;
+    if (song.in_parts) {
+        const std::string flags = std::string("+frag_keyframe+default_base_moof") +
+                                  (song.edit_list ? "+delay_moov" : "+empty_moov");
+        av_dict_set(&options, "movflags", flags.c_str(), 0);
+        av_dict_set(&options, "frag_duration", "1000000", 0);
+    }
+    if (song.locked) {
+        av_dict_set(&options, "encryption_scheme", "cenc-aes-ctr", 0);
+        av_dict_set(&options, "encryption_key", kKeyHex, 0);
+        av_dict_set(&options, "encryption_kid", kKeyIdHex, 0);
+    }
+    REQUIRE(avformat_write_header(muxer.get(), &options) >= 0);
+    av_dict_free(&options);
 
     const std::unique_ptr<AVFrame, FreeFrame> frame(av_frame_alloc());
     const std::unique_ptr<AVPacket, FreePacket> packet(av_packet_alloc());
@@ -98,6 +132,7 @@ struct FreeMuxer {
     }
     REQUIRE(avcodec_send_frame(encoder.get(), nullptr) == 0);
     write_packets();
+    // A file in parts returns the size of its last box.
     REQUIRE(av_write_trailer(muxer.get()) >= 0);
 
     std::uint8_t* data = nullptr;
@@ -107,6 +142,49 @@ struct FreeMuxer {
     Bytes file(begin, begin + length);
     av_free(data);
     return file;
+}
+
+[[nodiscard]] constexpr std::uint32_t big_endian(std::span<const std::byte> bytes) {
+    std::uint32_t value = 0;
+    for (std::size_t i = 0; i < 4; ++i) {
+        value = (value << 8U) | std::to_integer<std::uint32_t>(bytes[i]);
+    }
+    return value;
+}
+static_assert(big_endian(counting_from(0)) == 0x00010203);
+
+// Where `name` first stands in `file`.
+[[nodiscard]] inline std::size_t find(std::span<const std::byte> file, std::string_view name) {
+    const auto found = std::ranges::search(file, std::as_bytes(std::span(name)));
+    REQUIRE_FALSE(found.empty());
+    return static_cast<std::size_t>(found.begin() - file.begin());
+}
+
+struct SplitSong {
+    Bytes head;
+    std::vector<Bytes> parts;
+};
+
+// What Apple's playlist points at: the start of the file, then each "moof" with its "mdat".
+[[nodiscard]] inline SplitSong split(std::span<const std::byte> file) {
+    SplitSong song;
+    std::size_t part_at = 0;
+    for (std::size_t at = 0; at + 8 <= file.size();) {
+        const std::size_t size = big_endian(file.subspan(at));
+        REQUIRE(size >= 8);
+        const std::string_view kind(reinterpret_cast<const char*>(file.data() + at + 4), 4);
+        if (kind == "moof") {
+            if (song.head.empty()) {
+                song.head.assign(file.begin(), file.begin() + static_cast<std::ptrdiff_t>(at));
+            }
+            part_at = at;
+        } else if (kind == "mdat" && !song.head.empty()) {
+            song.parts.emplace_back(file.begin() + static_cast<std::ptrdiff_t>(part_at),
+                                    file.begin() + static_cast<std::ptrdiff_t>(at + size));
+        }
+        at += size;
+    }
+    return song;
 }
 
 } // namespace am::test

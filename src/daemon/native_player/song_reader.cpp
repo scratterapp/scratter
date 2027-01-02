@@ -2,10 +2,12 @@
 
 extern "C" { // FFmpeg's headers don't say this themselves.
 #include <libavformat/avformat.h>
+#include <libavutil/encryption_info.h>
 #include <libavutil/mem.h>
 }
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -13,18 +15,59 @@ extern "C" { // FFmpeg's headers don't say this themselves.
 namespace am::daemon {
 namespace {
 
-// The file, which FFmpeg reads from memory.
+// In samples, far past the end of any song. A damaged file can say any time, and sums with it
+// would overflow.
+constexpr std::int64_t kNoSongIsThisLong = 1'000'000'000'000;
+
+// The name FFmpeg gives the one lock scheme this reads.
+constexpr std::uint32_t kCenc = MKBETAG('c', 'e', 'n', 'c');
+
+[[nodiscard]] constexpr std::uint32_t big_endian(std::span<const std::byte> bytes) {
+    std::uint32_t value = 0;
+    for (const std::byte byte : bytes) {
+        value = (value << 8U) | std::to_integer<std::uint32_t>(byte);
+    }
+    return value;
+}
+
+// Whether every box of an MP4 file is all there. FFmpeg reads a file that was cut short as a
+// shorter one.
+[[nodiscard]] constexpr bool whole_boxes(std::span<const std::byte> file) {
+    while (!file.empty()) {
+        if (file.size() < 8) {
+            return false;
+        }
+        const std::size_t size = big_endian(file.first(4));
+        if (size < 8 || size > file.size()) {
+            return false;
+        }
+        file = file.subspan(size);
+    }
+    return true;
+}
+
+// A box of eight bytes: its size, and room for its name.
+constexpr std::array<std::byte, 8> kEmptyBox{std::byte{0}, std::byte{0}, std::byte{0},
+                                             std::byte{8}};
+static_assert(big_endian(std::span(kEmptyBox).first(4)) == 8);
+static_assert(whole_boxes(kEmptyBox));
+static_assert(!whole_boxes(std::span(kEmptyBox).first(7)));
+
+// The file's start and one part, which FFmpeg reads as one file.
 struct Source {
     std::span<const std::byte> head;
+    std::span<const std::byte> part;
     std::size_t at = 0;
 
-    [[nodiscard]] constexpr std::size_t size() const { return head.size(); }
+    [[nodiscard]] constexpr std::size_t size() const { return head.size() + part.size(); }
 
     static int read(void* opaque, std::uint8_t* out, int wanted) {
         auto& source = *static_cast<Source*>(opaque);
         std::span<const std::byte> rest;
         if (source.at < source.head.size()) {
             rest = source.head.subspan(source.at);
+        } else if (source.at < source.size()) {
+            rest = source.part.subspan(source.at - source.head.size());
         }
         if (rest.empty()) {
             return AVERROR_EOF;
@@ -66,12 +109,43 @@ struct CloseInput {
 struct FreePacket {
     void operator()(AVPacket* packet) const { av_packet_free(&packet); }
 };
+struct FreeLockInfo {
+    void operator()(AVEncryptionInfo* info) const { av_encryption_info_free(info); }
+};
+
+// What FFmpeg says unlocks `packet`, or nothing for a packet that isn't locked.
+[[nodiscard]] std::expected<std::optional<SampleLock>, SongError> lock_of(const AVPacket& packet) {
+    std::size_t size = 0;
+    const std::uint8_t* side = av_packet_get_side_data(&packet, AV_PKT_DATA_ENCRYPTION_INFO, &size);
+    if (side == nullptr) {
+        return std::nullopt;
+    }
+    const std::unique_ptr<AVEncryptionInfo, FreeLockInfo> info(
+        av_encryption_info_get_side_data(side, size));
+    SampleLock lock;
+    if (!info || info->scheme != kCenc || info->key_id_size != lock.key_id.size() ||
+        info->iv_size != lock.iv.size()) {
+        return std::unexpected(SongError::Damaged);
+    }
+    std::memcpy(lock.key_id.data(), info->key_id, lock.key_id.size());
+    std::memcpy(lock.iv.data(), info->iv, lock.iv.size());
+    for (const AVSubsampleEncryptionInfo& part :
+         std::span(info->subsamples, info->subsample_count)) {
+        lock.subsamples.push_back({part.bytes_of_clear_data, part.bytes_of_protected_data});
+    }
+    return lock;
+}
 
 } // namespace
 
-std::expected<SongPart, SongError> read_part(std::span<const std::byte> head) {
+std::expected<SongPart, SongError> read_part(std::span<const std::byte> head,
+                                             std::span<const std::byte> part) {
     constexpr auto damaged = std::unexpected(SongError::Damaged);
-    Source source{.head = head};
+    if (!whole_boxes(head) || !whole_boxes(part)) {
+        return damaged;
+    }
+
+    Source source{.head = head, .part = part};
     constexpr int kBuffer = 4096;
     auto* buffer = static_cast<std::uint8_t*>(av_malloc(kBuffer));
     const std::unique_ptr<AVIOContext, FreeIo> io(
@@ -115,24 +189,40 @@ std::expected<SongPart, SongError> read_part(std::span<const std::byte> head) {
     if (!packet) {
         return damaged;
     }
+    // The encoder's silence in a song in parts. With an edit list FFmpeg has already moved the
+    // times, and says so in initial_padding.
+    const std::int64_t silence =
+        !part.empty() && codec.initial_padding == 0 ? kAppleEncoderDelay : 0;
     int result = 0;
     while ((result = av_read_frame(file.get(), packet.get())) >= 0) {
         if (packet->stream_index != index) { // a plain file's cover picture
             av_packet_unref(packet.get());
             continue;
         }
-        if (packet->size <= 0 || packet->pts == AV_NOPTS_VALUE) {
+        if ((static_cast<unsigned>(packet->flags) & unsigned{AV_PKT_FLAG_CORRUPT}) != 0 ||
+            packet->size <= 0 || packet->pts == AV_NOPTS_VALUE) {
             return damaged;
         }
         const std::int64_t time = in_samples(packet->pts);
         std::int64_t length = in_samples(packet->duration);
-        // The file says where its sound ends, which can be before the last packet does.
-        if (stream.duration != AV_NOPTS_VALUE) {
+        if (time < -kNoSongIsThisLong || time > kNoSongIsThisLong || length < 0 ||
+            length > kNoSongIsThisLong) {
+            return damaged;
+        }
+        // A plain file says where its sound ends. A part only knows its own length.
+        if (part.empty() && stream.duration != AV_NOPTS_VALUE) {
             length = std::clamp(in_samples(stream.duration), time, time + length) - time;
+        }
+        auto lock = lock_of(*packet);
+        if (!lock) {
+            return damaged;
         }
         const auto data =
             std::as_bytes(std::span(packet->data, static_cast<std::size_t>(packet->size)));
-        out.packets.push_back({.data = {data.begin(), data.end()}, .time = time, .length = length});
+        out.packets.push_back({.data = {data.begin(), data.end()},
+                               .lock = std::move(*lock),
+                               .time = time - silence,
+                               .length = length});
         av_packet_unref(packet.get());
     }
     if (result != AVERROR_EOF || out.packets.empty()) {
