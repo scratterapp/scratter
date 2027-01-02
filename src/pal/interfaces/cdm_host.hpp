@@ -21,6 +21,7 @@ namespace am::pal {
 enum class CdmError : std::uint8_t {
     Refused, // the CDM turned down a certificate, a request or a licence
     NoKey,   // it has no usable key, so the song needs a licence (again)
+    Failed,  // it couldn't unlock a sample
 };
 
 [[nodiscard]] constexpr std::string_view cdm_error_name(CdmError error) noexcept {
@@ -29,9 +30,24 @@ enum class CdmError : std::uint8_t {
         return "refused";
     case CdmError::NoKey:
         return "no usable key";
+    case CdmError::Failed:
+        return "failed";
     }
     return "failed";
 }
+
+struct CdmSubsample {
+    std::uint32_t clear_bytes = 0;
+    std::uint32_t locked_bytes = 0;
+};
+
+// One locked sample ("cenc", which is AES-CTR).
+struct CdmSample {
+    std::span<const std::byte> data{};
+    std::span<const std::byte> key_id{};        // 16 bytes
+    std::span<const std::byte> iv{};            // 8 or 16 bytes
+    std::span<const CdmSubsample> subsamples{}; // none: all of `data` is locked
+};
 
 class CdmSession;
 
@@ -59,6 +75,10 @@ class CdmHost {
     // be several at once, for this song and the next.
     [[nodiscard]] std::expected<CdmSession, CdmError>
     create_session(std::span<const std::byte> pssh);
+
+    // Writes the unlocked sample to `out`, which is as long as sample.data.
+    [[nodiscard]] std::expected<void, CdmError> decrypt(const CdmSample& sample,
+                                                        std::span<std::byte> out);
 
   private:
     friend class CdmSession;

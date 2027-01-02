@@ -2,8 +2,9 @@
 // (cmake/Dependencies.cmake); the library is never shipped or downloaded.
 //
 // It answers each call before the call returns, on the same thread, so nothing here is locked. It
-// isn't told which program it's in (VerifyCdmHost_0), and it has no disk and no screen to ask
-// about.
+// does ask for a timer once it has a licence, to keep track of when keys run out: those fire
+// before the next call into it. It isn't told which program it's in (VerifyCdmHost_0), and it has
+// no disk and no screen to ask about.
 
 #include "cdm_host.hpp"
 
@@ -12,7 +13,9 @@
 #include "content_decryption_module.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstring>
 #include <utility>
 
 #include <dlfcn.h>
@@ -30,12 +33,57 @@ template <typename Function> Function* symbol(void* library, const char* name) n
     return reinterpret_cast<Function*>(::dlsym(library, name));
 }
 
+// What the CDM unlocks a sample into. It asks the host for one and gives it back.
+class Buffer final : public cdm::Buffer {
+  public:
+    explicit Buffer(std::uint32_t capacity) : data_(capacity) {}
+    void Destroy() override { delete this; }
+    [[nodiscard]] std::uint32_t Capacity() const override {
+        return static_cast<std::uint32_t>(data_.size());
+    }
+    std::uint8_t* Data() override { return data_.data(); }
+    void SetSize(std::uint32_t size) override { size_ = std::min(size, Capacity()); }
+    [[nodiscard]] std::uint32_t Size() const override { return size_; }
+
+  private:
+    std::vector<std::uint8_t> data_;
+    std::uint32_t size_ = 0;
+};
+
+class Block final : public cdm::DecryptedBlock {
+  public:
+    Block() = default;
+    ~Block() override { SetDecryptedBuffer(nullptr); }
+    Block(const Block&) = delete;
+    Block& operator=(const Block&) = delete;
+    Block(Block&&) = delete;
+    Block& operator=(Block&&) = delete;
+
+    void SetDecryptedBuffer(cdm::Buffer* buffer) override {
+        if (buffer_ != nullptr && buffer_ != buffer) {
+            buffer_->Destroy();
+        }
+        buffer_ = buffer;
+    }
+    cdm::Buffer* DecryptedBuffer() override { return buffer_; }
+    void SetTimestamp(std::int64_t) override {}
+    [[nodiscard]] std::int64_t Timestamp() const override { return 0; }
+
+  private:
+    cdm::Buffer* buffer_ = nullptr;
+};
+
 // What the CDM said during the call that's going on.
 struct Answer {
     std::string session_id;
     std::vector<std::byte> request;
     std::size_t usable_keys = 0;
     bool resolved = false;
+};
+
+struct Timer {
+    void* context = nullptr;
+    std::chrono::steady_clock::time_point due;
 };
 
 const std::uint8_t* octets(std::span<const std::byte> data) noexcept {
@@ -54,6 +102,8 @@ struct CdmHost::Impl final : cdm::Host_11 {
     cdm::ContentDecryptionModule_11* cdm = nullptr;
     std::string version;
     Answer answer;
+    std::vector<Timer> timers;
+    std::vector<cdm::SubsampleEntry> subsamples;
     std::uint32_t promise = 0;
     bool initialized = false;
 
@@ -71,15 +121,34 @@ struct CdmHost::Impl final : cdm::Host_11 {
     Impl(Impl&&) = delete;
     Impl& operator=(Impl&&) = delete;
 
+    void run_timers() {
+        const auto now = std::chrono::steady_clock::now();
+        std::vector<void*> due;
+        std::erase_if(timers, [&](const Timer& timer) {
+            if (timer.due > now) {
+                return false;
+            }
+            due.push_back(timer.context);
+            return true;
+        });
+        for (void* context : due) {
+            cdm->TimerExpired(context); // may ask for the next one
+        }
+    }
+
     // Before each call that takes a promise id.
     std::uint32_t begin() {
+        run_timers();
         answer = {};
         return ++promise;
     }
 
-    cdm::Buffer* Allocate(std::uint32_t) override { return nullptr; }
+    cdm::Buffer* Allocate(std::uint32_t capacity) override { return new Buffer(capacity); }
 
-    void SetTimer(std::int64_t, void*) override {}
+    void SetTimer(std::int64_t delay_ms, void* context) override {
+        timers.push_back(
+            {context, std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms)});
+    }
 
     cdm::Time GetCurrentWallTime() override {
         return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch())
@@ -205,6 +274,45 @@ std::expected<CdmSession, CdmError> CdmHost::create_session(std::span<const std:
         return std::unexpected(CdmError::Refused);
     }
     return CdmSession(*impl_, std::move(answer.session_id), std::move(answer.request));
+}
+
+std::expected<void, CdmError> CdmHost::decrypt(const CdmSample& sample, std::span<std::byte> out) {
+    // Chrome pads an 8-byte IV with zeros to 16 before a CDM sees it.
+    std::array<std::uint8_t, 16> iv{};
+    if (sample.iv.size() > iv.size()) {
+        return std::unexpected(CdmError::Failed);
+    }
+    std::ranges::copy(std::span(octets(sample.iv), sample.iv.size()), iv.begin());
+    impl_->run_timers();
+    impl_->subsamples.clear();
+    for (const CdmSubsample& part : sample.subsamples) {
+        impl_->subsamples.push_back({part.clear_bytes, part.locked_bytes});
+    }
+
+    cdm::InputBuffer_2 input{};
+    input.data = octets(sample.data);
+    input.data_size = size32(sample.data.size());
+    input.encryption_scheme = cdm::EncryptionScheme::kCenc;
+    input.key_id = octets(sample.key_id);
+    input.key_id_size = size32(sample.key_id.size());
+    input.iv = iv.data();
+    input.iv_size = size32(iv.size());
+    input.subsamples = impl_->subsamples.data();
+    input.num_subsamples = size32(impl_->subsamples.size());
+
+    Block block;
+    const cdm::Status status = impl_->cdm->Decrypt(input, &block);
+    if (status == cdm::kNoKey) {
+        return std::unexpected(CdmError::NoKey);
+    }
+    cdm::Buffer* const unlocked = block.DecryptedBuffer();
+    if (status != cdm::kSuccess || unlocked == nullptr || unlocked->Size() != out.size()) {
+        return std::unexpected(CdmError::Failed);
+    }
+    if (!out.empty()) {
+        std::memcpy(out.data(), unlocked->Data(), out.size());
+    }
+    return {};
 }
 
 CdmSession::CdmSession(CdmHost::Impl& host, std::string id, std::vector<std::byte> request) noexcept

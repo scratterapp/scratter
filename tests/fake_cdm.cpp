@@ -1,6 +1,7 @@
 // Stands in for the Widevine CDM in test_cdm_host, which loads it as a shared library. It does
-// what the tests ask for by name: the certificate "refuse"; and the licences "refuse", "no-key"
-// and "key". A licence is for the key id of its session's pssh box.
+// what the tests ask for by name: the certificate "refuse"; and the licences "refuse", "no-key",
+// "key", and "brief", whose key goes when a timer it asks for fires. A licence is for the key id
+// of its session's pssh box. Unlocking a byte is XOR with 0x5a.
 
 #include "content_decryption_module.h"
 
@@ -8,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <string>
 #include <string_view>
@@ -19,6 +21,7 @@ using KeyId = std::array<std::uint8_t, 16>;
 struct Session {
     KeyId key_id{};
     bool usable = false;
+    bool brief = false;
 };
 
 class Fake final : public cdm::ContentDecryptionModule_11 {
@@ -64,11 +67,15 @@ class Fake final : public cdm::ContentDecryptionModule_11 {
         }
         Session& session = found->second;
         session.usable = licence != "no-key";
+        session.brief = licence == "brief";
         const cdm::KeyInformation key{.key_id = session.key_id.data(),
                                       .key_id_size = 16,
                                       .status = session.usable ? cdm::kUsable : cdm::kExpired,
                                       .system_code = 0};
         host_.OnSessionKeysChange(id, id_size, session.usable, &key, 1);
+        if (session.brief) {
+            host_.SetTimer(0, this);
+        }
         host_.OnResolvePromise(promise);
     }
 
@@ -81,10 +88,41 @@ class Fake final : public cdm::ContentDecryptionModule_11 {
         host_.OnResolvePromise(promise);
     }
 
-    void TimerExpired(void*) override {}
+    void TimerExpired(void*) override {
+        for (auto& [id, session] : sessions_) {
+            session.usable = session.usable && !session.brief;
+        }
+    }
 
-    cdm::Status Decrypt(const cdm::InputBuffer_2&, cdm::DecryptedBlock*) override {
-        return cdm::kNoKey;
+    cdm::Status Decrypt(const cdm::InputBuffer_2& input, cdm::DecryptedBlock* block) override {
+        const bool have_key = std::ranges::any_of(sessions_, [&](const auto& entry) {
+            return entry.second.usable && input.key_id_size == 16 &&
+                   std::memcmp(entry.second.key_id.data(), input.key_id, 16) == 0;
+        });
+        if (!have_key) {
+            return cdm::kNoKey;
+        }
+        if (input.iv_size != 16) {
+            return cdm::kDecryptError; // Chrome always gives 16
+        }
+        cdm::Buffer* out = host_.Allocate(input.data_size);
+        std::copy_n(input.data, input.data_size, out->Data());
+        out->SetSize(input.data_size);
+        std::uint32_t at = 0;
+        const auto unlock = [&](std::uint32_t count) {
+            for (std::uint32_t i = 0; i < count && at < input.data_size; ++i, ++at) {
+                out->Data()[at] = static_cast<std::uint8_t>(unsigned{out->Data()[at]} ^ 0x5aU);
+            }
+        };
+        for (std::uint32_t i = 0; i < input.num_subsamples; ++i) {
+            at += input.subsamples[i].clear_bytes;
+            unlock(input.subsamples[i].cipher_bytes);
+        }
+        if (input.num_subsamples == 0) {
+            unlock(input.data_size);
+        }
+        block->SetDecryptedBuffer(out);
+        return cdm::kSuccess;
     }
 
     void Destroy() override { delete this; }
