@@ -153,6 +153,8 @@ jobs:
           # dbus gives the tests a session bus (see Test below).
           # llvm-20 has llvm-cov-20, for the coverage check.
           sudo apt-get install --no-install-recommends -y ccache clang-20 llvm-20 lld libclang-rt-20-dev ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev dbus
+          # FFmpeg, for the native player's build (AM_WITH_NATIVE_PLAYER).
+          sudo apt-get install --no-install-recommends -y libavformat-dev libavcodec-dev libavutil-dev libswresample-dev
           # What SDL3 needs to build its X11 and Wayland drivers for am-ui
           # (docs/SETUP.md). The test runs it with SDL's offscreen driver.
           sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
@@ -172,11 +174,13 @@ jobs:
           restore-keys: ccache-${{ env.PRESET }}-
       - name: Configure
         # The C compiler too, for SDL3: sanitized C and C++ must come from the
-        # same compiler. linux-debug also counts the lines the tests run.
+        # same compiler. linux-debug also counts the lines the tests run. It
+        # and linux-asan build the native player (#187); linux-tsan and
+        # linux-rtsan build without it, as a plain configure does.
         uses: ./.github/actions/configure
         with:
           preset: ${{ env.PRESET }}
-          options: -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 -DAM_ENABLE_COVERAGE=${{ env.PRESET == 'linux-debug' && 'ON' || 'OFF' }}
+          options: -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 -DAM_ENABLE_COVERAGE=${{ env.PRESET == 'linux-debug' && 'ON' || 'OFF' }} -DAM_WITH_NATIVE_PLAYER=${{ (env.PRESET == 'linux-debug' || env.PRESET == 'linux-asan') && 'ON' || 'OFF' }}
       - name: Build
         run: cmake --build --preset ${{ env.PRESET }}
       - name: Save ccache
@@ -366,12 +370,14 @@ jobs:
           echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main" | sudo tee /etc/apt/sources.list.d/llvm-23.list
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y clang-20 clang-tidy-23 clang-tools-23 ninja-build pkg-config libpipewire-0.3-dev libasound2-dev libsecret-1-dev libsystemd-dev libcurl4-openssl-dev
+          sudo apt-get install --no-install-recommends -y libavformat-dev libavcodec-dev libavutil-dev libswresample-dev
           sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdecor-0-dev libfreetype-dev libjpeg-dev libpng-dev
       - name: Configure
         uses: ./.github/actions/configure
         with:
           preset: linux-debug
-          options: -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20
+          # With the native player, so its files are checked too.
+          options: -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 -DAM_WITH_NATIVE_PLAYER=ON
       - name: clang-tidy
         # Needs no build: the only files the build generates are .cpp files
         # (cmake/EmbedFile.cmake), which aren't in the folders checked here.
@@ -399,7 +405,7 @@ jobs:
               cp -R build/linux-debug/_deps/*-src cmake/Dependencies.cmake "$deps"
               sources=(-DAM_DEPS_CACHE_DIR="$deps")
             fi
-            (cd "$base" && cmake --preset linux-debug "${answers[@]}" "${sources[@]}" -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 > "$RUNNER_TEMP/base.log") || { cat "$RUNNER_TEMP/base.log"; exit 1; }
+            (cd "$base" && cmake --preset linux-debug "${answers[@]}" "${sources[@]}" -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 -DAM_WITH_NATIVE_PLAYER=ON > "$RUNNER_TEMP/base.log") || { cat "$RUNNER_TEMP/base.log"; exit 1; }
             python3 -I tools/tidy/affected.py --base "$base" --scan-deps clang-scan-deps-23 > "$RUNNER_TEMP/affected"
             mapfile -t files < <(sed -E 's/[][().+*?^$|{}\\]/\\&/g; s/.*/^&$/' "$RUNNER_TEMP/affected")
             echo "${#files[@]} files to check"

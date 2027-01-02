@@ -120,6 +120,21 @@ your own build. The LGPL 3 and the GPL 3, which it builds on, follow.
     am_add_notice("GNU General Public License, version 3" "${licenses}/GPL-3.0.txt")
 endif()
 
+if(AM_WITH_NATIVE_PLAYER)
+    # The header is built into the daemon. Its repository has no license file: it names Chromium's.
+    am_add_notice("Widevine CDM interface headers, from Chromium, under the BSD 3-Clause License"
+        "${licenses}/Chromium-BSD-3-Clause.txt")
+    file(APPEND "${notices_file}" "
+${AM_DISPLAY_NAME} uses FFmpeg's libraries libavformat, libavcodec, libavutil and
+libswresample. They aren't part of ${AM_DISPLAY_NAME}: they're shared libraries from your
+system, and you can replace them with your own build. FFmpeg is under the GNU Lesser General
+Public License, version 2.1 or later, or the GNU General Public License where your system's
+build includes GPL parts. The LGPL 3 and the GPL 3 follow.
+")
+    am_add_notice("GNU Lesser General Public License, version 3" "${licenses}/LGPL-3.0.txt")
+    am_add_notice("GNU General Public License, version 3" "${licenses}/GPL-3.0.txt")
+endif()
+
 # The PKGBUILD's version is the project's, or a beta of it (0.1.0beta1).
 file(STRINGS PKGBUILD pkgver REGEX "^pkgver=")
 string(REGEX REPLACE "beta[0-9]+$" "" release "${pkgver}")

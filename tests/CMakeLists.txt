@@ -143,6 +143,13 @@ if(WIN32)
          test_login_start_win32)
 endif()
 
+# The daemon's own player (#187). test_cdm_host loads a stand-in for the
+# Widevine CDM, and test_browser_host_off checks what stands in for the player
+# until it's written.
+if(AM_WITH_NATIVE_PLAYER)
+    list(APPEND AM_TESTS test_cdm_host test_song_reader test_aac_decoder test_browser_host_off)
+endif()
+
 # The Linux web view on the system's QtWebEngine (#426), driven for real, and
 # the daemon's host on it.
 if(AM_WITH_QTWEBENGINE)
@@ -187,6 +194,22 @@ foreach(test ${AM_TESTS})
     catch_discover_tests(${test} DISCOVERY_MODE PRE_TEST
                          PROPERTIES SKIP_REGULAR_EXPRESSION "AM_TEST_SKIPPED" ${extra_properties})
 endforeach()
+
+if(AM_WITH_NATIVE_PLAYER)
+    add_library(fake_cdm MODULE fake_cdm.cpp)
+    target_link_libraries(fake_cdm PRIVATE am_cdm_header)
+    am_enable_warnings(fake_cdm)
+    target_compile_definitions(test_cdm_host PRIVATE AM_FAKE_CDM="$<TARGET_FILE:fake_cdm>")
+    add_dependencies(test_cdm_host fake_cdm)
+    # These two make their own test files with FFmpeg.
+    target_link_libraries(test_song_reader PRIVATE am_native_player PkgConfig::FFMPEG)
+    target_link_libraries(test_aac_decoder PRIVATE am_native_player PkgConfig::FFMPEG)
+    # Built the way the daemon builds it.
+    target_sources(test_browser_host_off PRIVATE
+                   "${PROJECT_SOURCE_DIR}/src/daemon/browser_host/browser_host_off.cpp")
+    target_compile_definitions(test_browser_host_off PRIVATE AM_WITH_NATIVE_PLAYER)
+    target_link_libraries(test_browser_host_off PRIVATE am_page_events)
+endif()
 
 if(AM_WITH_QTWEBENGINE)
     target_link_libraries(test_web_view PRIVATE am_pal_qt)
@@ -355,6 +378,19 @@ if(LINUX)
     add_dependencies(test_amapi amapi)
     am_enable_warnings(test_amapi)
     catch_discover_tests(test_amapi DISCOVERY_MODE PRE_TEST)
+    if(AM_WITH_NATIVE_PLAYER)
+        target_compile_definitions(test_amapi PRIVATE AM_WITH_NATIVE_PLAYER)
+    endif()
+
+    # Each of the two plays songs, so a build has one at most. Only configures:
+    # the root CMakeLists.txt stops before it looks for anything.
+    add_test(NAME cmake_refuses_two_players
+             COMMAND "${CMAKE_COMMAND}" -S "${PROJECT_SOURCE_DIR}"
+                     -B "${CMAKE_CURRENT_BINARY_DIR}/two_players"
+                     "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                     -DAM_WITH_NATIVE_PLAYER=ON -DAM_WITH_QTWEBENGINE=ON)
+    set_tests_properties(cmake_refuses_two_players PROPERTIES
+                         PASS_REGULAR_EXPRESSION "AM_WITH_NATIVE_PLAYER and AM_WITH_QTWEBENGINE")
 endif()
 
 # amctl's argument parser lives with amctl, in tools/.

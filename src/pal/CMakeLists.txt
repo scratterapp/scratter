@@ -23,6 +23,9 @@ if(LINUX)
         linux/crash_dumps.cpp
         linux/settings_files.cpp
     )
+    if(AM_WITH_NATIVE_PLAYER)
+        list(APPEND AM_PAL_SOURCES linux/cdm_host.cpp)
+    endif()
     if(NOT AM_WITH_QTWEBENGINE) # else am_pal_qt has it, below
         list(APPEND AM_PAL_SOURCES linux/web_view_none.cpp)
     endif()
@@ -70,6 +73,15 @@ if(AM_WITH_QTWEBENGINE)
     # daemon also puts the sites in the player page's own policy.
     target_compile_definitions(am_pal_qt PUBLIC AM_WEB_VIEW_ASKS_LATE)
     am_enable_warnings(am_pal_qt)
+endif()
+
+if(AM_WITH_NATIVE_PLAYER)
+    # Chromium's header for talking to a Widevine CDM (cmake/Dependencies.cmake),
+    # and dlopen() to load one. The test's stand-in CDM uses the header too.
+    FetchContent_MakeAvailable(chromium_cdm)
+    add_library(am_cdm_header INTERFACE)
+    target_include_directories(am_cdm_header SYSTEM INTERFACE "${chromium_cdm_SOURCE_DIR}")
+    target_link_libraries(am_pal PRIVATE am_cdm_header ${CMAKE_DL_LIBS})
 endif()
 
 if(WIN32)

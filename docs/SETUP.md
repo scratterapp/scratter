@@ -138,6 +138,17 @@ cmake --build build/qt
 build/qt/scratterd
 ```
 
+`AM_WITH_NATIVE_PLAYER` is a player of the daemon's own, without a browser (#187). It can't
+play a song yet, so such a build only plays the test tone. It needs the system's FFmpeg
+libraries (Arch: `ffmpeg`; Ubuntu: `libavformat-dev libavcodec-dev libavutil-dev
+libswresample-dev`), and its first configure downloads the header for the Widevine interface,
+never Widevine itself. It can't be on together with `AM_WITH_QTWEBENGINE`.
+
+```sh
+cmake --preset linux-debug -B build/native -DAM_WITH_NATIVE_PLAYER=ON
+cmake --build build/native
+```
+
 ## The Apple Music developer token
 
 Anything that talks to the Apple Music API needs a developer token: a long
