@@ -257,6 +257,9 @@ LAYERS = {
     "src/daemon/browser_host": ("src/common", "src/net", "src/pal/interfaces", "src/daemon"),
     "src/daemon": ("src/common", "src/net", "src/pal/interfaces", "src/daemon/audio_engine",
                    "src/daemon/browser_host"),
+    # The daemon's own player (#187), which stands behind daemon/browser_host.hpp too.
+    "src/daemon/native_player": ("src/common", "src/net", "src/pal/interfaces", "src/daemon",
+                                 "src/daemon/audio_engine", "src/daemon/browser_host"),
     "src/client/fonts": (),
     "src/client/views": ("src/common", "src/client"),
     "src/client": ("src/common", "src/net", "src/pal/interfaces", "src/client/views",

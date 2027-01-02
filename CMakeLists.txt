@@ -27,6 +27,16 @@ option(AM_WITH_QTWEBENGINE "Play songs through the system's QtWebEngine (Linux, 
 if(AM_WITH_QTWEBENGINE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "AM_WITH_QTWEBENGINE is for Linux.")
 endif()
+# A player of the daemon's own, without a browser (#187): the system's FFmpeg
+# and the installed Widevine. It can't play a song yet.
+option(AM_WITH_NATIVE_PLAYER "Play songs in the daemon, without a browser (Linux, #187)" OFF)
+if(AM_WITH_NATIVE_PLAYER AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "AM_WITH_NATIVE_PLAYER is for Linux.")
+endif()
+if(AM_WITH_NATIVE_PLAYER AND AM_WITH_QTWEBENGINE)
+    message(FATAL_ERROR
+        "AM_WITH_NATIVE_PLAYER and AM_WITH_QTWEBENGINE are both players. Turn one off.")
+endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(MsvcRuntime)
@@ -58,6 +68,20 @@ add_library(am_playback STATIC src/daemon/playback.cpp)
 target_link_libraries(am_playback PUBLIC am_page_events am_pal am_common)
 am_enable_warnings(am_playback)
 
+# The native player's reading and decoding, apart from the daemon so the tests
+# can use it.
+if(AM_WITH_NATIVE_PLAYER)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
+                      libavformat libavcodec libavutil libswresample)
+    add_library(am_native_player STATIC
+        src/daemon/native_player/aac_decoder.cpp
+        src/daemon/native_player/song_reader.cpp
+    )
+    target_link_libraries(am_native_player PUBLIC am_common PRIVATE PkgConfig::FFMPEG)
+    am_enable_warnings(am_native_player)
+endif()
+
 set(AM_DAEMON_TARGET "${AM_APP_NAME}d")
 add_executable(${AM_DAEMON_TARGET}
     src/daemon/main_daemon.cpp
@@ -84,8 +108,12 @@ if(WIN32 OR AM_WITH_QTWEBENGINE)
         target_link_libraries(${AM_DAEMON_TARGET} PRIVATE am_pal_qt)
     endif()
 else()
-    # Stands in for the web view and says how to turn it on.
+    # Stands in for a player: says how to turn one on, or that the native one
+    # can't play yet.
     target_sources(${AM_DAEMON_TARGET} PRIVATE src/daemon/browser_host/browser_host_off.cpp)
+    if(AM_WITH_NATIVE_PLAYER)
+        target_compile_definitions(${AM_DAEMON_TARGET} PRIVATE AM_WITH_NATIVE_PLAYER)
+    endif()
 endif()
 
 # A command-line remote for the daemon (play, pause, volume, status), for
@@ -99,6 +127,10 @@ am_enable_warnings(amctl)
 # the keyring and searches the catalog with it.
 add_executable(amapi tools/amapi/main_amapi.cpp)
 target_link_libraries(amapi PRIVATE am_net am_pal am_common)
+if(AM_WITH_NATIVE_PLAYER)
+    # For its licence command, which loads the CDM through am_pal.
+    target_compile_definitions(amapi PRIVATE AM_WITH_NATIVE_PLAYER)
+endif()
 am_enable_warnings(amapi)
 
 # am-ui's connection to the daemon and its telemetry reader, kept apart from

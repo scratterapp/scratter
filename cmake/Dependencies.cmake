@@ -76,6 +76,15 @@ FetchContent_Declare(
     EXCLUDE_FROM_ALL
 )
 
+# Only the headers that describe a Widevine CDM's interface, never a CDM. A git commit, not an
+# archive: this site's archives can change their hash. No CMakeLists.txt; src/pal uses the folder.
+FetchContent_Declare(
+    chromium_cdm
+    GIT_REPOSITORY https://chromium.googlesource.com/chromium/cdm
+    # main on 2026-07-06.
+    GIT_TAG d6c4e1ea4c8fc3dcd98ac3ab5a981f63067223a4
+)
+
 FetchContent_Declare(
     Catch2
     # v3.9.1, by commit: a tag can be moved to other code, a commit can't.
