@@ -79,6 +79,7 @@ set(AM_TESTS
     test_sign_in_sync
     test_imgui_flags
     test_theme
+    test_title_bar
     test_popup_watch
     test_web_view
     test_loopback_peer
