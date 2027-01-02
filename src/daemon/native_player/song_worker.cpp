@@ -1,13 +1,20 @@
 #include "daemon/native_player/song_worker.hpp"
 
+#include "common/arena_allocator.hpp"
+#include "net/catalog_parser.hpp"
 #include "net/developer_token.hpp"
+#include "net/http_client.hpp"
+#include "net/music_api.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdio>
+#include <map>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -16,6 +23,9 @@ namespace am::daemon {
 namespace {
 
 using common::PlaybackState;
+
+// Room for Apple's answer about the user's store.
+constexpr std::size_t kArenaBytes = std::size_t{64} * 1024;
 
 // Why a song stopped short of its end. With no error, another took its place, or we're quitting.
 struct Halt {
@@ -32,8 +42,39 @@ struct Song {
     std::uint64_t number = 0; // of the load() that asked for it
 };
 
+// An answer, with the body it points into.
+struct Reply {
+    std::vector<std::byte> bytes;
+    net::HttpResponse response;
+};
+
 [[nodiscard]] std::unexpected<Halt> halt(PageError error, std::string detail) {
     return std::unexpected(Halt{.detail = std::move(detail), .error = error});
+}
+
+// Whether `reply` came with `status`. `with_tokens`: a 401 or 403 is about them.
+[[nodiscard]] Step<void> answered(const Reply& reply, long status, bool with_tokens) {
+    const net::HttpResponse& response = reply.response;
+    if (response.error != net::HttpError::None) {
+        const bool refused = response.error == net::HttpError::BadRequest ||
+                             response.error == net::HttpError::TooLarge;
+        return halt(refused ? PageError::Other : PageError::Network,
+                    std::string(net::to_string(response.error)));
+    }
+    if (response.status == status) {
+        return {};
+    }
+    PageError error = PageError::Other;
+    if (response.status == 429) {
+        error = PageError::TooManyRequests;
+    } else if (with_tokens && response.status == 401) {
+        error = PageError::Token;
+    } else if (with_tokens && response.status == 403) {
+        error = PageError::SignIn;
+    } else if (with_tokens && response.status == 404) {
+        error = PageError::NotFound;
+    }
+    return halt(error, "HTTP " + std::to_string(response.status));
 }
 
 } // namespace
@@ -51,6 +92,7 @@ struct SongWorker::State {
         if (thread.joinable()) {
             thread.join();
         }
+        http.reset(); // its thread calls on_reply(), which uses the rest
         net::wipe_secret(developer_token);
         if (user_token) {
             net::wipe_secret(*user_token);
@@ -81,6 +123,98 @@ struct SongWorker::State {
     // Under `mutex`.
     [[nodiscard]] bool stale(const Song& song) const { return song.number != asked; }
 
+    // On the HTTP thread.
+    void on_reply(const net::HttpResponse& response) {
+        const std::lock_guard lock(mutex);
+        const auto found = replies.find(response.id);
+        if (found == replies.end()) {
+            return;
+        }
+        Reply& reply = found->second.emplace();
+        reply.bytes.reserve(response.body.size() + net::kBodyPadding);
+        reply.bytes.assign(response.body.begin(), response.body.end());
+        reply.bytes.resize(response.body.size() + net::kBodyPadding);
+        reply.response = response;
+        reply.response.body = std::span(reply.bytes).first(response.body.size());
+        woken.notify_all();
+    }
+
+    // Sends a request without waiting for its answer. Under `mutex`.
+    [[nodiscard]] net::RequestId ask_locked(net::HttpRequest request) {
+        if (options.route) {
+            options.route(request.url);
+        }
+        const net::RequestId id =
+            request.body.empty() ? http->get(std::move(request)) : http->post(std::move(request));
+        replies.emplace(id, std::nullopt);
+        return id;
+    }
+
+    // Under `mutex`.
+    void forget_requests_locked() {
+        for (const auto& [id, reply] : replies) {
+            if (!reply) {
+                http->cancel(id);
+            }
+        }
+        replies.clear();
+    }
+
+    [[nodiscard]] Step<Reply> wait_for(const Song& song, net::RequestId id) {
+        std::unique_lock lock(mutex);
+        woken.wait(lock, [&] { return stale(song) || replies.at(id).has_value(); });
+        if (stale(song)) {
+            return std::unexpected(Halt{});
+        }
+        Reply reply = std::move(*replies.at(id));
+        replies.erase(id);
+        return reply;
+    }
+
+    // Asks, and waits for the answer. `make` builds the request under `mutex`, where the tokens
+    // are.
+    [[nodiscard]] Step<Reply> fetch(const Song& song, const auto& make) {
+        std::unique_lock lock(mutex);
+        if (stale(song)) {
+            return std::unexpected(Halt{});
+        }
+        const net::RequestId id = ask_locked(make());
+        lock.unlock();
+        return wait_for(song, id);
+    }
+
+    // Finds the user's store, which is where a song is looked up.
+    [[nodiscard]] Step<void> describe(const Song& song) {
+        std::string store;
+        {
+            const std::lock_guard lock(mutex);
+            store = storefront;
+        }
+        auto parser = net::CatalogParser::create();
+        auto arena = common::LinearArena::create(kArenaBytes);
+        if (!parser || !arena) {
+            return halt(PageError::Other, "out of memory");
+        }
+        if (store.empty()) {
+            const auto reply =
+                fetch(song, [&] { return net::storefront_request(developer_token, *user_token); });
+            if (!reply) {
+                return std::unexpected(reply.error());
+            }
+            if (const auto ok = answered(*reply, 200, true); !ok) {
+                return std::unexpected(ok.error());
+            }
+            const auto found = parser->parse_storefront(reply->response.body, *arena);
+            if (!found || !net::valid_storefront(*found)) {
+                return halt(PageError::Other, "no storefront in Apple's answer");
+            }
+            store = *found;
+            const std::lock_guard lock(mutex);
+            storefront = store;
+        }
+        return {};
+    }
+
     [[nodiscard]] Step<void> play(const Song& song) {
         {
             std::unique_lock lock(mutex);
@@ -93,6 +227,9 @@ struct SongWorker::State {
             if (user_token->empty()) {
                 return halt(PageError::Other, "sign in first, as there are no previews yet");
             }
+        }
+        if (const auto described = describe(song); !described) {
+            return std::unexpected(described.error());
         }
         return halt(PageError::Other, "can't play a song yet");
     }
@@ -107,6 +244,7 @@ struct SongWorker::State {
             }
             const Song song{.id = song_id, .load = load, .number = asked};
             taken = asked;
+            forget_requests_locked();
             lock.unlock();
 
             const auto played = play(song);
@@ -124,10 +262,14 @@ struct SongWorker::State {
     }
 
     SongWorkerOptions options;
-    // Under `mutex`, as is everything below but `thread`.
+    // Under `mutex`, as is everything below but `http` and `thread`.
     std::string developer_token;
     std::optional<std::string> user_token; // nothing until the daemon says
+    std::string storefront;                // of that user
     std::vector<PageEvent> events;
+    // The requests that are out, and their answers once they are in.
+    std::map<net::RequestId, std::optional<Reply>> replies;
+    std::unique_ptr<net::HttpClient> http;
     std::thread thread;
     std::mutex mutex;
     std::condition_variable woken;
@@ -139,6 +281,12 @@ struct SongWorker::State {
 
 std::expected<SongWorker, std::string> SongWorker::start(SongWorkerOptions options) {
     auto state = std::make_unique<State>(std::move(options));
+    auto http = net::HttpClient::create(
+        [raw = state.get()](const net::HttpResponse& response) { raw->on_reply(response); });
+    if (!http) {
+        return std::unexpected("couldn't start HTTP: " + http.error().message());
+    }
+    state->http = std::move(*http);
     state->thread = std::thread([raw = state.get()] { raw->run(); });
     return SongWorker(std::move(state));
 }
@@ -165,6 +313,7 @@ void SongWorker::set_user_token(std::string&& token) {
             net::wipe_secret(*state_->user_token);
         }
         state_->user_token = token;
+        state_->storefront.clear();
     }
     net::wipe_secret(token);
     state_->woken.notify_all();

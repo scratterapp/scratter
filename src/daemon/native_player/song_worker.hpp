@@ -1,6 +1,6 @@
 #pragma once
 
-// The daemon's own player, without a browser (#187): one thread that takes the songs in turn. It says what happens with the
+// Gets a song from Apple without a browser (#187): one thread that asks Apple for it. It says what happens with the
 // player page's events, so the daemon treats it as it does the page.
 //
 // No part, licence, token or address reaches the disk or a log.
@@ -19,6 +19,8 @@ namespace am::daemon {
 struct SongWorkerOptions {
     // Called when there's an event to take, from any thread. Must not block.
     std::function<void()> on_event{};
+    // Changes an address just before it's asked. Only the tests set it, to reach their own server.
+    std::function<void(std::string& url)> route{};
 };
 
 class SongWorker {

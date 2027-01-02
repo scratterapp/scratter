@@ -27,8 +27,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -171,6 +173,12 @@ class TestServer {
         text_answer_ = std::move(how);
     }
 
+    // Before all of the above: `how` sees each whole request, and answers it or passes.
+    void answer_with(std::function<std::optional<Answer>(const std::string& request)> how) {
+        const std::lock_guard lock(mutex_);
+        handler_ = std::move(how);
+    }
+
     [[nodiscard]] int requests() const {
         const std::lock_guard lock(mutex_);
         return requests_;
@@ -251,7 +259,9 @@ class TestServer {
             const std::lock_guard lock(mutex_);
             ++requests_;
             last_request_ = request;
-            if (!text_.empty() && request.contains(text_)) {
+            if (const auto handled = handler_ ? handler_(request) : std::nullopt) {
+                how = *handled;
+            } else if (!text_.empty() && request.contains(text_)) {
                 how = text_answer_;
             } else if (const auto found = answers_.find(path); found != answers_.end()) {
                 how = found->second;
@@ -290,6 +300,7 @@ class TestServer {
     std::condition_variable woken_;
     bool stopping_ = false;
     std::map<std::string, Answer> answers_;
+    std::function<std::optional<Answer>(const std::string&)> handler_;
     std::string text_;
     Answer text_answer_;
     int requests_ = 0;
