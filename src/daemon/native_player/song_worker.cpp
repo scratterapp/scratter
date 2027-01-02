@@ -6,6 +6,7 @@
 #include "net/developer_token.hpp"
 #include "net/http_client.hpp"
 #include "net/music_api.hpp"
+#include "net/song_playback.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -50,8 +51,43 @@ struct Reply {
     net::HttpResponse response;
 };
 
+// What it takes to play a song's parts.
+struct Opened {
+    net::SongPlaylist playlist;
+    std::vector<std::byte> head; // what every part needs before it
+    pal::CdmSession session;     // holds the key while it lives
+};
+
+[[nodiscard]] constexpr PageError page_error(net::SongError error) noexcept {
+    switch (error) {
+    case net::SongError::Network:
+        return PageError::Network;
+    case net::SongError::TooManyRequests:
+        return PageError::TooManyRequests;
+    case net::SongError::Token:
+        return PageError::Token;
+    case net::SongError::SignIn:
+        return PageError::SignIn;
+    case net::SongError::NotPlayable:
+        return PageError::NotPlayable;
+    case net::SongError::License:
+        return PageError::License;
+    case net::SongError::Other:
+        break;
+    }
+    return PageError::Other;
+}
+
 [[nodiscard]] std::unexpected<Halt> halt(PageError error, std::string detail) {
     return std::unexpected(Halt{.detail = std::move(detail), .error = error});
+}
+
+[[nodiscard]] std::unexpected<Halt> halt(const net::SongFailure& failure) {
+    std::string detail{net::to_string(failure.error)};
+    if (!failure.detail.empty()) {
+        detail += " (" + failure.detail + ")";
+    }
+    return halt(page_error(failure.error), std::move(detail));
 }
 
 // Whether `reply` came with `status`. `with_tokens`: a 401 or 403 is about them.
@@ -79,6 +115,20 @@ struct Reply {
     return halt(error, "HTTP " + std::to_string(response.status));
 }
 
+[[nodiscard]] net::HttpRequest part_request(const net::SongPart& part) {
+    net::HttpRequest request{.url = part.url};
+    if (part.length > 0) {
+        request.headers.push_back({.name = "Range",
+                                   .value = "bytes=" + std::to_string(part.offset) + "-" +
+                                            std::to_string(part.offset + part.length - 1)});
+    }
+    return request;
+}
+
+[[nodiscard]] constexpr long part_status(const net::SongPart& part) noexcept {
+    return part.length > 0 ? 206 : 200;
+}
+
 // The catalog's song, as the daemon shows it.
 [[nodiscard]] PageTrack track_of(const net::Song& song, std::uint64_t id) {
     std::string cover{song.artwork.url_template};
@@ -104,7 +154,8 @@ struct Reply {
 } // namespace
 
 struct SongWorker::State {
-    explicit State(SongWorkerOptions worker_options) : options(std::move(worker_options)) {}
+    State(pal::CdmHost host, SongWorkerOptions worker_options)
+        : options(std::move(worker_options)), cdm(std::move(host)) {}
 
     ~State() {
         {
@@ -207,6 +258,17 @@ struct SongWorker::State {
         return wait_for(song, id);
     }
 
+    // A file of the song itself. Those are asked for without the tokens.
+    [[nodiscard]] Step<Reply> download(const Song& song, const net::SongPart& part) {
+        auto reply = fetch(song, [&] { return part_request(part); });
+        if (reply) {
+            if (const auto ok = answered(*reply, part_status(part), false); !ok) {
+                return std::unexpected(ok.error());
+            }
+        }
+        return reply;
+    }
+
     // Says what the song is.
     [[nodiscard]] Step<void> describe(const Song& song) {
         std::string store;
@@ -256,6 +318,79 @@ struct SongWorker::State {
         return {};
     }
 
+    // Everything up to the key: where the song is, its parts and the licence.
+    [[nodiscard]] Step<Opened> open(const Song& song) {
+        const auto playback = fetch(
+            song, [&] { return net::web_playback_request(developer_token, *user_token, song.id); });
+        if (!playback) {
+            return std::unexpected(playback.error());
+        }
+        const auto addresses = net::read_web_playback(playback->response);
+        if (!addresses) {
+            return halt(addresses.error());
+        }
+
+        const auto got_certificate =
+            fetch(song, [&] { return net::HttpRequest{.url = addresses->certificate}; });
+        if (!got_certificate) {
+            return std::unexpected(got_certificate.error());
+        }
+        const auto certificate = net::read_certificate(got_certificate->response);
+        if (!certificate) {
+            return halt(certificate.error());
+        }
+        if (const auto set = cdm.set_server_certificate(*certificate); !set) {
+            return halt(PageError::License, "Widevine refused the certificate");
+        }
+
+        const auto got_playlist =
+            fetch(song, [&] { return net::HttpRequest{.url = addresses->playlist}; });
+        if (!got_playlist) {
+            return std::unexpected(got_playlist.error());
+        }
+        auto playlist = net::read_song_playlist(got_playlist->response, addresses->playlist);
+        if (!playlist) {
+            return halt(playlist.error());
+        }
+
+        auto session = cdm.create_session(net::widevine_pssh(playlist->key_id));
+        if (!session) {
+            return halt(PageError::License, "Widevine made no licence request");
+        }
+        std::expected<net::HttpRequest, net::SongFailure> request;
+        {
+            const std::lock_guard lock(mutex);
+            request = net::song_licence_request(developer_token, *user_token, addresses->key_server,
+                                                playlist->key_uri, session->request(), song.id);
+        }
+        if (!request) {
+            return halt(request.error());
+        }
+        const auto got_licence = fetch(song, [&] { return std::move(*request); });
+        if (!got_licence) {
+            return std::unexpected(got_licence.error());
+        }
+        const auto licence = net::read_song_licence(got_licence->response);
+        if (!licence) {
+            return halt(licence.error());
+        }
+        if (!session->update(*licence)) {
+            return halt(PageError::License, "Widevine took no key from the licence");
+        }
+
+        std::vector<std::byte> head;
+        if (!playlist->start.url.empty()) {
+            const auto start = download(song, playlist->start);
+            if (!start) {
+                return std::unexpected(start.error());
+            }
+            head.assign(start->response.body.begin(), start->response.body.end());
+        }
+        return Opened{.playlist = std::move(*playlist),
+                      .head = std::move(head),
+                      .session = std::move(*session)};
+    }
+
     [[nodiscard]] Step<void> play(const Song& song) {
         {
             std::unique_lock lock(mutex);
@@ -271,6 +406,9 @@ struct SongWorker::State {
         }
         if (const auto described = describe(song); !described) {
             return std::unexpected(described.error());
+        }
+        if (const auto opened = open(song); !opened) {
+            return std::unexpected(opened.error());
         }
         return halt(PageError::Other, "can't play a song yet");
     }
@@ -303,6 +441,7 @@ struct SongWorker::State {
     }
 
     SongWorkerOptions options;
+    pal::CdmHost cdm; // the thread's own
     // Under `mutex`, as is everything below but `http` and `thread`.
     std::string developer_token;
     std::optional<std::string> user_token; // nothing until the daemon says
@@ -320,8 +459,9 @@ struct SongWorker::State {
     bool quit = false;
 };
 
-std::expected<SongWorker, std::string> SongWorker::start(SongWorkerOptions options) {
-    auto state = std::make_unique<State>(std::move(options));
+std::expected<SongWorker, std::string> SongWorker::start(pal::CdmHost cdm,
+                                                         SongWorkerOptions options) {
+    auto state = std::make_unique<State>(std::move(cdm), std::move(options));
     auto http = net::HttpClient::create(
         [raw = state.get()](const net::HttpResponse& response) { raw->on_reply(response); });
     if (!http) {

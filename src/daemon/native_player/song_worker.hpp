@@ -1,10 +1,12 @@
 #pragma once
 
-// Gets a song from Apple without a browser (#187): one thread that asks Apple for it. It says what happens with the
+// Gets a song from Apple without a browser (#187): one thread that asks Apple for it and
+// has Widevine take its licence. It says what happens with the
 // player page's events, so the daemon treats it as it does the page.
 //
 // No part, licence, token or address reaches the disk or a log.
 
+#include "cdm_host.hpp"
 #include "daemon/browser_host/page_events.hpp"
 
 #include <cstdint>
@@ -25,7 +27,8 @@ struct SongWorkerOptions {
 
 class SongWorker {
   public:
-    [[nodiscard]] static std::expected<SongWorker, std::string> start(SongWorkerOptions options);
+    [[nodiscard]] static std::expected<SongWorker, std::string> start(pal::CdmHost cdm,
+                                                                      SongWorkerOptions options);
 
     SongWorker(SongWorker&&) noexcept;
     SongWorker& operator=(SongWorker&&) noexcept;

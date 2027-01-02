@@ -207,7 +207,9 @@ if(AM_WITH_NATIVE_PLAYER)
     target_link_libraries(test_song_reader PRIVATE am_native_player PkgConfig::FFMPEG)
     target_link_libraries(test_aac_decoder PRIVATE am_native_player PkgConfig::FFMPEG)
     target_link_libraries(test_song_feed PRIVATE am_native_player)
-    target_link_libraries(test_song_worker PRIVATE am_native_player)
+    target_compile_definitions(test_song_worker PRIVATE AM_FAKE_CDM="$<TARGET_FILE:fake_cdm>")
+    add_dependencies(test_song_worker fake_cdm)
+    target_link_libraries(test_song_worker PRIVATE am_native_player PkgConfig::FFMPEG)
     # Built the way the daemon builds it.
     target_sources(test_browser_host_off PRIVATE
                    "${PROJECT_SOURCE_DIR}/src/daemon/browser_host/browser_host_off.cpp")
