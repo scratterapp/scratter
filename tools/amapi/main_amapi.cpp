@@ -1,5 +1,6 @@
-// amapi: token import|status|remove and search. The token is never printed, and is read from a file
-// or stdin, never the command line. Exit codes: 0 ok, 1 failed, 2 bad arguments.
+// amapi: token import|status|remove and search, and licence with AM_WITH_NATIVE_PLAYER. A token is
+// never printed, and is read from a file or stdin, never the command line. Exit codes: 0 ok,
+// 1 failed, 2 bad arguments.
 
 #include "credential_vault.hpp"
 #include "common/arena_allocator.hpp"
@@ -8,13 +9,22 @@
 #include "net/http_client.hpp"
 #include "net/music_api.hpp"
 
+#ifdef AM_WITH_NATIVE_PLAYER
+#include "cdm_host.hpp"
+#include "net/song_playback.hpp"
+#endif
+
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#ifdef AM_WITH_NATIVE_PLAYER
+#include <future>
+#endif
 #include <iostream> // check_rules: allow(<iostream>) std::cin for the token on stdin; a dev tool
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -39,7 +49,12 @@ constexpr std::string_view kUsage = "usage:\n"
                                     "(\"-\" reads stdin)\n"
                                     "  amapi token status          when the saved token runs out\n"
                                     "  amapi token remove          delete the saved token\n"
-                                    "  amapi search <words...> [--storefront us] [--limit 5]\n";
+                                    "  amapi search <words...> [--storefront us] [--limit 5]\n"
+#ifdef AM_WITH_NATIVE_PLAYER
+                                    "  amapi licence <song id>     check that Apple gives a "
+                                    "licence for a song\n"
+#endif
+    ;
 
 // A token is under 1 KB; anything this big is the wrong file.
 constexpr std::size_t kMaxTokenFileBytes = std::size_t{16} * 1024;
@@ -380,6 +395,137 @@ int run_search(std::span<const std::string_view> words) {
     return search_catalog(storefront, term, limit);
 }
 
+#ifdef AM_WITH_NATIVE_PLAYER
+
+// Makes one request, waits for the answer and says how it went. Its body is kept in `body`.
+am::net::HttpResponse fetch(const char* step, am::net::HttpRequest request,
+                            std::vector<std::byte>& body) {
+    std::promise<am::net::HttpResponse> answer;
+    auto http = am::net::HttpClient::create([&](const am::net::HttpResponse& response) {
+        body.assign(response.body.begin(), response.body.end());
+        body.resize(response.body.size() + am::net::kBodyPadding);
+        am::net::HttpResponse kept = response;
+        kept.body = std::span(body).first(response.body.size());
+        answer.set_value(std::move(kept));
+    });
+    if (!http) {
+        std::fprintf(stderr, "amapi: can't start HTTP: %s\n", http.error().message().c_str());
+        am::net::HttpResponse none;
+        none.error = am::net::HttpError::Network;
+        return none;
+    }
+    if (request.body.empty()) {
+        (*http)->get(std::move(request));
+    } else {
+        (*http)->post(std::move(request));
+    }
+    am::net::HttpResponse response = answer.get_future().get();
+    if (response.error != am::net::HttpError::None) {
+        const auto why = am::net::to_string(response.error);
+        std::printf("%s: no answer (%.*s)\n", step, static_cast<int>(why.size()), why.data());
+    } else {
+        std::printf("%s: HTTP %ld\n", step, response.status);
+    }
+    std::fflush(stdout);
+    return response;
+}
+
+int song_failed(const am::net::SongFailure& failure) {
+    const auto why = am::net::to_string(failure.error);
+    std::fprintf(stderr, "amapi: %.*s%s%s%s\n", static_cast<int>(why.size()), why.data(),
+                 failure.detail.empty() ? "" : " (", failure.detail.c_str(),
+                 failure.detail.empty() ? "" : ")");
+    return kExitFailed;
+}
+
+int cdm_failed(const char* step, am::pal::CdmError error) {
+    const auto why = am::pal::cdm_error_name(error);
+    std::fprintf(stderr, "amapi: Widevine, at the %s: %.*s\n", step, static_cast<int>(why.size()),
+                 why.data());
+    return kExitFailed;
+}
+
+// Every step up to the licence, without playing anything.
+int licence_steps(am::pal::CdmHost& cdm, std::string_view developer_token,
+                  std::string_view user_token, std::uint64_t song_id) {
+    std::vector<std::byte> body; // of the last answer
+    const auto addresses = am::net::read_web_playback(fetch(
+        "webPlayback", am::net::web_playback_request(developer_token, user_token, song_id), body));
+    if (!addresses) {
+        return song_failed(addresses.error());
+    }
+
+    const auto certificate =
+        am::net::read_certificate(fetch("certificate", {.url = addresses->certificate}, body));
+    if (!certificate) {
+        return song_failed(certificate.error());
+    }
+    if (const auto set = cdm.set_server_certificate(*certificate); !set) {
+        return cdm_failed("certificate", set.error());
+    }
+
+    const auto playlist = am::net::read_song_playlist(
+        fetch("playlist", {.url = addresses->playlist}, body), addresses->playlist);
+    if (!playlist) {
+        return song_failed(playlist.error());
+    }
+
+    auto session = cdm.create_session(am::net::widevine_pssh(playlist->key_id));
+    if (!session) {
+        return cdm_failed("licence request", session.error());
+    }
+    auto request = am::net::song_licence_request(developer_token, user_token, addresses->key_server,
+                                                 playlist->key_uri, session->request(), song_id);
+    if (!request) {
+        return song_failed(request.error());
+    }
+    const auto licence = am::net::read_song_licence(fetch("licence", std::move(*request), body));
+    if (!licence) {
+        return song_failed(licence.error());
+    }
+    const auto keys = session->update(*licence);
+    if (!keys) {
+        return cdm_failed("licence", keys.error());
+    }
+    std::printf("usable keys: %zu\n", *keys);
+    return kExitOk;
+}
+
+int check_licence(std::string_view id) {
+    std::uint64_t song_id = 0;
+    const auto [end, error] = std::from_chars(id.data(), id.data() + id.size(), song_id);
+    if (error != std::errc{} || end != id.data() + id.size() || song_id == 0) {
+        return bad_arguments("a song id is a number, like 1440857786");
+    }
+    auto cdm = am::pal::CdmHost::load_installed();
+    if (!cdm) {
+        std::fprintf(stderr, "amapi: %s\n", cdm.error().c_str());
+        return kExitFailed;
+    }
+    std::printf("Widevine %.*s\n", static_cast<int>(cdm->version().size()), cdm->version().data());
+
+    auto vault = open_vault();
+    if (!vault) {
+        return kExitFailed;
+    }
+    auto token = load_token(*vault);
+    if (!token) {
+        return kExitFailed;
+    }
+    auto user = vault->load(am::pal::kMusicUserTokenSecret);
+    if (!user || !*user) {
+        std::fprintf(stderr, "amapi: no sign-in in the keyring; sign in from the app first\n");
+        am::net::wipe_secret(token->text);
+        return kExitFailed;
+    }
+    const int result = licence_steps(*cdm, token->text, **user, song_id);
+    am::net::wipe_secret(token->text);
+    am::net::wipe_secret(**user);
+    return result;
+}
+
+#endif
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -394,6 +540,14 @@ int main(int argc, char** argv) {
     if (args[0] == "search") {
         return run_search(args.subspan(1));
     }
+#ifdef AM_WITH_NATIVE_PLAYER
+    if (args[0] == "licence") {
+        if (args.size() != 2) {
+            return bad_arguments("licence takes one song id");
+        }
+        return check_licence(args[1]);
+    }
+#endif
     if (args[0] != "token" || args.size() < 2) {
         return bad_arguments("unknown command");
     }

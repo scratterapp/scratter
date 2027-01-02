@@ -143,6 +143,7 @@ play a song yet, so such a build only plays the test tone. It needs the system's
 libraries (Arch: `ffmpeg`; Ubuntu: `libavformat-dev libavcodec-dev libavutil-dev
 libswresample-dev`), and its first configure downloads the header for the Widevine interface,
 never Widevine itself. It can't be on together with `AM_WITH_QTWEBENGINE`.
+`amapi licence <song id>` tries every step up to the song's licence and says how each one went.
 
 ```sh
 cmake --preset linux-debug -B build/native -DAM_WITH_NATIVE_PLAYER=ON
