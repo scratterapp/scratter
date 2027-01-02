@@ -143,12 +143,11 @@ if(WIN32)
          test_login_start_win32)
 endif()
 
-# The daemon's own player (#187). test_cdm_host loads a stand-in for the
-# Widevine CDM, and test_browser_host_off checks what stands in for the player
-# until it's written.
+# The daemon's own player (#187). test_cdm_host and test_song_worker load a
+# stand-in for the Widevine CDM.
 if(AM_WITH_NATIVE_PLAYER)
     list(APPEND AM_TESTS test_cdm_host test_song_playback test_song_reader test_aac_decoder
-         test_browser_host_off)
+         test_song_feed test_song_worker test_native_host)
 endif()
 
 # The Linux web view on the system's QtWebEngine (#426), driven for real, and
@@ -206,11 +205,14 @@ if(AM_WITH_NATIVE_PLAYER)
     # These two make their own test files with FFmpeg.
     target_link_libraries(test_song_reader PRIVATE am_native_player PkgConfig::FFMPEG)
     target_link_libraries(test_aac_decoder PRIVATE am_native_player PkgConfig::FFMPEG)
-    # Built the way the daemon builds it.
-    target_sources(test_browser_host_off PRIVATE
-                   "${PROJECT_SOURCE_DIR}/src/daemon/browser_host/browser_host_off.cpp")
-    target_compile_definitions(test_browser_host_off PRIVATE AM_WITH_NATIVE_PLAYER)
-    target_link_libraries(test_browser_host_off PRIVATE am_page_events)
+    target_compile_definitions(test_song_worker PRIVATE AM_FAKE_CDM="$<TARGET_FILE:fake_cdm>")
+    add_dependencies(test_song_worker fake_cdm)
+    target_link_libraries(test_song_worker PRIVATE am_native_player PkgConfig::FFMPEG)
+    target_link_libraries(test_song_feed PRIVATE am_native_player)
+    # The host, built the way the daemon builds it.
+    target_sources(test_native_host PRIVATE
+                   "${PROJECT_SOURCE_DIR}/src/daemon/native_player/native_host.cpp")
+    target_link_libraries(test_native_host PRIVATE am_native_player)
 endif()
 
 if(AM_WITH_QTWEBENGINE)
@@ -491,8 +493,11 @@ if(LINUX)
     target_compile_definitions(test_daemon PRIVATE
         AM_DAEMON_PATH="$<TARGET_FILE:${AM_DAEMON_TARGET}>"
         AM_AMCTL_PATH="$<TARGET_FILE:amctl>"
-        # 1 when it has a browser (QtWebEngine) for songs and sign-in.
-        AM_DAEMON_PLAYS_SONGS=$<BOOL:${AM_WITH_QTWEBENGINE}>)
+        # 1 when it has a browser (QtWebEngine) for songs and sign-in, which the
+        # tests of them drive.
+        AM_DAEMON_PLAYS_SONGS=$<BOOL:${AM_WITH_QTWEBENGINE}>
+        # 1 when it has a player, so it takes a song rather than refuse it.
+        AM_DAEMON_BUILT_IN=$<OR:$<BOOL:${AM_WITH_QTWEBENGINE}>,$<BOOL:${AM_WITH_NATIVE_PLAYER}>>)
     add_dependencies(test_daemon ${AM_DAEMON_TARGET} amctl)
     target_include_directories(test_daemon PRIVATE "${PROJECT_SOURCE_DIR}/tools")
     am_enable_warnings(test_daemon)
@@ -506,8 +511,8 @@ if(LINUX)
     target_link_libraries(test_daemon_link PRIVATE am_client_core Catch2::Catch2WithMain)
     target_compile_definitions(test_daemon_link PRIVATE
         AM_DAEMON_PATH="$<TARGET_FILE:${AM_DAEMON_TARGET}>"
-        # 1 when it has a browser (QtWebEngine) for songs and sign-in.
-        AM_DAEMON_PLAYS_SONGS=$<BOOL:${AM_WITH_QTWEBENGINE}>)
+        # 1 when it has a player, so it takes a song rather than refuse it.
+        AM_DAEMON_BUILT_IN=$<OR:$<BOOL:${AM_WITH_QTWEBENGINE}>,$<BOOL:${AM_WITH_NATIVE_PLAYER}>>)
     add_dependencies(test_daemon_link ${AM_DAEMON_TARGET})
     am_enable_warnings(test_daemon_link)
     catch_discover_tests(test_daemon_link DISCOVERY_MODE PRE_TEST)

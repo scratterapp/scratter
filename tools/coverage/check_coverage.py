@@ -55,6 +55,8 @@ NOT_BUILT_HERE = {
     "only a local build with AM_WITH_QTWEBENGINE tests it",
     "src/daemon/browser_host/web_view_host.cpp": "needs a web view: WebView2 (#200), "
     "which the Windows CI job builds, or QtWebEngine",
+    "src/daemon/browser_host/browser_host_off.cpp": "stands in for a player, so a build with one "
+    "(AM_WITH_NATIVE_PLAYER, as CI's is) leaves it out",
 }
 
 # Files this build compiles whose lines no code can reach, and why. Only for a

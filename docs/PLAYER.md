@@ -36,6 +36,27 @@ cmake --build --preset linux-release
 Without it the daemon plays only the test tone, and answers a song or a sign-in with
 `NotSupported`.
 
+## Without a browser (#187)
+
+On Linux, `AM_WITH_NATIVE_PLAYER` builds a player of the daemon's own instead. It asks Apple for
+the song, the installed Widevine unlocks it and FFmpeg decodes it. The same `BrowserHost` class
+stands in front, and it says what happens with the page's events, so the rest of the daemon works
+as with the page.
+
+It's unfinished. It plays a song from its start to its end, and plays, pauses, stops and skips. It
+can't seek, join the next song without a gap, play previews, sign in, or find similar songs and
+stations yet. Sign in with a QtWebEngine build first: both read the same keyring.
+
+| File in `src/daemon/native_player/` | What it is |
+| --- | --- |
+| `native_host.cpp` | `BrowserHost` for this player. |
+| `song_worker.cpp` | One thread that asks Apple, downloads a part ahead, unlocks, decodes and writes. |
+| `song_feed.hpp` | Writes the sound at the speed you hear it, so the drift controller can settle (#85). |
+| `song_reader.cpp`, `aac_decoder.cpp` | Read the song's parts and decode them. |
+
+Nothing of a song, a licence or a token reaches the disk or a log. At a song's end the daemon's log
+says what the file said about where the sound starts and ends.
+
 ## The sandbox and Widevine on Linux
 
 Chromium runs web pages and Widevine in a sandbox, which on Linux needs **user namespaces**, a

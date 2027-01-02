@@ -471,7 +471,7 @@ TEST_CASE("the daemon answers commands and publishes its state", "[daemon]") {
         REQUIRE(nak.has_value());
         CHECK(nak->status == CommandStatus::NotSupported);
 
-        if (!AM_DAEMON_PLAYS_SONGS) {
+        if (!AM_DAEMON_BUILT_IN) {
             seq = client.send(Opcode::LoadTrackReq, LoadTrackBody{.catalog_id = 1440833098,
                                                                   .source = TrackSource::Catalog,
                                                                   .reserved = {}});
@@ -1758,7 +1758,7 @@ TEST_CASE("amctl drives the daemon", "[daemon][amctl]") {
     CHECK(run_amctl({"--name", name, "seek", "1:00"}) == 1);
     CHECK(run_amctl({"--name", name, "load", "tone"}) == 0);
     CHECK(telemetry_shows(page, PlaybackState::Paused));
-    if (!AM_DAEMON_PLAYS_SONGS) {
+    if (!AM_DAEMON_BUILT_IN) {
         const auto out = dir.path / "load-song.txt";
         CHECK(wait_for_amctl(start_amctl({"--name", name, "load", "song", "1440833098"}, out)) ==
               1);
@@ -1847,7 +1847,7 @@ TEST_CASE("the daemon says where the Apple ID sign-in stands", "[daemon][auth]")
     CHECK(next_auth_state(client) == settled);
 
     // Avoid starting a browser or keyring read when sign-in should be refused.
-    const bool refuses_sign_in = !AM_DAEMON_PLAYS_SONGS || settled != AuthState::SignedOut;
+    const bool refuses_sign_in = !AM_DAEMON_BUILT_IN || settled != AuthState::SignedOut;
     std::optional<CommandResultBody> nak;
     if (refuses_sign_in) {
         seq = client.send(Opcode::AuthEscalationReq,

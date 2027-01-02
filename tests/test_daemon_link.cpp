@@ -184,7 +184,7 @@ TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[
     REQUIRE(window.wait_for(l, connected, 10s));
 
     CHECK(outcome_of(window, l, l.load_song(0)) == CommandOutcome::BadRequest);
-    if (!AM_DAEMON_PLAYS_SONGS) {
+    if (!AM_DAEMON_BUILT_IN) {
         CHECK(outcome_of(window, l, l.load_song(1440833098)) == CommandOutcome::NotSupported);
     }
     CHECK(l.state().track_source == am::common::TrackSource::Tone);
@@ -218,7 +218,7 @@ TEST_CASE("the window's link asks for an Apple Music song by its catalog id", "[
         l, [](const DaemonState& st) { return st.playback == PlaybackState::Playing; }));
     CHECK(l.state().last_result->id == resume_req);
 
-    if (!AM_DAEMON_PLAYS_SONGS) {
+    if (!AM_DAEMON_BUILT_IN) {
         REQUIRE(outcome_of(window, l, l.pause()) == CommandOutcome::Ok);
         REQUIRE(window.wait_for(
             l, [](const DaemonState& st) { return st.playback == PlaybackState::Paused; }));
@@ -475,7 +475,7 @@ TEST_CASE("the window's link follows the Apple ID sign-in", "[daemon_link][auth]
     const AuthState settled = l.state().auth;
     CHECK((settled == AuthState::SignedOut || settled == AuthState::Unavailable));
 
-    if (!AM_DAEMON_PLAYS_SONGS || settled != AuthState::SignedOut) {
+    if (!AM_DAEMON_BUILT_IN || settled != AuthState::SignedOut) {
         CHECK(outcome_of(window, l, l.sign_in()) == (settled == AuthState::SignedOut
                                                          ? CommandOutcome::NotSupported
                                                          : CommandOutcome::Failed));

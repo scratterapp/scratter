@@ -28,7 +28,7 @@ if(AM_WITH_QTWEBENGINE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "AM_WITH_QTWEBENGINE is for Linux.")
 endif()
 # A player of the daemon's own, without a browser (#187): the system's FFmpeg
-# and the installed Widevine. It can't play a song yet.
+# and the installed Widevine. Unfinished: it can't seek, play previews or sign in.
 option(AM_WITH_NATIVE_PLAYER "Play songs in the daemon, without a browser (Linux, #187)" OFF)
 if(AM_WITH_NATIVE_PLAYER AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "AM_WITH_NATIVE_PLAYER is for Linux.")
@@ -68,8 +68,7 @@ add_library(am_playback STATIC src/daemon/playback.cpp)
 target_link_libraries(am_playback PUBLIC am_page_events am_pal am_common)
 am_enable_warnings(am_playback)
 
-# The native player's reading and decoding, apart from the daemon so the tests
-# can use it.
+# The native player, apart from the daemon so the tests can use it.
 if(AM_WITH_NATIVE_PLAYER)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
@@ -77,8 +76,10 @@ if(AM_WITH_NATIVE_PLAYER)
     add_library(am_native_player STATIC
         src/daemon/native_player/aac_decoder.cpp
         src/daemon/native_player/song_reader.cpp
+        src/daemon/native_player/song_worker.cpp
     )
-    target_link_libraries(am_native_player PUBLIC am_common PRIVATE PkgConfig::FFMPEG)
+    target_link_libraries(am_native_player PUBLIC am_page_events am_net am_pal am_common
+                                           PRIVATE PkgConfig::FFMPEG)
     am_enable_warnings(am_native_player)
 endif()
 
@@ -107,13 +108,12 @@ if(WIN32 OR AM_WITH_QTWEBENGINE)
     if(AM_WITH_QTWEBENGINE)
         target_link_libraries(${AM_DAEMON_TARGET} PRIVATE am_pal_qt)
     endif()
+elseif(AM_WITH_NATIVE_PLAYER)
+    target_sources(${AM_DAEMON_TARGET} PRIVATE src/daemon/native_player/native_host.cpp)
+    target_link_libraries(${AM_DAEMON_TARGET} PRIVATE am_native_player)
 else()
-    # Stands in for a player: says how to turn one on, or that the native one
-    # can't play yet.
+    # Stands in for a player, and says how to turn one on.
     target_sources(${AM_DAEMON_TARGET} PRIVATE src/daemon/browser_host/browser_host_off.cpp)
-    if(AM_WITH_NATIVE_PLAYER)
-        target_compile_definitions(${AM_DAEMON_TARGET} PRIVATE AM_WITH_NATIVE_PLAYER)
-    endif()
 endif()
 
 # A command-line remote for the daemon (play, pause, volume, status), for

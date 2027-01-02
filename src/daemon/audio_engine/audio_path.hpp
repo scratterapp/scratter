@@ -141,6 +141,18 @@ class AudioPath {
         return written;
     }
 
+    // How many frames write_planar() has room for, for a producer that is faster than playback.
+    // 0 while the producer is shut out. Only the thread that calls write_planar() may ask.
+    [[nodiscard]] std::size_t free_frames() noexcept {
+        page_writers_.fetch_add(1, std::memory_order_seq_cst); // as in write_planar()
+        std::size_t free = 0;
+        if (page_may_write_.load(std::memory_order_seq_cst)) {
+            free = ring_.reserve_write(ring_.capacity_frames()).frames_reserved;
+        }
+        page_writers_.fetch_sub(1, std::memory_order_release);
+        return free;
+    }
+
   private:
     [[nodiscard]] static bool silent(const float* left, const float* right,
                                      std::size_t frames) noexcept {
