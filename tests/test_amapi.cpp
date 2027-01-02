@@ -153,3 +153,15 @@ TEST_CASE("amapi refuses an expired token before it reaches the keyring", "[amap
     CHECK(run.output.find("expired on 2002-01-02") != std::string::npos);
     CHECK(run.output.find(kHeader) == std::string::npos);
 }
+
+#ifdef AM_WITH_NATIVE_PLAYER
+TEST_CASE("amapi licence takes one song id", "[amapi]") {
+    for (const std::vector<std::string>& args :
+         {std::vector<std::string>{"licence"}, {"licence", "12x"}, {"licence", "0"}}) {
+        const Run run = run_amapi(args);
+        INFO(run.output);
+        CHECK(run.exit_code == 2);
+        CHECK(run.output.find("amapi licence <song id>") != std::string::npos);
+    }
+}
+#endif

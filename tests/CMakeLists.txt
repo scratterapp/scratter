@@ -147,7 +147,8 @@ endif()
 # Widevine CDM, and test_browser_host_off checks what stands in for the player
 # until it's written.
 if(AM_WITH_NATIVE_PLAYER)
-    list(APPEND AM_TESTS test_cdm_host test_song_reader test_aac_decoder test_browser_host_off)
+    list(APPEND AM_TESTS test_cdm_host test_song_playback test_song_reader test_aac_decoder
+         test_browser_host_off)
 endif()
 
 # The Linux web view on the system's QtWebEngine (#426), driven for real, and
@@ -201,6 +202,7 @@ if(AM_WITH_NATIVE_PLAYER)
     am_enable_warnings(fake_cdm)
     target_compile_definitions(test_cdm_host PRIVATE AM_FAKE_CDM="$<TARGET_FILE:fake_cdm>")
     add_dependencies(test_cdm_host fake_cdm)
+    target_link_libraries(test_song_playback PRIVATE am_net)
     # These two make their own test files with FFmpeg.
     target_link_libraries(test_song_reader PRIVATE am_native_player PkgConfig::FFMPEG)
     target_link_libraries(test_aac_decoder PRIVATE am_native_player PkgConfig::FFMPEG)
