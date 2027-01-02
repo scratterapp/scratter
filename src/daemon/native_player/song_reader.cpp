@@ -11,6 +11,7 @@ extern "C" { // FFmpeg's headers don't say this themselves.
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <string_view>
 
 namespace am::daemon {
 namespace {
@@ -21,6 +22,9 @@ constexpr std::int64_t kNoSongIsThisLong = 1'000'000'000'000;
 
 // The name FFmpeg gives the one lock scheme this reads.
 constexpr std::uint32_t kCenc = MKBETAG('c', 'e', 'n', 'c');
+
+// The box that says how much of the start to skip.
+constexpr std::string_view kEditList = "elst";
 
 [[nodiscard]] constexpr std::uint32_t big_endian(std::span<const std::byte> bytes) {
     std::uint32_t value = 0;
@@ -190,9 +194,9 @@ std::expected<SongPart, SongError> read_part(std::span<const std::byte> head,
         return damaged;
     }
     // The encoder's silence in a song in parts. With an edit list FFmpeg has already moved the
-    // times, and says so in initial_padding.
-    const std::int64_t silence =
-        !part.empty() && codec.initial_padding == 0 ? kAppleEncoderDelay : 0;
+    // times.
+    const bool edit_list = !std::ranges::search(head, std::as_bytes(std::span(kEditList))).empty();
+    const std::int64_t silence = !part.empty() && !edit_list ? kAppleEncoderDelay : 0;
     int result = 0;
     while ((result = av_read_frame(file.get(), packet.get())) >= 0) {
         if (packet->stream_index != index) { // a plain file's cover picture

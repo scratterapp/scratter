@@ -20,7 +20,8 @@ using am::test::Bytes;
 namespace {
 
 constexpr std::size_t kSamples = 3 * 44100;
-// This writer's parts don't say where the last packet of 1024 samples ends.
+// Where a song in parts ends when its writer doesn't say how much of the last packet of 1024
+// samples is sound. FFmpeg 8's does, FFmpeg 9's doesn't.
 constexpr std::size_t kInParts = (kSamples + 1023) / 1024 * 1024;
 
 Bytes song(const am::test::SongFile& shape) {
@@ -80,7 +81,7 @@ TEST_CASE("a locked song in parts gives each part's packets with their locks") {
         CHECK(first.lock->subsamples.empty());
         CHECK(first.lock->iv != read->packets.back().lock->iv);
     }
-    CHECK(at == kInParts);
+    CHECK((at == kSamples || at == kInParts));
 }
 
 TEST_CASE("a song in parts that doesn't say its silence loses what Apple's encoder adds") {

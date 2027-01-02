@@ -95,6 +95,8 @@ struct FreeMuxer {
     av_channel_layout_default(&encoder->ch_layout, right.empty() ? 1 : 2);
     // Made-up noise would differ from one decoder to the next.
     av_opt_set_int(encoder->priv_data, "aac_pns", 0, 0);
+    // FFmpeg 8's usual one is far off at the start of a song.
+    av_opt_set(encoder->priv_data, "aac_coder", "fast", 0);
     REQUIRE(avcodec_open2(encoder.get(), codec, nullptr) == 0);
 
     AVFormatContext* raw = nullptr;
@@ -181,6 +183,20 @@ struct SplitSong {
     std::vector<Bytes> parts;
 };
 
+// FFmpeg 8 writes the IVs of all the parts before in front of a part's own. This puts its own
+// first, where a reader looks. FFmpeg 9 writes only its own.
+inline void put_own_ivs_first(std::span<std::byte> part) {
+    constexpr std::string_view kBox = "senc";
+    constexpr std::size_t kIv = 8;
+    if (std::ranges::search(part, std::as_bytes(std::span(kBox))).empty()) {
+        return; // not locked
+    }
+    const std::size_t samples = big_endian(part.subspan(find(part, "trun") + 8));
+    const std::size_t box = find(part, kBox);
+    const auto ivs = part.subspan(box + 12, big_endian(part.subspan(box + 8)) * kIv);
+    std::ranges::copy(ivs.last(samples * kIv), ivs.begin());
+}
+
 // What Apple's playlist points at: the start of the file, then each "moof" with its "mdat".
 [[nodiscard]] inline SplitSong split(std::span<const std::byte> file) {
     SplitSong song;
@@ -197,6 +213,7 @@ struct SplitSong {
         } else if (kind == "mdat" && !song.head.empty()) {
             song.parts.emplace_back(file.begin() + static_cast<std::ptrdiff_t>(part_at),
                                     file.begin() + static_cast<std::ptrdiff_t>(at + size));
+            put_own_ivs_first(song.parts.back());
         }
         at += size;
     }
