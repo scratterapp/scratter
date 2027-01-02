@@ -246,3 +246,66 @@ TEST_CASE("a damaged playlist is an error") {
     Answer gone("", 404);
     CHECK_FALSE(am::net::read_song_playlist(gone.response(), kPlaylistUrl).has_value());
 }
+
+TEST_CASE("the licence request takes the CDM's request to the key server") {
+    const auto request = am::net::song_licence_request(
+        "developer", "user", "https://play.itunes.apple.com/license", kKeyUri,
+        std::as_bytes(std::span(std::string_view("challenge?"))), 1440857786);
+    REQUIRE(request.has_value());
+    CHECK(request->url == "https://play.itunes.apple.com/license");
+    CHECK(header(*request, "Authorization") == "Bearer developer");
+    CHECK(header(*request, "X-Apple-Music-User-Token") == "user");
+    CHECK(header(*request, "X-Apple-Renewal") == "true");
+    CHECK(header(*request, "Content-Type") == "application/json");
+    CHECK(request->body == R"({"challenge":"Y2hhbGxlbmdlPw==","uri":")" + std::string(kKeyUri) +
+                               R"(","key-system":"com.widevine.alpha","adamId":"1440857786",)"
+                               R"("isLibrary":false,"user-initiated":true})");
+}
+
+TEST_CASE("the tokens go nowhere but under apple.com") {
+    for (const std::string_view url :
+         {"https://evil.example/license", "https://apple.com.evil.example/",
+          "https://play.itunes.apple.com@evil.example/", "https://notapple.com/",
+          "http://play.itunes.apple.com/license", "https://play.itunes.apple.com:8443/", ""}) {
+        INFO(url);
+        const auto request =
+            am::net::song_licence_request("developer", "user", url, kKeyUri, {}, 1);
+        CHECK_FALSE(request.has_value());
+    }
+}
+
+TEST_CASE("the licence comes back as bytes") {
+    for (const auto& [encoded, plain] : {std::pair{"bGljZW5jZQ==", "licence"},
+                                         std::pair{"YWI=", "ab"}, std::pair{"YWJj", "abc"}}) {
+        Answer answer(R"({"license":")" + std::string(encoded) + R"(","status":0,"errorCode":0})");
+        const auto licence = am::net::read_song_licence(answer.response());
+        REQUIRE(licence.has_value());
+        CHECK(text(*licence) == plain);
+    }
+}
+
+TEST_CASE("a refused licence says so, with Apple's status and error code") {
+    Answer refused(R"({"status":-1002,"errorCode":20000,"license":"bGljZW5jZQ=="})");
+    const auto licence = am::net::read_song_licence(refused.response());
+    REQUIRE_FALSE(licence.has_value());
+    CHECK(licence.error().error == SongError::License);
+    CHECK(licence.error().detail == "status -1002, errorCode 20000");
+
+    Answer empty(R"({"status":0})");
+    CHECK(am::net::read_song_licence(empty.response()).error().error == SongError::License);
+}
+
+TEST_CASE("a licence that doesn't arrive, or is damaged, is an error") {
+    const auto error = [](Answer answer) {
+        const auto licence = am::net::read_song_licence(answer.response());
+        REQUIRE_FALSE(licence.has_value());
+        return licence.error().error;
+    };
+    CHECK(error(Answer(HttpError::Network)) == SongError::Network);
+    CHECK(error(Answer("{")) == SongError::Other);
+    for (const std::string_view bad : {"a", "abc", "ab=c", "====", "ab!="}) {
+        INFO(bad);
+        CHECK(error(Answer(R"({"license":")" + std::string(bad) + R"(","status":0})")) ==
+              SongError::Other);
+    }
+}

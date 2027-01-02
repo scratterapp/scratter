@@ -1,5 +1,7 @@
 #include "net/song_playback.hpp"
 
+#include "common/https_url.hpp"
+
 #include <curl/curl.h>
 #include <simdjson.h>
 
@@ -18,6 +20,24 @@ constexpr std::string_view kKeyPrefix = "data:;base64,";
 
 constexpr std::string_view kBase64 =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+constexpr std::string base64(std::span<const std::byte> data) {
+    std::string out;
+    out.reserve((data.size() + 2) / 3 * 4);
+    std::uint32_t bits = 0;
+    int held = 0;
+    for (const std::byte byte : data) {
+        bits = (bits << 8U) | std::to_integer<std::uint32_t>(byte);
+        for (held += 8; held >= 6; held -= 6) {
+            out += kBase64[(bits >> static_cast<unsigned>(held - 6)) & 0x3FU];
+        }
+    }
+    if (held > 0) {
+        out += kBase64[(bits << static_cast<unsigned>(6 - held)) & 0x3FU];
+    }
+    out.append((4 - out.size() % 4) % 4, '=');
+    return out;
+}
 
 // Whole groups of four, with padding at the end only.
 constexpr std::optional<std::vector<std::byte>> from_base64(std::string_view text) {
@@ -372,6 +392,51 @@ std::expected<SongPlaylist, SongFailure> read_song_playlist(const HttpResponse& 
         return failed(SongError::Other);
     }
     return std::move(*playlist);
+}
+
+std::expected<HttpRequest, SongFailure>
+song_licence_request(std::string_view developer_token, std::string_view user_token,
+                     std::string_view key_server, std::string_view key_uri,
+                     std::span<const std::byte> challenge, std::uint64_t song_id) {
+    const auto host = common::https_host(key_server);
+    if (!host || !common::is_under(*host, "apple.com")) {
+        return failed(SongError::Other, "the key server isn't under apple.com");
+    }
+    // `key_uri` came from read_song_playlist(), so it's base64 after a fixed start: nothing to
+    // escape.
+    std::string body = R"({"challenge":")" + base64(challenge) + R"(","uri":")";
+    body += key_uri;
+    body += R"(","key-system":"com.widevine.alpha","adamId":")" + std::to_string(song_id) +
+            R"(","isLibrary":false,"user-initiated":true})";
+    std::vector<HttpHeader> headers = token_headers(developer_token, user_token);
+    headers.push_back({.name = "X-Apple-Renewal", .value = "true"});
+    return HttpRequest{
+        .url = std::string(key_server),
+        .headers = std::move(headers),
+        .body = std::move(body),
+    };
+}
+
+std::expected<std::vector<std::byte>, SongFailure> read_song_licence(const HttpResponse& response) {
+    if (const auto ok = check(response, true); !ok) {
+        return std::unexpected(ok.error());
+    }
+    simdjson::dom::parser parser;
+    const auto answer = json(parser, response);
+    if (!answer) {
+        return std::unexpected(answer.error());
+    }
+    const std::string status = code(*answer, "status");
+    const std::string_view licence = string_or_empty(*answer, "license");
+    if ((!status.empty() && status != "0") || licence.empty()) {
+        return failed(SongError::License,
+                      "status " + status + ", errorCode " + code(*answer, "errorCode"));
+    }
+    auto bytes = from_base64(licence);
+    if (!bytes || bytes->empty()) {
+        return failed(SongError::Other);
+    }
+    return std::move(*bytes);
 }
 
 } // namespace am::net
