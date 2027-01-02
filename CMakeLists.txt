@@ -68,8 +68,7 @@ add_library(am_playback STATIC src/daemon/playback.cpp)
 target_link_libraries(am_playback PUBLIC am_page_events am_pal am_common)
 am_enable_warnings(am_playback)
 
-# The native player's reading and decoding, apart from the daemon so the tests
-# can use it.
+# The native player, apart from the daemon so the tests can use it.
 if(AM_WITH_NATIVE_PLAYER)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
@@ -77,8 +76,9 @@ if(AM_WITH_NATIVE_PLAYER)
     add_library(am_native_player STATIC
         src/daemon/native_player/aac_decoder.cpp
         src/daemon/native_player/song_reader.cpp
+        src/daemon/native_player/song_worker.cpp
     )
-    target_link_libraries(am_native_player PUBLIC am_common PRIVATE PkgConfig::FFMPEG)
+    target_link_libraries(am_native_player PUBLIC am_page_events am_common PRIVATE PkgConfig::FFMPEG)
     am_enable_warnings(am_native_player)
 endif()
 

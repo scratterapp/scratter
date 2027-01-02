@@ -148,7 +148,7 @@ endif()
 # until it's written.
 if(AM_WITH_NATIVE_PLAYER)
     list(APPEND AM_TESTS test_cdm_host test_song_playback test_song_reader test_aac_decoder
-         test_browser_host_off test_song_feed)
+         test_browser_host_off test_song_feed test_song_worker)
 endif()
 
 # The Linux web view on the system's QtWebEngine (#426), driven for real, and
@@ -207,6 +207,7 @@ if(AM_WITH_NATIVE_PLAYER)
     target_link_libraries(test_song_reader PRIVATE am_native_player PkgConfig::FFMPEG)
     target_link_libraries(test_aac_decoder PRIVATE am_native_player PkgConfig::FFMPEG)
     target_link_libraries(test_song_feed PRIVATE am_native_player)
+    target_link_libraries(test_song_worker PRIVATE am_native_player)
     # Built the way the daemon builds it.
     target_sources(test_browser_host_off PRIVATE
                    "${PROJECT_SOURCE_DIR}/src/daemon/browser_host/browser_host_off.cpp")
