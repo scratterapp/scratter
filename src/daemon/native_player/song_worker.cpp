@@ -682,6 +682,11 @@ void SongWorker::set_developer_token(std::string&& token) {
     state_->woken.notify_all();
 }
 
+bool SongWorker::has_developer_token() const {
+    const std::lock_guard lock(state_->mutex);
+    return !state_->developer_token.empty();
+}
+
 void SongWorker::set_user_token(std::string&& token) {
     {
         const std::lock_guard lock(state_->mutex);
@@ -714,6 +719,11 @@ void SongWorker::set_state(common::PlaybackState state) {
         state_->state = state;
     }
     state_->woken.notify_all();
+}
+
+void SongWorker::push(PageEvent event) {
+    const std::lock_guard lock(state_->mutex);
+    state_->push_locked(std::move(event));
 }
 
 std::vector<PageEvent> SongWorker::take_events() {

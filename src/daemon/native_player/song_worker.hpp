@@ -41,6 +41,7 @@ class SongWorker {
 
     // The tokens are moved from, and wiped. An empty developer token forgets it.
     void set_developer_token(std::string&& token);
+    [[nodiscard]] bool has_developer_token() const;
     // Empty: signed out. A song waits until this is called once.
     void set_user_token(std::string&& token);
 
@@ -51,6 +52,8 @@ class SongWorker {
     // while it isn't Playing.
     void set_state(common::PlaybackState state);
 
+    // For take_events(), with the song's own.
+    void push(PageEvent event);
     [[nodiscard]] std::vector<PageEvent> take_events();
 
   private:
