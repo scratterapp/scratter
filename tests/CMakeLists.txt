@@ -80,6 +80,7 @@ set(AM_TESTS
     test_imgui_flags
     test_theme
     test_title_bar
+    test_window_title_bar
     test_popup_watch
     test_web_view
     test_loopback_peer
@@ -141,7 +142,7 @@ if(WIN32)
          test_quiet_crashes test_webview2_view test_web_view_host test_app_user_model_id
          test_notify_icon test_daemon_launch_win32 test_loopback_peer_win32
          test_loopback_listener_win32 test_settings_files_win32 test_crash_dumps_win32
-         test_login_start_win32)
+         test_login_start_win32 test_title_bar_win32)
 endif()
 
 # The Linux web view on the system's QtWebEngine (#426), driven for real, and
@@ -246,6 +247,7 @@ target_link_libraries(test_imgui_flags PRIVATE am_imgui)
 
 # Embedded fonts, WCHAR32 and emoji fallback (src/client/theme.cpp), headless.
 target_link_libraries(test_theme PRIVATE am_client_theme)
+target_link_libraries(test_window_title_bar PRIVATE am_imgui am_pal)
 target_link_libraries(test_popup_watch PRIVATE am_client_theme)
 target_link_libraries(test_window_settings PRIVATE am_client_theme)
 target_link_libraries(test_window_place PRIVATE am_client_theme SDL3::SDL3-static)

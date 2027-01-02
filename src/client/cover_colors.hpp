@@ -285,4 +285,19 @@ backdrop_pixels(const CoverColors& colors, std::size_t width, std::size_t height
     return pixels;
 }
 
+// The average along the top edge of backdrop_pixels(), for the title bar above it. From 0 to 1.
+[[nodiscard]] inline std::array<float, 3> top_edge_color(std::span<const std::uint8_t> pixels,
+                                                         std::size_t width) {
+    std::array<float, 3> sum{};
+    for (std::size_t x = 0; x < width; ++x) {
+        for (std::size_t channel = 0; channel < sum.size(); ++channel) {
+            sum[channel] += static_cast<float>(pixels[x * 4 + channel]);
+        }
+    }
+    for (float& channel : sum) {
+        channel /= static_cast<float>(width) * 255.0f;
+    }
+    return sum;
+}
+
 } // namespace am::client

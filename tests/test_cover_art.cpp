@@ -1,5 +1,6 @@
 // Cover-art texture decoding (SDL software renderer) and local HTTP fetch tests (#320).
 
+#include "client/theme.hpp"
 #include "client/views/backdrop.hpp"
 #include "client/views/cover_art.hpp"
 #include "client/views/imgui_flags.hpp"
@@ -14,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
@@ -444,4 +446,69 @@ TEST_CASE(
     frame("", 2.0f);
     CHECK(drawn == 1);
     CHECK_FALSE(backdrop.fading());
+}
+
+TEST_CASE("the backdrop's top edge has one color, which fades with the cover's (#920)", "[cover]") {
+    const Headless imgui{{640.0f, 400.0f}};
+    SoftwareRenderer soft;
+    REQUIRE(soft.renderer);
+    TestServer server;
+    REQUIRE(server.ok());
+    server.answer("/a.jpg", Answer{.body = read_cover("baseline_4x3.jpg")});
+    CoverArt covers{kLocal, {}};
+    am::client::Backdrop backdrop{covers};
+    std::vector<ImDrawVert> eased;
+    const auto frame = [&](const std::string& url, float seconds) {
+        ImGui::GetIO().DeltaTime = seconds;
+        ImGui::NewFrame();
+        backdrop.draw(*soft.renderer, url);
+        const ImVector<ImDrawVert>& drawn = ImGui::GetBackgroundDrawList()->VtxBuffer;
+        const int before = drawn.Size;
+        backdrop.ease_from_top();
+        eased.assign(drawn.begin() + before, drawn.end());
+        covers.update(*soft.renderer);
+        ImGui::Render();
+    };
+    const auto apart = [](const ImVec4& a, const ImVec4& b) {
+        return std::abs(a.x - b.x) + std::abs(a.y - b.y) + std::abs(a.z - b.z);
+    };
+
+    frame("", 0.01f);
+    const ImVec4 dark = backdrop.top_color();
+    CHECK(apart(dark, am::client::palette::kBackground) < 1e-5f);
+
+    const std::string url = server.url("/a.jpg");
+    for (int i = 0; i < 1000 && !backdrop.colors(); ++i) {
+        frame(url, 0.001f);
+        std::this_thread::sleep_for(2ms);
+    }
+    REQUIRE(backdrop.colors().has_value());
+    frame(url, static_cast<float>(am::client::Backdrop::kFadeSeconds) / 2.0f);
+    REQUIRE(backdrop.fading());
+    const ImVec4 halfway = backdrop.top_color();
+    frame(url, 2.0f);
+    REQUIRE_FALSE(backdrop.fading());
+    const ImVec4 top = backdrop.top_color();
+    REQUIRE(apart(top, dark) > 0.05f);
+    CHECK(apart(halfway, dark) > 0.25f * apart(top, dark));
+    CHECK(apart(halfway, top) > 0.25f * apart(top, dark));
+
+    // All of that color at the top, across the whole window, and none of it at the bottom.
+    const ImU32 solid = ImGui::ColorConvertFloat4ToU32(top);
+    REQUIRE_FALSE(eased.empty());
+    const auto [highest, lowest] =
+        std::ranges::minmax_element(eased, {}, [](const ImDrawVert& v) { return v.pos.y; });
+    CHECK(highest->pos.y == 0.0f);
+    CHECK(lowest->pos.y <= 200.0f);
+    float right = 0.0f;
+    for (const ImDrawVert& vertex : eased) {
+        right = std::max(right, vertex.pos.x);
+        if (vertex.pos.y == highest->pos.y) {
+            CHECK(vertex.col == solid);
+        }
+        if (vertex.pos.y == lowest->pos.y) {
+            CHECK((vertex.col & IM_COL32_A_MASK) == 0);
+        }
+    }
+    CHECK(right == 640.0f);
 }

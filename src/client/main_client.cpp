@@ -31,6 +31,7 @@
 #include "client/recent_searches.hpp"
 #include "client/window_place.hpp"
 #include "client/window_settings.hpp"
+#include "client/window_title_bar.hpp"
 #include "browser_files.hpp"
 #include "common/app_name.hpp"
 #include "crash_dumps.hpp"
@@ -342,6 +343,9 @@ int run_window(int argc, char** argv) {
     if (settings.place) {
         place = am::client::restore_window_place(window.get(), *settings.place);
     }
+    am::client::TitleBar title_bar;
+    const am::client::Palette& first_colors = am::client::theme_of(settings.theme).colors;
+    title_bar.follow(window.get(), first_colors.background, first_colors.text);
     am::client::show_window_at(window.get(), place);
     if (!place) {
         am::client::follow_window_place(place, window.get());
@@ -606,6 +610,14 @@ int run_window(int argc, char** argv) {
                 pacer.set_animating(true, am::client::FramePacer::kSpectrumFrameMs);
             }
         }
+        title_bar.follow(window.get(),
+                         am::client::layout() == am::client::Layout::Sleeve
+                             ? backdrop.top_color()
+                             : am::client::palette::kBackground,
+                         am::client::palette::kText);
+        if (am::client::layout() == am::client::Layout::Sleeve && title_bar.matches()) {
+            backdrop.ease_from_top();
+        }
         am::client::restart_tab_after_escape();
         if (am::client::mini_chord_pressed()) {
             switch_window = true;
@@ -709,6 +721,9 @@ int run_window(int argc, char** argv) {
                 event.type == SDL_EVENT_KEY_DOWN && take_player_key(event.key, keys);
             if (event.type == SDL_EVENT_KEY_DOWN && am::client::is_quit_key(event.key)) {
                 quit_request.ask();
+            }
+            if (event.type == SDL_EVENT_SYSTEM_THEME_CHANGED) {
+                title_bar.system_theme_changed();
             }
             if (!players_key) {
                 ImGui_ImplSDL3_ProcessEvent(&event);

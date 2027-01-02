@@ -99,7 +99,7 @@ if(WIN32)
     target_link_libraries(am_pal PRIVATE avrt runtimeobject crypt32 iphlpapi ws2_32)
 
     # A screen's DPI and a menu's rounded corners, for the tray menu
-    # (win32/tray_menu.hpp).
+    # (win32/tray_menu.hpp), and the title bar's colors (win32/title_bar.cpp).
     target_link_libraries(am_pal PRIVATE shcore dwmapi)
 
     # The WebView2 SDK, fetched from NuGet (cmake/WebView2.cmake), for
