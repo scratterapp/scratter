@@ -22,6 +22,7 @@ if(LINUX)
         linux/status_notifier.cpp
         linux/crash_dumps.cpp
         linux/settings_files.cpp
+        linux/title_bar.cpp
     )
     if(NOT AM_WITH_QTWEBENGINE) # else am_pal_qt has it, below
         list(APPEND AM_PAL_SOURCES linux/web_view_none.cpp)
@@ -47,6 +48,7 @@ elseif(WIN32)
         win32/notify_icon.cpp
         win32/crash_dumps.cpp
         win32/settings_files.cpp
+        win32/title_bar.cpp
     )
 else()
     message(FATAL_ERROR "Unsupported platform: only Linux and Windows are supported")
