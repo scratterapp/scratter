@@ -199,6 +199,11 @@ struct Player {
         worker->set_user_token(signed_in ? "made-up-user-token" : "");
     }
 
+    void set_state(PlaybackState state) {
+        audio->set_state(state);
+        worker->set_state(state);
+    }
+
     // The sound card takes what is due by the clock until `done` or `timeout`.
     bool run(std::chrono::milliseconds timeout, const std::function<bool()>& done = {}) {
         const auto start = std::chrono::steady_clock::now();
@@ -324,6 +329,106 @@ TEST_CASE("the tokens go to Apple's services and never with the song itself", "[
         CHECK(request.contains("made-up-user-token") ==
               (service && !request.contains(" /v1/catalog/")));
     }
+}
+
+TEST_CASE("a pause holds the song, and it goes on from there", "[song_worker]") {
+    FakeApple apple;
+    apple.add(1, make(1.5, kLow));
+    Player player(apple);
+    player.worker->load(1, 1);
+    REQUIRE(player.run(10s, [&] { return player.seconds_of_sound() > 0.5; }));
+
+    player.set_state(PlaybackState::Paused);
+    player.run(100ms);
+    const std::size_t paused_at = player.heard.size();
+    player.run(1s);
+    CHECK(std::all_of(player.heard.begin() + static_cast<std::ptrdiff_t>(paused_at),
+                      player.heard.end(), [](float s) { return s == 0.0f; }));
+    CHECK(player.count(PageEventKind::Ended) == 0);
+
+    const std::size_t resumed_at = player.heard.size();
+    player.set_state(PlaybackState::Playing);
+    REQUIRE(player.run_to(PageEventKind::Ended));
+    const auto sound =
+        std::count_if(player.heard.begin() + static_cast<std::ptrdiff_t>(resumed_at),
+                      player.heard.end(), [](float s) { return std::abs(s) > 0.05f; });
+    // What was left, less what the ring held at the pause.
+    CHECK(sound > kRate * 7 / 10);
+    CHECK(sound < kRate * 11 / 10);
+}
+
+TEST_CASE("after a stop the song starts over", "[song_worker]") {
+    FakeApple apple;
+    apple.add(1, make(1.5, kLow));
+    Player player(apple);
+    player.worker->load(1, 1);
+    REQUIRE(player.run(10s, [&] { return player.seconds_of_sound() > 0.8; }));
+
+    player.set_state(PlaybackState::Stopped);
+    player.run(200ms);
+    player.heard.clear();
+    player.set_state(PlaybackState::Playing);
+    REQUIRE(player.run_to(PageEventKind::Ended));
+    CHECK(std::abs(player.seconds_of_sound() - 1.5) < 0.05);
+    CHECK(player.count(PageEventKind::Ended) == 1);
+}
+
+TEST_CASE("after quick skips only the last song is heard", "[song_worker]") {
+    FakeApple apple;
+    apple.add(1, make(1.0, kLow));
+    apple.add(2, make(1.0, kHigh));
+    Player player(apple);
+    player.worker->load(1, 1);
+    REQUIRE(player.run(10s, [&] { return player.seconds_of_sound() > 0.2; }));
+
+    // As the daemon switches: held, loaded, then let go.
+    player.set_state(PlaybackState::Paused);
+    player.run(50ms);
+    for (std::uint64_t load = 2; load <= 11; ++load) {
+        player.worker->load(load % 2 == 0 ? 1 : 2, load);
+    }
+    player.heard.clear();
+    player.events.clear();
+    player.set_state(PlaybackState::Playing);
+    REQUIRE(player.run_to(PageEventKind::Ended));
+
+    CHECK(player.first(PageEventKind::Ended)->load == 11);
+    CHECK(std::ranges::all_of(player.events, [](const PageEvent& e) { return e.load == 11; }));
+    // 2000 Hz crosses zero over and over: had any of the 440 Hz song got through, the sound
+    // would be longer than one song.
+    CHECK(std::abs(player.seconds_of_sound() - 1.0) < 0.05);
+    CHECK(std::abs(player.last_hz() - kHigh) < 50.0);
+}
+
+TEST_CASE("the old song stops at once, before the new one is there", "[song_worker]") {
+    FakeApple apple;
+    apple.add(1, make(2.0, kLow));
+    Player player(apple);
+    player.worker->load(1, 1);
+    REQUIRE(player.run(10s, [&] { return player.seconds_of_sound() > 0.3; }));
+
+    apple.fail("ids=2", {.delay = 20s}); // the new one gets nowhere
+    player.worker->load(2, 2);
+    player.heard.clear();
+    player.run(500ms);
+    // No more than what the ring already held.
+    CHECK(player.seconds_of_sound() < 0.12);
+    CHECK(player.count(PageEventKind::Ended) == 0);
+}
+
+TEST_CASE("a song loaded while stopped waits for play", "[song_worker]") {
+    FakeApple apple;
+    apple.add(1, make(0.8, kLow));
+    Player player(apple);
+    player.set_state(PlaybackState::Stopped);
+    player.worker->load(1, 1);
+    REQUIRE(player.run_to(PageEventKind::Track));
+    player.run(300ms);
+    CHECK(player.seconds_of_sound() == 0.0);
+
+    player.set_state(PlaybackState::Playing);
+    REQUIRE(player.run_to(PageEventKind::Ended));
+    CHECK(std::abs(player.seconds_of_sound() - 0.8) < 0.05);
 }
 
 TEST_CASE("a song that can't be had says why, and writes nothing", "[song_worker]") {

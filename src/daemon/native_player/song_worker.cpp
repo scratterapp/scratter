@@ -62,6 +62,11 @@ struct Opened {
     pal::CdmSession session;     // holds the key while it lives
 };
 
+enum class Flow : std::uint8_t {
+    Done,
+    Rewind, // stopped: from the start again
+};
+
 [[nodiscard]] constexpr PageError page_error(net::SongError error) noexcept {
     switch (error) {
     case net::SongError::Network:
@@ -414,23 +419,35 @@ struct SongWorker::State {
         };
     }
 
-    // Calls `write` until it says there is no more.
-    [[nodiscard]] Step<void> feed_while(const Song& song, const auto& write) {
+    // Calls `write` until it says there is no more, and waits while the song doesn't play.
+    [[nodiscard]] Step<Flow> feed_while(const Song& song, std::uint64_t stops_before,
+                                        SongFeed& feed, const auto& write) {
         std::unique_lock lock(mutex);
         for (;;) {
             if (stale(song)) {
                 return std::unexpected(Halt{});
             }
+            if (stops != stops_before) {
+                return Flow::Rewind;
+            }
+            if (state != PlaybackState::Playing) {
+                feed.stop();
+                woken.wait(lock, [&] {
+                    return stale(song) || stops != stops_before || state == PlaybackState::Playing;
+                });
+                continue;
+            }
             if (!write()) {
-                return {};
+                return Flow::Done;
             }
             woken.wait_for(lock, kFeedEvery);
         }
     }
 
     // The song from its start to its end, decoded as the audio path takes it.
-    [[nodiscard]] Step<void> play_through(const Song& song, const Opened& opened,
-                                          std::chrono::milliseconds catalog) {
+    [[nodiscard]] Step<Flow> play_through(const Song& song, const Opened& opened,
+                                          std::chrono::milliseconds catalog,
+                                          std::uint64_t stops_before) {
         const std::vector<net::SongPart>& parts = opened.playlist.parts;
         SongFeed feed(audio);
         std::optional<AacDecoder> decoder;
@@ -441,12 +458,12 @@ struct SongWorker::State {
         double listed = 0.0; // seconds, by the playlist
         bool heard = false;
 
-        const auto send = [&] -> Step<void> {
+        const auto send = [&] -> Step<Flow> {
             if (pcm.left.empty()) {
-                return {};
+                return Flow::Done;
             }
             std::size_t at = 0;
-            const auto fed = feed_while(song, [&] {
+            const auto flow = feed_while(song, stops_before, feed, [&] {
                 const std::size_t written =
                     feed.write(std::span(pcm.left).subspan(at), std::span(pcm.right).subspan(at),
                                SongFeed::Clock::now());
@@ -464,7 +481,7 @@ struct SongWorker::State {
             decoded += pcm.left.size();
             pcm.left.clear();
             pcm.right.clear();
-            return fed;
+            return flow;
         };
 
         // The next part is asked for while this one plays, so it's here in time.
@@ -511,8 +528,8 @@ struct SongWorker::State {
                                : halt(PageError::Other, "a damaged sample");
                 }
                 if (pcm.left.size() >= audio.target_frames()) {
-                    if (const auto sent = send(); !sent) {
-                        return sent;
+                    if (const auto flow = send(); !flow || *flow == Flow::Rewind) {
+                        return flow;
                     }
                 }
             }
@@ -521,8 +538,8 @@ struct SongWorker::State {
         if (const auto done = decoder->finish(pcm); !done) {
             return halt(PageError::Other, "a damaged sample");
         }
-        if (const auto sent = send(); !sent) {
-            return sent;
+        if (const auto flow = send(); !flow || *flow == Flow::Rewind) {
+            return flow;
         }
 
         constexpr std::string_view kEditList = "elst";
@@ -541,7 +558,7 @@ struct SongWorker::State {
         const std::vector<float> silence(audio.target_frames());
         const std::size_t after = audio.sample_rate_hz() / 10;
         std::size_t written = 0;
-        return feed_while(song, [&] {
+        return feed_while(song, stops_before, feed, [&] {
             written += feed.write(silence, silence, SongFeed::Clock::now());
             return audio.capacity_frames() - audio.free_frames() + after > written;
         });
@@ -568,7 +585,21 @@ struct SongWorker::State {
         if (!opened) {
             return std::unexpected(opened.error());
         }
-        return play_through(song, *opened, *duration);
+        for (;;) {
+            std::uint64_t stops_before = 0;
+            {
+                std::unique_lock lock(mutex);
+                woken.wait(lock, [&] { return stale(song) || state != PlaybackState::Stopped; });
+                stops_before = stops;
+            }
+            const auto flow = play_through(song, *opened, *duration, stops_before);
+            if (!flow) {
+                return std::unexpected(flow.error());
+            }
+            if (*flow == Flow::Done) {
+                return {};
+            }
+        }
     }
 
     void run() {
@@ -618,6 +649,8 @@ struct SongWorker::State {
     std::uint64_t song_id = 0;
     std::uint64_t load = 0;
     std::uint64_t asked = 0; // counts the songs, so one that was replaced knows it
+    std::uint64_t stops = 0;
+    PlaybackState state = PlaybackState::Playing;
     bool quit = false;
 };
 
@@ -668,6 +701,17 @@ void SongWorker::load(std::uint64_t song_id, std::uint64_t load) {
         state_->song_id = song_id;
         state_->load = load;
         ++state_->asked;
+    }
+    state_->woken.notify_all();
+}
+
+void SongWorker::set_state(common::PlaybackState state) {
+    {
+        const std::lock_guard lock(state_->mutex);
+        if (state == PlaybackState::Stopped && state_->state != PlaybackState::Stopped) {
+            ++state_->stops;
+        }
+        state_->state = state;
     }
     state_->woken.notify_all();
 }

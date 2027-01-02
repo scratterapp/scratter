@@ -7,6 +7,7 @@
 // No part, licence, token or address reaches the disk or a log.
 
 #include "cdm_host.hpp"
+#include "common/telemetry_shm.hpp"
 #include "daemon/audio_engine/audio_path.hpp"
 #include "daemon/browser_host/page_events.hpp"
 
@@ -46,6 +47,10 @@ class SongWorker {
     // Plays that song from its start, in place of the one before. The song before writes nothing
     // after this returns.
     void load(std::uint64_t song_id, std::uint64_t load);
+    // Only Stopped matters here: the song goes back to its start. The AudioPath takes nothing
+    // while it isn't Playing.
+    void set_state(common::PlaybackState state);
+
     [[nodiscard]] std::vector<PageEvent> take_events();
 
   private:
