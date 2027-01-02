@@ -13,6 +13,11 @@ extern "C" { // FFmpeg's headers don't say this themselves.
 namespace am::daemon {
 namespace {
 
+// The samples in one AAC packet.
+constexpr std::int64_t kPacketSamples = 1024;
+
+constexpr AVRational kMicroseconds{1, 1'000'000};
+
 struct FreeCodec {
     void operator()(AVCodecContext* context) const { avcodec_free_context(&context); }
 };
@@ -32,10 +37,11 @@ struct AacDecoder::State {
     std::unique_ptr<AVCodecContext, FreeCodec> codec;
     std::unique_ptr<AVFrame, FreeFrame> frame{av_frame_alloc()};
     std::unique_ptr<AVPacket, FreePacket> packet{av_packet_alloc()};
-    // Made from the first sound, for `channels` channels.
+    // Made from the first sound after a start or a seek, for `channels` channels.
     std::unique_ptr<SwrContext, FreeResampler> resampler;
     std::vector<std::byte> clear; // one unlocked sample, never anywhere else
     Unlock unlock;
+    std::int64_t from = 0; // the first sample to give, at the song's rate
     int channels = 0;
     int song_rate_hz = 0;
     int sink_rate_hz = 0;
@@ -64,11 +70,10 @@ struct AacDecoder::State {
         return made >= 0;
     }
 
-    // Adds the part of the decoded frame that belongs to the song. What's before 0 is the
-    // encoder's silence.
+    // Adds the part of the decoded frame that belongs to the song from `from` on.
     [[nodiscard]] bool take(const SongPacket& sample, Pcm& out) {
         const std::int64_t count = frame->nb_samples;
-        const std::int64_t begin = std::clamp<std::int64_t>(-sample.time, 0, count);
+        const std::int64_t begin = std::clamp<std::int64_t>(from - sample.time, 0, count);
         const std::int64_t end = std::clamp<std::int64_t>(sample.length, begin, count);
         if (begin == end) {
             return true;
@@ -132,6 +137,18 @@ std::expected<AacDecoder, SongError> AacDecoder::create(const SongPart& first,
     state->song_rate_hz = static_cast<int>(first.sample_rate_hz);
     state->sink_rate_hz = static_cast<int>(sink_rate_hz);
     return AacDecoder(std::move(state));
+}
+
+std::chrono::microseconds AacDecoder::seek(std::chrono::microseconds position) {
+    const AVRational samples{1, state_->song_rate_hz};
+    state_->from =
+        std::max<std::int64_t>(0, av_rescale_q(position.count(), kMicroseconds, samples));
+    avcodec_flush_buffers(state_->codec.get());
+    state_->resampler.reset();
+    // One packet before, for AAC, and one for the playlist's rounding.
+    const std::int64_t early = std::max<std::int64_t>(0, state_->from - 2 * kPacketSamples);
+    return std::chrono::microseconds(
+        av_rescale_q_rnd(early, samples, kMicroseconds, AV_ROUND_DOWN));
 }
 
 std::expected<void, SongError> AacDecoder::decode(const SongPacket& sample, Pcm& out) {

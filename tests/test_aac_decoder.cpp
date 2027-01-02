@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -125,6 +126,12 @@ constexpr float peak(std::span<const float> sound) {
 }
 static_assert(peak(std::array{0.25f, -0.5f}) == 0.5f);
 
+constexpr std::chrono::microseconds time_of(std::size_t sample) {
+    return std::chrono::microseconds((static_cast<std::int64_t>(sample) * 1'000'000 + kRate / 2) /
+                                     kRate);
+}
+static_assert(time_of(kRate) == std::chrono::seconds{1});
+
 struct Sweeps {
     std::vector<float> left = am::test::sweep(kSamples, kRate, 200, 3000);
     std::vector<float> right = am::test::sweep(kSamples, kRate, 3500, 300);
@@ -192,6 +199,51 @@ TEST_CASE("songs at 44.1 and 48 kHz come out at the sink's rate") {
             CHECK(std::abs(pitch(out.left, sink) - 440) < 1);
             CHECK(std::abs(pitch(out.right, sink) - 660) < 1);
         }
+    }
+}
+
+TEST_CASE("a seek starts on the sample it asked for") {
+    const Sweeps source;
+    const auto song = read_all(
+        am::test::make_song({.locked = true, .in_parts = true}, source.left, source.right), true);
+    REQUIRE(song.parts.size() >= 3);
+    const auto second_part = static_cast<std::size_t>(song.parts[1].packets.front().time);
+
+    // One decoder for all of them, forwards and back, as a player does it.
+    auto decoder = decoder_for(song);
+    for (const std::size_t sample :
+         {second_part + 20000, std::size_t{0}, std::size_t{1}, kSamples - 441, second_part,
+          second_part + 1, second_part - 1, std::size_t{100}}) {
+        CAPTURE(sample);
+        const auto from = decoder.seek(time_of(sample));
+        CHECK(from >= std::chrono::microseconds{0});
+        CHECK(from <= time_of(sample));
+        CHECK(time_of(sample) - from < std::chrono::milliseconds{60});
+        // At least the packet before, except at the song's start.
+        CHECK((from == std::chrono::microseconds{0} || time_of(sample) - from >= time_of(1024)));
+        // The last part that starts no later, as the caller finds it in the playlist.
+        std::size_t part = 0;
+        while (part + 1 < song.parts.size() &&
+               time_of(static_cast<std::size_t>(song.parts[part + 1].packets.front().time +
+                                                1024)) <= from) {
+            ++part;
+        }
+        const auto out = play(decoder, song, part);
+        CHECK(out.left.size() == kInParts - sample);
+        if (sample < kSamples) {
+            CHECK(error_at(out.left, source.left, sample) < kClose);
+            CHECK(error_at(out.right, source.right, sample) < kClose);
+        }
+    }
+}
+
+TEST_CASE("a seek to the end or past it gives no sound") {
+    const auto tone = am::test::tone(kSamples, kRate, 440);
+    const auto song = read_all(am::test::make_song({.in_parts = true}, tone, tone), true);
+    auto decoder = decoder_for(song);
+    for (const std::size_t sample : {kInParts, kInParts + 100'000}) {
+        static_cast<void>(decoder.seek(time_of(sample)));
+        CHECK(play(decoder, song, song.parts.size() - 1).left.empty());
     }
 }
 
