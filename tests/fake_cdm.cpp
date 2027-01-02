@@ -1,13 +1,25 @@
 // Stands in for the Widevine CDM in test_cdm_host, which loads it as a shared library. It does
-// what the tests ask for by name: the certificate "refuse".
+// what the tests ask for by name: the certificate "refuse"; and the licences "refuse", "no-key"
+// and "key". A licence is for the key id of its session's pssh box.
 
 #include "content_decryption_module.h"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <string>
 #include <string_view>
 
 namespace {
+
+using KeyId = std::array<std::uint8_t, 16>;
+
+struct Session {
+    KeyId key_id{};
+    bool usable = false;
+};
 
 class Fake final : public cdm::ContentDecryptionModule_11 {
   public:
@@ -25,17 +37,48 @@ class Fake final : public cdm::ContentDecryptionModule_11 {
     }
 
     void CreateSessionAndGenerateRequest(std::uint32_t promise, cdm::SessionType, cdm::InitDataType,
-                                         const std::uint8_t*, std::uint32_t) override {
-        reject(promise);
+                                         const std::uint8_t* data, std::uint32_t size) override {
+        if (size < 16) {
+            reject(promise);
+            return;
+        }
+        const std::string id = "session-" + std::to_string(++made_);
+        Session session;
+        std::copy_n(data + size - 16, 16, session.key_id.begin());
+        sessions_[id] = session;
+        host_.OnResolveNewSessionPromise(promise, id.data(), static_cast<std::uint32_t>(id.size()));
+        std::string request = "request:";
+        request.append(reinterpret_cast<const char*>(session.key_id.data()), 16);
+        host_.OnSessionMessage(id.data(), static_cast<std::uint32_t>(id.size()),
+                               cdm::kLicenseRequest, request.data(),
+                               static_cast<std::uint32_t>(request.size()));
     }
 
-    void UpdateSession(std::uint32_t promise, const char*, std::uint32_t, const std::uint8_t*,
-                       std::uint32_t) override {
-        reject(promise);
+    void UpdateSession(std::uint32_t promise, const char* id, std::uint32_t id_size,
+                       const std::uint8_t* data, std::uint32_t size) override {
+        const auto found = sessions_.find(std::string(id, id_size));
+        const std::string_view licence = text(data, size);
+        if (found == sessions_.end() || licence == "refuse") {
+            reject(promise);
+            return;
+        }
+        Session& session = found->second;
+        session.usable = licence != "no-key";
+        const cdm::KeyInformation key{.key_id = session.key_id.data(),
+                                      .key_id_size = 16,
+                                      .status = session.usable ? cdm::kUsable : cdm::kExpired,
+                                      .system_code = 0};
+        host_.OnSessionKeysChange(id, id_size, session.usable, &key, 1);
+        host_.OnResolvePromise(promise);
     }
 
-    void CloseSession(std::uint32_t promise, const char*, std::uint32_t) override {
-        reject(promise);
+    void CloseSession(std::uint32_t promise, const char* id, std::uint32_t id_size) override {
+        if (sessions_.erase(std::string(id, id_size)) == 0) {
+            reject(promise);
+            return;
+        }
+        host_.OnSessionClosed(id, id_size);
+        host_.OnResolvePromise(promise);
     }
 
     void TimerExpired(void*) override {}
@@ -81,6 +124,8 @@ class Fake final : public cdm::ContentDecryptionModule_11 {
     }
 
     cdm::Host_11& host_;
+    std::map<std::string, Session> sessions_;
+    int made_ = 0;
 };
 
 } // namespace

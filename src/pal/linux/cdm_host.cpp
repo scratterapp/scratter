@@ -11,6 +11,7 @@
 
 #include "content_decryption_module.h"
 
+#include <algorithm>
 #include <chrono>
 #include <utility>
 
@@ -31,6 +32,9 @@ template <typename Function> Function* symbol(void* library, const char* name) n
 
 // What the CDM said during the call that's going on.
 struct Answer {
+    std::string session_id;
+    std::vector<std::byte> request;
+    std::size_t usable_keys = 0;
     bool resolved = false;
 };
 
@@ -84,17 +88,31 @@ struct CdmHost::Impl final : cdm::Host_11 {
 
     void OnInitialized(bool success) override { initialized = success; }
 
-    void OnResolveNewSessionPromise(std::uint32_t, const char*, std::uint32_t) override {}
+    void OnResolveNewSessionPromise(std::uint32_t id, const char* session_id,
+                                    std::uint32_t size) override {
+        if (id == promise) {
+            answer.resolved = true;
+            answer.session_id.assign(session_id, size);
+        }
+    }
 
     void OnResolvePromise(std::uint32_t id) override {
         answer.resolved = answer.resolved || id == promise;
     }
 
-    void OnSessionMessage(const char*, std::uint32_t, cdm::MessageType, const char*,
-                          std::uint32_t) override {}
+    void OnSessionMessage(const char*, std::uint32_t, cdm::MessageType type, const char* message,
+                          std::uint32_t size) override {
+        if (type == cdm::kLicenseRequest) {
+            const auto bytes = std::as_bytes(std::span(message, size));
+            answer.request.assign(bytes.begin(), bytes.end());
+        }
+    }
 
-    void OnSessionKeysChange(const char*, std::uint32_t, bool, const cdm::KeyInformation*,
-                             std::uint32_t) override {}
+    void OnSessionKeysChange(const char*, std::uint32_t, bool, const cdm::KeyInformation* keys,
+                             std::uint32_t count) override {
+        answer.usable_keys = static_cast<std::size_t>(
+            std::ranges::count(std::span(keys, count), cdm::kUsable, &cdm::KeyInformation::status));
+    }
 
     // Nothing of ours depends on these. We have no disk, screen or platform id for it, and a
     // refused call is one that isn't resolved.
@@ -176,6 +194,57 @@ CdmHost::set_server_certificate(std::span<const std::byte> certificate) {
         return std::unexpected(CdmError::Refused);
     }
     return {};
+}
+
+std::expected<CdmSession, CdmError> CdmHost::create_session(std::span<const std::byte> pssh) {
+    const std::uint32_t promise = impl_->begin();
+    impl_->cdm->CreateSessionAndGenerateRequest(promise, cdm::kTemporary, cdm::kCenc, octets(pssh),
+                                                size32(pssh.size()));
+    Answer& answer = impl_->answer;
+    if (!answer.resolved || answer.session_id.empty() || answer.request.empty()) {
+        return std::unexpected(CdmError::Refused);
+    }
+    return CdmSession(*impl_, std::move(answer.session_id), std::move(answer.request));
+}
+
+CdmSession::CdmSession(CdmHost::Impl& host, std::string id, std::vector<std::byte> request) noexcept
+    : host_(&host), id_(std::move(id)), request_(std::move(request)) {}
+
+CdmSession::CdmSession(CdmSession&& other) noexcept
+    : host_(std::exchange(other.host_, nullptr)), id_(std::move(other.id_)),
+      request_(std::move(other.request_)) {}
+
+CdmSession& CdmSession::operator=(CdmSession&& other) noexcept {
+    if (this != &other) {
+        close();
+        host_ = std::exchange(other.host_, nullptr);
+        id_ = std::move(other.id_);
+        request_ = std::move(other.request_);
+    }
+    return *this;
+}
+
+CdmSession::~CdmSession() { close(); }
+
+void CdmSession::close() noexcept {
+    if (host_ != nullptr) {
+        const std::uint32_t promise = host_->begin();
+        host_->cdm->CloseSession(promise, id_.data(), size32(id_.size()));
+        host_ = nullptr;
+    }
+}
+
+std::expected<std::size_t, CdmError> CdmSession::update(std::span<const std::byte> licence) {
+    const std::uint32_t promise = host_->begin();
+    host_->cdm->UpdateSession(promise, id_.data(), size32(id_.size()), octets(licence),
+                              size32(licence.size()));
+    if (!host_->answer.resolved) {
+        return std::unexpected(CdmError::Refused);
+    }
+    if (host_->answer.usable_keys == 0) {
+        return std::unexpected(CdmError::NoKey);
+    }
+    return host_->answer.usable_keys;
 }
 
 } // namespace am::pal

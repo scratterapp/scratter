@@ -14,20 +14,26 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace am::pal {
 
 enum class CdmError : std::uint8_t {
     Refused, // the CDM turned down a certificate, a request or a licence
+    NoKey,   // it has no usable key, so the song needs a licence (again)
 };
 
 [[nodiscard]] constexpr std::string_view cdm_error_name(CdmError error) noexcept {
     switch (error) {
     case CdmError::Refused:
         return "refused";
+    case CdmError::NoKey:
+        return "no usable key";
     }
     return "failed";
 }
+
+class CdmSession;
 
 class CdmHost {
   public:
@@ -49,10 +55,41 @@ class CdmHost {
     [[nodiscard]] std::expected<void, CdmError>
     set_server_certificate(std::span<const std::byte> certificate);
 
+    // A new session, with the licence request for the song that the `pssh` box names. There can
+    // be several at once, for this song and the next.
+    [[nodiscard]] std::expected<CdmSession, CdmError>
+    create_session(std::span<const std::byte> pssh);
+
   private:
+    friend class CdmSession;
     struct Impl;
     explicit CdmHost(std::unique_ptr<Impl> impl) noexcept;
     std::unique_ptr<Impl> impl_;
+};
+
+// Closes when it goes away, which drops its keys. It must not outlive its host.
+class CdmSession {
+  public:
+    CdmSession(CdmSession&& other) noexcept;
+    CdmSession& operator=(CdmSession&& other) noexcept;
+    CdmSession(const CdmSession&) = delete;
+    CdmSession& operator=(const CdmSession&) = delete;
+    ~CdmSession();
+
+    // For the licence server. Don't log it.
+    [[nodiscard]] std::span<const std::byte> request() const noexcept { return request_; }
+
+    // Takes the server's licence. Returns how many keys are usable now, at least one.
+    [[nodiscard]] std::expected<std::size_t, CdmError> update(std::span<const std::byte> licence);
+
+  private:
+    friend class CdmHost;
+    CdmSession(CdmHost::Impl& host, std::string id, std::vector<std::byte> request) noexcept;
+    void close() noexcept;
+
+    CdmHost::Impl* host_; // null once moved from
+    std::string id_;
+    std::vector<std::byte> request_;
 };
 
 } // namespace am::pal
