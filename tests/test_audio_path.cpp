@@ -361,6 +361,28 @@ TEST_CASE("write_planar drops what doesn't fit and counts it", "[audio_path]") {
     CHECK(audio->dropped_frames() == 110);
 }
 
+TEST_CASE("free_frames() says how much a producer can still write", "[audio_path]") {
+    auto audio = std::make_unique<AudioPath>(kRate);
+    const std::size_t capacity = audio->capacity_frames();
+    CHECK(audio->free_frames() == capacity);
+
+    const std::vector<float> sound(300, 0.5f);
+    const float* channels[] = {sound.data(), sound.data()};
+    REQUIRE(audio->write_planar(channels, sound.size()) == sound.size());
+    CHECK(audio->free_frames() == capacity - sound.size());
+
+    // Shut out, the reactor thread is the producer, and the ring isn't ours to look at.
+    audio->let_page_write(false);
+    CHECK(audio->free_frames() == 0);
+    audio->let_page_write(true);
+    CHECK(audio->free_frames() == capacity - sound.size());
+
+    std::vector<float> out(kBufferFrames * AudioPath::kChannels);
+    audio->top_up(*std::make_unique<SineGenerator>(kRate));
+    audio->render(out);
+    CHECK(audio->free_frames() > capacity - audio->target_frames());
+}
+
 TEST_CASE("pause throws away what the page sends and refills on play", "[audio_path]") {
     auto audio = std::make_unique<AudioPath>(kRate);
     std::vector<float> page(audio->target_frames(), 0.5f);
