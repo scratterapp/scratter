@@ -75,8 +75,10 @@ struct AacDecoder::State {
         }
         const int found = frame->ch_layout.nb_channels;
         std::array<const std::uint8_t*, AV_NUM_DATA_POINTERS> in{};
+        // Damage can change the channels in the middle of a song, and the resampler would then
+        // read one that isn't there.
         if (frame->format != AV_SAMPLE_FMT_FLTP || frame->sample_rate != song_rate_hz ||
-            found < 1 || found > static_cast<int>(in.size())) {
+            found < 1 || found > static_cast<int>(in.size()) || (resampler && found != channels)) {
             return false;
         }
         for (int i = 0; i < found; ++i) {
@@ -135,6 +137,10 @@ std::expected<AacDecoder, SongError> AacDecoder::create(const SongPart& first,
 std::expected<void, SongError> AacDecoder::decode(const SongPacket& sample, Pcm& out) {
     constexpr auto damaged = std::unexpected(SongError::Damaged);
     State& state = *state_;
+    // An empty packet would tell FFmpeg that the song is over.
+    if (sample.data.empty()) {
+        return damaged;
+    }
     state.clear.assign(sample.data.size() + AV_INPUT_BUFFER_PADDING_SIZE, std::byte{0});
     const auto clear = std::span(state.clear).first(sample.data.size());
     if (!sample.lock) {

@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <random>
 #include <span>
 #include <utility>
 #include <vector>
@@ -92,6 +93,9 @@ float error_at(std::span<const float> out, std::span<const float> source, std::s
 
 // A lossy codec is this close to a sweep; one sample off is ten times as far.
 constexpr float kClose = 0.03f;
+
+// AAC's program config element for one front channel at 44.1 kHz, last byte first.
+constexpr std::array<std::uint8_t, 7> kMonoConfig{0x00, 0x00, 0x00, 0x00, 0x80, 0xa0, 0xa0};
 
 // The pitch, from how often the sound goes up through zero, away from its ends.
 double pitch(std::span<const float> sound, std::uint32_t rate) {
@@ -204,6 +208,58 @@ TEST_CASE("a sample that doesn't unlock is an error") {
     REQUIRE_FALSE(decoded.has_value());
     CHECK(decoded.error() == SongError::Unlock);
     CHECK(out.left.empty());
+}
+
+TEST_CASE("a damaged sample is an error") {
+    const auto tone = am::test::tone(kSamples, kRate, 440);
+    const auto song = read_all(am::test::make_song({}, tone, tone), false);
+    auto decoder = decoder_for(song);
+    auto packet = song.parts.front().packets.front();
+    Pcm out;
+    for (auto bytes : {Bytes(packet.data.size(), std::byte{0xff}), Bytes{}}) {
+        packet.data = std::move(bytes);
+        const auto decoded = decoder.decode(packet, out);
+        REQUIRE_FALSE(decoded.has_value());
+        CHECK(decoded.error() == SongError::Damaged);
+    }
+}
+
+// Damage can put a new channel layout in the middle of a song.
+TEST_CASE("a sample that changes the number of channels is an error") {
+    const auto tone = am::test::tone(kSamples, kRate, 440);
+    const auto stereo = read_all(am::test::make_song({}, tone, tone), false);
+    const auto mono = read_all(am::test::make_song({}, tone), false);
+    auto decoder = decoder_for(stereo);
+    Pcm out;
+    for (std::size_t i = 0; i < 10; ++i) {
+        REQUIRE(decoder.decode(stereo.parts.front().packets[i], out).has_value());
+    }
+    // The new layout, then a mono sample.
+    auto packet = mono.parts.front().packets[10];
+    for (const std::uint8_t byte : kMonoConfig) {
+        packet.data.insert(packet.data.begin(), static_cast<std::byte>(byte));
+    }
+    const auto decoded = decoder.decode(packet, out);
+    REQUIRE_FALSE(decoded.has_value());
+    CHECK(decoded.error() == SongError::Damaged);
+}
+
+// For linux-asan: whatever the damage, an answer and no crash.
+TEST_CASE("damaged samples don't crash the decoder") {
+    const auto tone = am::test::tone(kSamples, kRate, 440);
+    const auto song = read_all(am::test::make_song({}, tone, tone), false);
+    auto decoder = decoder_for(song, 48000);
+    std::mt19937 random(1); // NOLINT(bugprone-random-generator-seed) the same damage every run
+    Pcm out;
+    for (auto packet : song.parts.front().packets) {
+        for (int i = 0; i < 20; ++i) {
+            packet.data[random() % packet.data.size()] = static_cast<std::byte>(random());
+        }
+        const auto decoded = decoder.decode(packet, out);
+        if (!decoded) {
+            CHECK(decoded.error() == SongError::Damaged);
+        }
+    }
 }
 
 TEST_CASE("a song with a config the decoder can't use is damaged") {
