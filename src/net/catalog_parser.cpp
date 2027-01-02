@@ -892,6 +892,37 @@ CatalogParser::parse_songs(std::span<const std::byte> body, LinearArena& arena) 
                            [&](od::value v, Song& song) { return read_song(v, arena, song); });
 }
 
+std::expected<std::span<const std::uint64_t>, ParseError>
+CatalogParser::parse_song_ids(std::span<const std::byte> body, LinearArena& arena) noexcept {
+    if (Status status = impl_->open(body); !status) {
+        return std::unexpected(status.error());
+    }
+    const auto page = read_page<std::uint64_t>(
+        impl_->doc, arena, [](od::value v, std::uint64_t& id) -> std::expected<bool, ParseError> {
+            id = 0;
+            Status status = for_each_field(v, [&](std::string_view key, od::value field) -> Status {
+                if (key != "id") {
+                    return {};
+                }
+                std::string_view text;
+                Status peeked = peek_string(field, text);
+                id = to_catalog_id(text);
+                return peeked;
+            });
+            if (!status) {
+                return std::unexpected(status.error());
+            }
+            if (id == 0) {
+                return std::unexpected(ParseError::NoResource);
+            }
+            return true;
+        });
+    if (!page) {
+        return std::unexpected(page.error());
+    }
+    return page->items;
+}
+
 std::expected<Album, ParseError> CatalogParser::parse_album(std::span<const std::byte> body,
                                                             LinearArena& arena) noexcept {
     if (Status status = impl_->open(body); !status) {

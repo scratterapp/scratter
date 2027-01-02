@@ -8,7 +8,7 @@
 //   library.load();                             // returns at once
 //   library.open_playlist(playlist.id);         // fetches tracks on demand, then caches
 //   library.add_song(playlist.id, song.catalog_id); // to the end of it (#467)
-//   library.create_playlist("Road trip", song.catalog_id); // a new one, with it
+//   library.create_playlist("Road trip", song_ids); // a new one, with them
 //   LibraryState s = library.state();           // once per frame: a cheap copy
 //
 // Nothing starts until the first load(), open_playlist(), add_song(), create_playlist() or
@@ -101,7 +101,10 @@ enum class SongAddStatus : std::uint8_t {
 struct SongAdd {
     std::uint64_t id = 0; // what it returned
     SongAddStatus status = SongAddStatus::None;
-    std::string message; // for NotAdded: a few words
+    std::string message; // for NotAdded, and Unknown when a new playlist was asked for: a few words
+    std::size_t left_out =
+        0; // songs a new playlist goes without, as Apple Music no longer has them
+    bool more_left_out = false; // Apple didn't say it for every song, so there may be more
 };
 
 // Immutable snapshot of the user's Home page: groups of mixes, playlists and
@@ -254,12 +257,16 @@ class UserLibrary {
     // when nothing was started: an add is still under way, or an empty id.
     [[nodiscard]] std::uint64_t add_song(std::string_view playlist_id, std::uint64_t catalog_id);
 
-    // Makes a new playlist called `name` with the catalog song in it, and
+    // Makes a new playlist called `name` with the catalog songs in it, in order, and
     // returns at once. As add_song() in every way (state().add, sent at most
     // once, one of either at a time); once it's made, or may have been, the
     // playlists are fetched again, and the ones shown stay until the new ones
     // are here. Returns 0 also for a name net::valid_playlist_name() refuses.
-    [[nodiscard]] std::uint64_t create_playlist(std::string_view name, std::uint64_t catalog_id);
+    // Apple leaves out songs it no longer has and doesn't say so (#725). So for several songs, once
+    // load_storefront() has an answer, this asks which ones Apple has first, sends only those, and
+    // counts the others in SongAdd::left_out. If there's no answer to that, it sends them all.
+    [[nodiscard]] std::uint64_t create_playlist(std::string_view name,
+                                                std::span<const std::uint64_t> songs);
 
     // Puts a catalog song, album or playlist into the user's library or
     // favorites. As add_song() in every way (state().add, sent at most once,

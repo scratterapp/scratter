@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -127,6 +128,31 @@ TEST_CASE("a songs response gives every song in it", "[catalog]") {
     CHECK((*list)[0].title == "Hallway Light");
     CHECK((*list)[1].title == "Song Three");
     CHECK((*list)[1].disc_number == 0);
+}
+
+TEST_CASE("only the ids of a list of songs (#725)", "[catalog]") {
+    Fixture f;
+    const auto ids = [&](std::string_view json) {
+        const PaddedBody body(json);
+        return f.parser.parse_song_ids(body.span(), f.arena);
+    };
+    const auto two = ids(R"({"data":[{"id":"30","type":"songs","attributes":{}},{"id":"10"}]})");
+    REQUIRE(two.has_value());
+    CHECK(std::ranges::equal(*two, std::array<std::uint64_t, 2>{30, 10}));
+    const auto none = ids(R"({"data":[]})");
+    REQUIRE(none.has_value());
+    CHECK(none->empty());
+    for (const std::string_view json :
+         {R"({})", R"({"errors":[]})", R"({"data":null})", R"({"data":[{"id":""}]})",
+          R"({"data":[{"id":"30"},{"type":"songs"}]})", R"({"data":[{"id":"i.abc"}]})"}) {
+        CAPTURE(json);
+        const auto got = ids(json);
+        REQUIRE_FALSE(got.has_value());
+        CHECK(got.error() == ParseError::NoResource);
+    }
+    const auto number = ids(R"({"data":[{"id":30}]})");
+    REQUIRE_FALSE(number.has_value());
+    CHECK(number.error() == ParseError::WrongType);
 }
 
 TEST_CASE("a search gives songs, albums and playlists", "[catalog]") {

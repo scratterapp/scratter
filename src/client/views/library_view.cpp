@@ -436,7 +436,8 @@ void LibraryView::draw(const Fonts& fonts, const DaemonState& state,
 
         if (queue_panel) {
             ImGui::SameLine(0.0f, 0.0f);
-            draw_queue_panel(fonts, state, link, {queue_width - gap, upper_height});
+            draw_queue_panel(fonts, state, lib.add.status == SongAddStatus::Adding, link,
+                             {queue_width - gap, upper_height});
         }
         note_bottom = gap + upper_height;
     }
@@ -526,32 +527,13 @@ void LibraryView::draw_middle(const Fonts& fonts, const DaemonState& state, Libr
 
 // The queue, a rounded panel like the side bar, down the right. Its name and buttons stay
 // while the rest scrolls.
-void LibraryView::draw_queue_panel(const Fonts& fonts, const DaemonState& state, DaemonLink& link,
-                                   ImVec2 size) {
+void LibraryView::draw_queue_panel(const Fonts& fonts, const DaemonState& state, bool adding,
+                                   DaemonLink& link, ImVec2 size) {
     const float em = ImGui::GetFontSize();
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
     ImGui::BeginChild("##queue", size, ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar(); // or the tooltips in it have none either
-    ImGui::SetCursorPos({em * 1.2f, em * 1.5f});
-    small_caps(fonts, "PLAY QUEUE", palette::kTextDim);
-    autoplay_.follow(state);
-    if (autoplay_.offered()) {
-        const float radius = em * 1.05f;
-        ImGui::SetCursorPos({size.x - em * 1.2f - radius * 2.0f, em * 0.8f});
-        autoplay_.draw("##autoplay", radius, link);
-        // A daemon from before autoplay doesn't know QueueClearReq either.
-        if (state.queue_list && state.queue_list->items.size() > 1) {
-            const float width = ImGui::CalcTextSize("Clear").x + em * 1.8f; // chip()'s
-            ImGui::SetCursorPos({size.x - em * 1.8f - radius * 2.0f - width,
-                                 em * 0.8f + radius - ImGui::GetFrameHeight() * 0.5f});
-            if (chip("Clear", false)) {
-                send_queue_edit({.kind = QueueEdit::Kind::Clear}, state, link);
-            }
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Take out every song but the one that plays");
-            }
-        }
-    }
+    draw_queue_head(fonts, state, size.x, adding, link);
     ImGui::SetCursorPos({0.0f, em * 3.1f});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em * 1.2f, 0.0f});
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4{}); // the panel's is there already
@@ -848,6 +830,69 @@ void LibraryView::draw_signed_out(const Fonts& fonts, const DaemonState& state,
         if (chip("Check keyring", true)) {
             link.check_sign_in();
         }
+    }
+}
+
+void LibraryView::draw_queue_head(const Fonts& fonts, const DaemonState& state, float width,
+                                  bool adding, DaemonLink& link) {
+    const float em = ImGui::GetFontSize();
+    const float radius = em * 1.05f;
+    const float chip_y = em * 0.8f + radius - ImGui::GetFrameHeight() * 0.5f;
+    float left = width - em * 1.2f; // where the buttons begin
+    bool fits = true;
+    // A chip to the left of the ones before it, when there's room. After one that
+    // doesn't fit none comes, also not a narrower one.
+    const auto chip_before = [&](const char* label, const char* tooltip) {
+        const float chip_left = left - ImGui::CalcTextSize(label).x - em * 1.8f; // chip()'s
+        fits = fits && chip_left >= em * 0.6f;
+        if (!fits) {
+            return false;
+        }
+        ImGui::SetCursorPos({chip_left, chip_y});
+        left = chip_left - em * 0.4f;
+        const bool clicked = chip(label, false);
+        ImGui::SetItemTooltip("%s", tooltip);
+        return clicked;
+    };
+    autoplay_.follow(state);
+    if (autoplay_.offered()) {
+        left -= radius * 2.0f;
+        ImGui::SetCursorPos({left, em * 0.8f});
+        autoplay_.draw("##autoplay", radius, link);
+        left -= em * 0.6f;
+        // A daemon from before autoplay doesn't know QueueClearReq either.
+        if (state.queue_list && state.queue_list->items.size() > 1 &&
+            chip_before("Clear", "Take out every song but the one that plays")) {
+            send_queue_edit({.kind = QueueEdit::Kind::Clear}, state, link);
+        }
+    }
+    const auto is_song = [](const common::QueueItem& item) {
+        return item.source == common::TrackSource::Catalog && item.catalog_id != 0;
+    };
+    if (state.has_auth && state.auth == AuthState::SignedIn && state.queue_list &&
+        std::ranges::any_of(state.queue_list->items, is_song)) {
+        // One add at a time, as in a song's menu.
+        ImGui::BeginDisabled(adding);
+        if (chip_before("Save", adding ? "Something else is still being added"
+                                       : "Make a playlist of these songs")) {
+            std::vector<std::uint64_t> songs;
+            songs.reserve(state.queue_list->items.size());
+            for (const common::QueueItem& item : state.queue_list->items) {
+                if (is_song(item)) {
+                    songs.push_back(item.catalog_id);
+                }
+            }
+            song_menu_.name_playlist(std::move(songs));
+        }
+        ImGui::EndDisabled();
+    }
+    // The queue's own heading is under it, so in a narrow panel it can go.
+    ImGui::PushFont(fonts.body_bold, kBodySize * 0.72f); // small_caps()'s
+    const float name_width = ImGui::CalcTextSize("PLAY QUEUE").x;
+    ImGui::PopFont();
+    if (em * 1.2f + name_width < left) {
+        ImGui::SetCursorPos({em * 1.2f, em * 1.5f});
+        small_caps(fonts, "PLAY QUEUE", palette::kTextDim);
     }
 }
 

@@ -120,7 +120,8 @@ float LibraryView::draw_sleeve(const Fonts& fonts, const DaemonState& state, Lib
 
     if (queue_panel) {
         ImGui::SetCursorPos({size.x - queue_width, top});
-        draw_queue_panel(fonts, state, link, {queue_width - gap, dock_top - gap - top});
+        draw_queue_panel(fonts, state, lib.add.status == SongAddStatus::Adding, link,
+                         {queue_width - gap, dock_top - gap - top});
     }
     return dock_top;
 }

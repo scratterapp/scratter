@@ -43,6 +43,7 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -4348,8 +4349,9 @@ TEST_CASE("New playlist... makes one with the song in it, and says how it went (
         scene.server.answer(create_at, {.hang_up = true});
         scene.type("Road");
         scene.press(ImGuiKey_Enter);
-        CHECK(wait_for_note() == "No clear answer from Apple. Press Refresh and look for "
-                                 "\xE2\x80\x9CRoad\xE2\x80\x9D before trying again");
+        CHECK(wait_for_note() ==
+              "No clear answer from Apple (network error). Press Refresh and look for "
+              "\xE2\x80\x9CRoad\xE2\x80\x9D before trying again");
         // Sent once; then the playlists are fetched again, to see.
         CHECK(scene.server.wait_for_requests(before + 2, std::chrono::seconds{5}));
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -6675,6 +6677,227 @@ TEST_CASE("the queue panel's autoplay button turns autoplay on and off (#469)",
         scene.state.autoplay = AutoplayState::Unsupported;
         scene.click(button);
         CHECK(scene.link->stop() == before + 1);
+    }
+}
+
+TEST_CASE("the queue panel's Save makes a playlist of its songs (#725)", "[library][view][queue]") {
+    const ImVec2 size{960.0f, 600.0f};
+    const Headless imgui{size};
+    Scene scene;
+    am::client::QueueView queue{&scene.library};
+    scene.view.set_queue(&queue);
+    REQUIRE(scene.wait_until_loaded());
+    set_queue_state(scene.state, 3, 1, 2);
+    scene.state.autoplay = am::common::AutoplayState::Off;
+    auto list = std::make_shared<am::common::QueueList>(*scene.state.queue_list);
+    list->items[1] = {.catalog_id = 0, .source = am::common::TrackSource::Tone, .reserved = {}};
+    scene.state.queue_list = list;
+    scene.click(toggle_at(size, true));
+    REQUIRE(scene.view.queue_open());
+    scene.frame();
+    const std::string create_at = "/v1/me/library/playlists";
+    const int before = scene.server.requests();
+    // Left of Clear, which is left of autoplay.
+    const ImVec2 autoplay = autoplay_button_at(scene);
+    const ImVec2 save{autoplay.x - ImGui::GetFontSize() * 7.8f, autoplay.y};
+
+    SECTION("in the queue's order, without what isn't a song") {
+        scene.server.answer(create_at, {.status = 403});
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(Scene::dialog() != nullptr);
+        CHECK(scene.server.requests() == before);
+        scene.type("Tonight");
+        scene.press(ImGuiKey_Enter);
+        CHECK(Scene::dialog() == nullptr);
+        for (int i = 0; i < 500 && scene.view.song_menu().note().empty(); ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(scene.view.song_menu().note() ==
+              "Didn't make \xE2\x80\x9CTonight\xE2\x80\x9D: Apple didn't allow it (403)");
+        CHECK(scene.server.requests() == before + 1);
+        CHECK(scene.server.last_request().ends_with(
+            R"({"attributes":{"name":"Tonight"},"relationships":{"tracks":{"data":[)"
+            R"({"id":"1001","type":"songs"},{"id":"1003","type":"songs"}]}}})"));
+        CHECK_FALSE(scene.view.last_queue_edit()); // the queue stays as it is
+    }
+    SECTION("a song Apple no longer has is left out, and it says so") {
+        scene.server.answer("/v1/me/storefront",
+                            {.body = R"({"data":[{"id":"us","type":"storefronts"}]})"});
+        constexpr std::array<std::uint64_t, 2> kSongs{1001, 1003};
+        scene.server.answer(
+            am::net::catalog_songs_request("dev", "us", kSongs, "").url,
+            {.body = R"({"data":[{"id":"1003","type":"songs","attributes":{"name":"A",)"
+                     R"("artistName":"B","albumName":"C","durationInMillis":120000}}]})"});
+        scene.server.answer(create_at, {.status = 201});
+        scene.library.load_storefront();
+        for (int i = 0; i < 500 && scene.library.state().storefront.empty(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(Scene::dialog() != nullptr);
+        scene.type("Tonight");
+        scene.press(ImGuiKey_Enter);
+        for (int i = 0; i < 500 && scene.view.song_menu().note().empty(); ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(scene.view.song_menu().note() ==
+              "Made \xE2\x80\x9CTonight\xE2\x80\x9D, without 1 song that Apple Music no longer "
+              "has. It can take a moment to show");
+    }
+    SECTION("with no answer about the last songs, it says at least how many are left out") {
+        constexpr std::size_t kAsked = am::net::kMaxSongIdsPerRequest;
+        set_queue_state(scene.state, kAsked + 2, 1, 3);
+        scene.frame();
+        std::vector<std::uint64_t> songs;
+        for (const am::common::QueueItem& item : scene.state.queue_list->items) {
+            songs.push_back(item.catalog_id);
+        }
+        REQUIRE(songs.size() == kAsked + 2);
+        const std::span<const std::uint64_t> all{songs};
+        scene.server.answer("/v1/me/storefront",
+                            {.body = R"({"data":[{"id":"us","type":"storefronts"}]})"});
+        scene.server.answer(
+            am::net::catalog_songs_request("dev", "us", all.first(kAsked), "").url,
+            {.body = R"({"data":[{"id":")" + std::to_string(songs.front()) + R"("}]})"});
+        scene.server.answer(am::net::catalog_songs_request("dev", "us", all.last(2), "").url,
+                            {.status = 500});
+        scene.server.answer(create_at, {.status = 201});
+        scene.library.load_storefront();
+        for (int i = 0; i < 500 && scene.library.state().storefront.empty(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(Scene::dialog() != nullptr);
+        scene.type("Tonight");
+        scene.press(ImGuiKey_Enter);
+        for (int i = 0; i < 500 && scene.view.song_menu().note().empty(); ++i) {
+            scene.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(scene.view.song_menu().note() ==
+              "Made \xE2\x80\x9CTonight\xE2\x80\x9D, without at least " +
+                  std::to_string(kAsked - 1) +
+                  " songs that Apple Music no longer has. It can take a moment to show");
+    }
+    SECTION("Escape makes nothing") {
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(Scene::dialog() != nullptr);
+        scene.press(ImGuiKey_Escape);
+        CHECK(Scene::dialog() == nullptr);
+        CHECK(scene.server.requests() == before);
+    }
+    SECTION("another one began while the name was typed: it says so") {
+        scene.server.answer(create_at, {.status = 403, .delay = std::chrono::milliseconds(700)});
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(Scene::dialog() != nullptr);
+        scene.type("Tonight");
+        constexpr std::array<std::uint64_t, 1> kOne{1001};
+        REQUIRE(scene.library.create_playlist("Other", kOne) != 0);
+        scene.press(ImGuiKey_Enter);
+        CHECK(Scene::dialog() == nullptr);
+        CHECK(scene.view.song_menu().note() ==
+              "Didn't make \xE2\x80\x9CTonight\xE2\x80\x9D: something else is still being added. "
+              "Try again in a moment");
+    }
+    SECTION("grey while another is being made") {
+        scene.server.answer(create_at, {.status = 403, .delay = std::chrono::milliseconds(700)});
+        constexpr std::array<std::uint64_t, 1> kOne{1001};
+        REQUIRE(scene.library.create_playlist("Other", kOne) != 0);
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(scene.library.state().add.status == am::client::SongAddStatus::Adding);
+        CHECK(Scene::dialog() == nullptr);
+        REQUIRE(scene.library.wait_for_add(std::chrono::seconds(5)));
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        CHECK(Scene::dialog() != nullptr);
+    }
+    SECTION("signing out takes the dialog away") {
+        scene.click(save);
+        scene.frame();
+        scene.frame();
+        REQUIRE(Scene::dialog() != nullptr);
+        scene.type("Tonight");
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.frame();
+        scene.frame();
+        CHECK(Scene::dialog() == nullptr);
+        scene.state.auth = am::common::AuthState::SignedIn;
+        scene.frame();
+        scene.press(ImGuiKey_Enter);
+        CHECK(Scene::dialog() == nullptr);
+        // Signing in loads the library again, so counting requests won't do.
+        CHECK(scene.library.state().add.status == am::client::SongAddStatus::None);
+    }
+    SECTION("in a narrow panel it goes before Clear does") {
+        int with_save = 0;
+        int without_save = 0;
+        int with_neither = 0;
+        for (int percent = 100; percent <= 450; percent += 10) {
+            INFO(percent);
+            ImGui::GetStyle().FontScaleDpi = static_cast<float>(percent) * 0.01f;
+            scene.frame();
+            scene.frame();
+            const float em = ImGui::GetStyle().FontSizeBase * ImGui::GetStyle().FontScaleDpi;
+            const ImGuiWindow* panel = queue_panel().ParentWindow;
+            const float left = panel->Pos.x;
+            const float right = left + panel->Size.x - em * 3.3f; // where autoplay begins
+            const auto cleared = [&] {
+                const auto& edit = scene.view.last_queue_edit();
+                return edit ? edit->request : am::client::RequestId{0};
+            };
+            const am::client::RequestId first = cleared();
+            bool saved = false;
+            for (int step = 0; step < 40 && !saved; ++step) {
+                const float x = right - em * (0.3f + 0.5f * static_cast<float>(step));
+                if (x <= left) {
+                    break;
+                }
+                scene.click({x, panel->Pos.y + em * 1.85f});
+                scene.frame();
+                saved = Scene::dialog() != nullptr;
+            }
+            if (saved) {
+                CHECK(cleared() != first);
+                scene.press(ImGuiKey_Escape);
+                REQUIRE(Scene::dialog() == nullptr);
+                ++with_save;
+            } else {
+                ++(cleared() != first ? without_save : with_neither);
+            }
+        }
+        CHECK(with_save > 0);
+        CHECK(without_save > 0);
+        CHECK(with_neither > 0);
+    }
+    SECTION("no button without songs") {
+        auto tone = std::make_shared<am::common::QueueList>(*list);
+        tone->items = {list->items[1]};
+        tone->current_index = 0;
+        scene.state.queue_list = tone;
+        scene.click(save);
+        scene.frame();
+        CHECK(Scene::dialog() == nullptr);
+    }
+    SECTION("no button signed out") {
+        scene.state.auth = am::common::AuthState::SignedOut;
+        scene.click(save);
+        scene.frame();
+        CHECK(Scene::dialog() == nullptr);
     }
 }
 

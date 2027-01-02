@@ -21,6 +21,16 @@ constexpr const char* kNewPlaylist = "New playlist\xE2\x80\xA6";
 
 std::string in_quotes(const std::string& name) { return "\xE2\x80\x9C" + name + "\xE2\x80\x9D"; }
 
+// For a new playlist that went without some of its songs.
+std::string left_out_text(const SongAdd& add) {
+    if (add.left_out == 0) {
+        return {};
+    }
+    return std::string{", without "} + (add.more_left_out ? "at least " : "") +
+           std::to_string(add.left_out) + (add.left_out == 1 ? " song" : " songs") +
+           " that Apple Music no longer has";
+}
+
 std::string_view shown_name(const net::Playlist& playlist) {
     return playlist.name.empty() ? std::string_view{"Untitled playlist"} : playlist.name;
 }
@@ -69,7 +79,7 @@ void SongMenu::follow(const DaemonState& state) {
     }
     signed_in_ = state.has_auth && state.auth == common::AuthState::SignedIn;
     if (state.has_auth && !signed_in_) {
-        naming_song_ = 0; // signed out: the dialog goes
+        naming_songs_.clear(); // signed out: the dialog goes
     }
     if (!note_.empty() && note_until_ > 0.0 && ImGui::GetTime() >= note_until_) {
         note_.clear();
@@ -85,7 +95,8 @@ void SongMenu::follow(const DaemonState& state) {
             break;
         case SongAddStatus::Added:
             say(making_
-                    ? "Made " + in_quotes(adding_playlist_) + ". It can take a moment to show"
+                    ? "Made " + in_quotes(adding_playlist_) + left_out_text(add) +
+                          ". It can take a moment to show"
                     : "Added " + in_quotes(adding_title_) + " to " + in_quotes(adding_playlist_),
                 false);
             break;
@@ -97,8 +108,10 @@ void SongMenu::follow(const DaemonState& state) {
             break;
         case SongAddStatus::Unknown:
             // Never just "try again": it may already be there.
-            say(making_ ? "No clear answer from Apple. Press Refresh and look for " +
-                              in_quotes(adding_playlist_) + " before trying again"
+            say(making_ ? "No clear answer from Apple" +
+                              (add.message.empty() ? "" : " (" + add.message + ")") +
+                              ". Press Refresh and look for " + in_quotes(adding_playlist_) +
+                              " before trying again"
                         : "No clear answer from Apple. Look in " + in_quotes(adding_playlist_) +
                               " for " + in_quotes(adding_title_) + " before adding it again",
                 true);
@@ -466,12 +479,7 @@ void SongMenu::draw_playlists() {
     width = std::min(width, em * 18.0f);
     if (ImGui::Selectable(kNewPlaylist, false, 0, {width, 0.0f})) {
         picked_ = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-        note_failed_ = false;
-        note_.clear();
-        naming_song_ = opened_id_;
-        naming_title_ = opened_title_;
-        name_box_.fill('\0');
-        open_naming_ = true;
+        name_playlist({opened_id_});
     }
     if (std::ranges::any_of(playlists, &net::Playlist::can_edit)) {
         ImGui::Separator();
@@ -554,6 +562,14 @@ void SongMenu::draw_save_entries(bool song) {
     }
 }
 
+void SongMenu::name_playlist(std::vector<std::uint64_t> songs) {
+    note_failed_ = false;
+    note_.clear();
+    naming_songs_ = std::move(songs);
+    name_box_.fill('\0');
+    open_naming_ = true;
+}
+
 void SongMenu::draw_dialog() {
     if (std::exchange(open_naming_, false)) {
         ImGui::OpenPopup(kNewPlaylistDialog);
@@ -568,7 +584,7 @@ void SongMenu::draw_dialog() {
     const bool open = ImGui::BeginPopupModal(kNewPlaylistDialog, nullptr, kDialogFlags);
     ImGui::PopStyleColor(2);
     if (!open) {
-        naming_song_ = 0;
+        naming_songs_.clear();
         return;
     }
     const float em = ImGui::GetFontSize();
@@ -592,16 +608,21 @@ void SongMenu::draw_dialog() {
     const bool cancelled = chip("Cancel", false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     ImGui::SameLine(0.0f, em * 0.7f);
     const bool create = chip("Create", usable) || entered;
-    if (!cancelled && create && usable && naming_song_ != 0) {
-        adding_ = library_.create_playlist(name, naming_song_);
-        saving_.reset();
-        making_ = true;
-        adding_title_ = naming_title_;
-        adding_playlist_ = std::string{name};
-        naming_song_ = 0;
+    if (!cancelled && create && usable && !naming_songs_.empty()) {
+        if (const std::uint64_t id = library_.create_playlist(name, naming_songs_); id != 0) {
+            adding_ = id;
+            saving_.reset();
+            making_ = true;
+            adding_playlist_ = std::string{name};
+        } else {
+            say("Didn't make " + in_quotes(std::string{name}) +
+                    ": something else is still being added. Try again in a moment",
+                true);
+        }
+        naming_songs_.clear();
     }
-    if (cancelled || naming_song_ == 0) {
-        naming_song_ = 0;
+    if (cancelled || naming_songs_.empty()) {
+        naming_songs_.clear();
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
