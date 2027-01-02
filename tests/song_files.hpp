@@ -1,12 +1,15 @@
 // Makes short songs in memory with FFmpeg's own AAC encoder and MP4 writer, plain or locked with a
-// known key. For test_song_reader.cpp.
+// known key, and unlocks them again. For test_song_reader.cpp and test_aac_decoder.cpp.
 #pragma once
+
+#include "daemon/native_player/song_reader.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/aes_ctr.h>
 #include <libavutil/opt.h>
 }
 
@@ -39,13 +42,22 @@ inline constexpr const char* kKeyIdHex = "101112131415161718191a1b1c1d1e1f";
 }
 static_assert(counting_from(0x10).back() == std::byte{0x1f});
 
-[[nodiscard]] inline std::vector<float> tone(std::size_t samples, int rate, double hz) {
+// A sweep, so a sample at the wrong place doesn't match its neighbours.
+[[nodiscard]] inline std::vector<float> sweep(std::size_t samples, int rate, double from_hz,
+                                              double to_hz) {
     std::vector<float> out(samples);
+    double phase = 0.0;
     for (std::size_t i = 0; i < samples; ++i) {
-        const double phase = 2.0 * std::numbers::pi * hz * static_cast<double>(i) / rate;
         out[i] = static_cast<float>(0.5 * std::sin(phase));
+        const double hz =
+            from_hz + (to_hz - from_hz) * static_cast<double>(i) / static_cast<double>(samples);
+        phase += 2.0 * std::numbers::pi * hz / rate;
     }
     return out;
+}
+
+[[nodiscard]] inline std::vector<float> tone(std::size_t samples, int rate, double hz) {
+    return sweep(samples, rate, hz, hz);
 }
 
 struct SongFile {
@@ -70,9 +82,9 @@ struct FreeMuxer {
     void operator()(AVFormatContext* context) const { avformat_free_context(context); }
 };
 
-// An MP4 file with AAC of `left` and `right`.
+// An MP4 file with AAC of `left`, and of `right` unless it is empty (mono).
 [[nodiscard]] inline Bytes make_song(const SongFile& song, std::span<const float> left,
-                                     std::span<const float> right) {
+                                     std::span<const float> right = {}) {
     av_log_set_level(AV_LOG_ERROR); // the encoder reports on every song
     const AVCodec* codec = avcodec_find_encoder(AV_CODEC_ID_AAC);
     const std::unique_ptr<AVCodecContext, FreeEncoder> encoder(avcodec_alloc_context3(codec));
@@ -80,7 +92,9 @@ struct FreeMuxer {
     encoder->sample_rate = song.rate;
     encoder->bit_rate = 256000;
     av_opt_set(encoder.get(), "flags", "+global_header", 0);
-    av_channel_layout_default(&encoder->ch_layout, 2);
+    av_channel_layout_default(&encoder->ch_layout, right.empty() ? 1 : 2);
+    // Made-up noise would differ from one decoder to the next.
+    av_opt_set_int(encoder->priv_data, "aac_pns", 0, 0);
     REQUIRE(avcodec_open2(encoder.get(), codec, nullptr) == 0);
 
     AVFormatContext* raw = nullptr;
@@ -126,7 +140,9 @@ struct FreeMuxer {
         REQUIRE(av_frame_get_buffer(frame.get(), 0) == 0);
         const auto count = static_cast<std::size_t>(frame->nb_samples);
         std::ranges::copy(left.subspan(at, count), reinterpret_cast<float*>(frame->data[0]));
-        std::ranges::copy(right.subspan(at, count), reinterpret_cast<float*>(frame->data[1]));
+        if (!right.empty()) {
+            std::ranges::copy(right.subspan(at, count), reinterpret_cast<float*>(frame->data[1]));
+        }
         REQUIRE(avcodec_send_frame(encoder.get(), frame.get()) == 0);
         write_packets();
     }
@@ -185,6 +201,27 @@ struct SplitSong {
         at += size;
     }
     return song;
+}
+
+struct FreeCtr {
+    void operator()(AVAESCTR* context) const { av_aes_ctr_free(context); }
+};
+
+// What Widevine does for a real song.
+[[nodiscard]] inline bool unlock(const daemon::SongPacket& sample, std::span<std::byte> clear) {
+    constexpr auto key = counting_from(0);
+    const std::unique_ptr<AVAESCTR, FreeCtr> ctr(av_aes_ctr_alloc());
+    if (!sample.lock || sample.lock->key_id != counting_from(0x10) ||
+        !sample.lock->subsamples.empty() || clear.size() != sample.data.size() ||
+        av_aes_ctr_init(ctr.get(), reinterpret_cast<const std::uint8_t*>(key.data())) < 0) {
+        return false;
+    }
+    av_aes_ctr_set_full_iv(ctr.get(),
+                           reinterpret_cast<const std::uint8_t*>(sample.lock->iv.data()));
+    av_aes_ctr_crypt(ctr.get(), reinterpret_cast<std::uint8_t*>(clear.data()),
+                     reinterpret_cast<const std::uint8_t*>(sample.data.data()),
+                     static_cast<int>(sample.data.size()));
+    return true;
 }
 
 } // namespace am::test

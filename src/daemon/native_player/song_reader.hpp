@@ -18,6 +18,7 @@ namespace am::daemon {
 
 enum class SongError : std::uint8_t {
     Damaged, // not a song this reads, or not all of it is there
+    Unlock,  // a locked sample didn't unlock
 };
 
 // The silence Apple's AAC encoder puts before a song. A song in parts that doesn't say how much
