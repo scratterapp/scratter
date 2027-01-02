@@ -7,7 +7,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
+#include <cstdio>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -24,11 +27,30 @@ using am::test::Answer;
 using namespace std::chrono_literals;
 
 
+struct Song {
+    int millis = 0;
+};
+
+// The number that follows `before` in `text`, or 0.
+std::uint64_t number_after(std::string_view text, std::string_view before) {
+    std::uint64_t value = 0;
+    if (const auto at = text.find(before); at != std::string_view::npos) {
+        const auto rest = text.substr(at + before.size());
+        std::from_chars(rest.data(), rest.data() + rest.size(), value);
+    }
+    return value;
+}
+
 class FakeApple {
   public:
     FakeApple() {
         REQUIRE(server_.ok());
         server_.answer_with([this](const std::string& request) { return answer(request); });
+    }
+
+    void add(std::uint64_t id, Song song) {
+        const std::lock_guard lock(mutex_);
+        songs_[id] = std::move(song);
     }
 
     // Every request whose path holds `path` gets `how` instead.
@@ -61,10 +83,21 @@ class FakeApple {
         if (path == "/v1/me/storefront") {
             return json(R"({"data":[{"id":"ca","type":"storefronts"}]})");
         }
+        if (path.starts_with("/v1/catalog/ca/songs?ids=")) {
+            const std::uint64_t id = number_after(path, "ids=");
+            const std::string number = std::to_string(id);
+            return json(R"({"data":[{"id":")" + number +
+                        R"(","type":"songs","attributes":{"name":"Song )" + number +
+                        R"(","artistName":"The Testers","albumName":"Tones","durationInMillis":)" +
+                        std::to_string(songs_[id].millis) +
+                        R"(,"artwork":{"width":3000,"height":3000,)"
+                        R"("url":"https://is1-ssl.mzstatic.com/image/{w}x{h}bb.jpg"}}}]})");
+        }
         return std::nullopt;
     }
 
     std::mutex mutex_;
+    std::map<std::uint64_t, Song> songs_;
     std::vector<std::string> requests_;
     std::string broken_;
     Answer broken_answer_;
@@ -123,34 +156,46 @@ PageError error_of(FakeApple& apple, bool signed_in = true) {
 
 } // namespace
 
-TEST_CASE("the user's store is asked for one time, with both tokens", "[song_worker]") {
+TEST_CASE("a song is reported with what the window shows of it", "[song_worker]") {
     FakeApple apple;
+    apple.add(1, {.millis = 2500});
     Player player(apple);
-    player.worker->load(1, 1);
-    REQUIRE(player.run_to(PageEventKind::Error));
-    player.events.clear();
-    player.worker->load(2, 2);
+    player.worker->load(1, 7);
     REQUIRE(player.run_to(PageEventKind::Error));
 
-    REQUIRE(apple.requests().size() == 1);
-    CHECK(apple.requests().front().contains("made.up.developer-token"));
-    CHECK(apple.requests().front().contains("made-up-user-token"));
+    const PageEvent* track = player.first(PageEventKind::Track);
+    REQUIRE(track != nullptr);
+    CHECK(track == &player.events.front());
+    CHECK(track->load == 7);
+    CHECK(track->track.catalog_id == 1);
+    CHECK(track->track.title == "Song 1");
+    CHECK(track->track.artist == "The Testers");
+    CHECK(track->track.album == "Tones");
+    CHECK(track->track.duration == 2500ms);
+    CHECK(track->track.artwork_url == "https://is1-ssl.mzstatic.com/image/600x600bb.jpg");
+    CHECK_FALSE(track->track.preview);
+    // The catalog is the same for everyone.
+    for (const std::string& request : apple.requests()) {
+        CHECK(request.contains("made.up.developer-token"));
+        CHECK(request.contains("made-up-user-token") != request.contains(" /v1/catalog/"));
+    }
 }
 
 TEST_CASE("a song that can't be had says why", "[song_worker]") {
     FakeApple apple;
+    apple.add(1, {.millis = 300});
 
     SECTION("too many requests") {
-        apple.fail("/v1/me/storefront", {.status = 429});
+        apple.fail("/v1/catalog/", {.status = 429});
         CHECK(error_of(apple) == PageError::TooManyRequests);
     }
     SECTION("a refused developer token") {
         apple.fail("/v1/me/storefront", {.status = 401});
         CHECK(error_of(apple) == PageError::Token);
     }
-    SECTION("no connection") {
-        apple.fail("/v1/me/storefront", {.hang_up = true});
-        CHECK(error_of(apple) == PageError::Network);
+    SECTION("not in this country") {
+        apple.fail("/v1/catalog/", {.status = 404});
+        CHECK(error_of(apple) == PageError::NotFound);
     }
     SECTION("signed out, as there are no previews yet") {
         CHECK(error_of(apple, false) == PageError::Other);

@@ -1,6 +1,7 @@
 #include "daemon/native_player/song_worker.hpp"
 
 #include "common/arena_allocator.hpp"
+#include "common/https_url.hpp"
 #include "net/catalog_parser.hpp"
 #include "net/developer_token.hpp"
 #include "net/http_client.hpp"
@@ -24,8 +25,9 @@ namespace {
 
 using common::PlaybackState;
 
-// Room for Apple's answer about the user's store.
+// Room for one song of the catalog's answer.
 constexpr std::size_t kArenaBytes = std::size_t{64} * 1024;
+constexpr std::string_view kCoverSide = "600";
 
 // Why a song stopped short of its end. With no error, another took its place, or we're quitting.
 struct Halt {
@@ -75,6 +77,28 @@ struct Reply {
         error = PageError::NotFound;
     }
     return halt(error, "HTTP " + std::to_string(response.status));
+}
+
+// The catalog's song, as the daemon shows it.
+[[nodiscard]] PageTrack track_of(const net::Song& song, std::uint64_t id) {
+    std::string cover{song.artwork.url_template};
+    for (const std::string_view side : {"{w}", "{h}"}) {
+        if (const auto at = cover.find(side); at != std::string::npos) {
+            cover.replace(at, side.size(), kCoverSide);
+        }
+    }
+    if (!common::is_cover_art_url(cover)) {
+        cover.clear();
+    }
+    const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::microseconds(static_cast<std::int64_t>(song.duration_micros)));
+    return {.catalog_id = id,
+            .title = printable_text(song.title, kMaxPageEventBytes),
+            .artist = printable_text(song.artist, kMaxPageEventBytes),
+            .album = printable_text(song.album, kMaxPageEventBytes),
+            .artwork_url = std::move(cover),
+            .duration = std::min(duration, kMaxSongDuration),
+            .preview = false};
 }
 
 } // namespace
@@ -183,7 +207,7 @@ struct SongWorker::State {
         return wait_for(song, id);
     }
 
-    // Finds the user's store, which is where a song is looked up.
+    // Says what the song is.
     [[nodiscard]] Step<void> describe(const Song& song) {
         std::string store;
         {
@@ -212,6 +236,23 @@ struct SongWorker::State {
             const std::lock_guard lock(mutex);
             storefront = store;
         }
+        const auto reply = fetch(song, [&] {
+            return net::catalog_songs_request(developer_token, store, std::span(&song.id, 1));
+        });
+        if (!reply) {
+            return std::unexpected(reply.error());
+        }
+        if (const auto ok = answered(*reply, 200, true); !ok) {
+            return std::unexpected(ok.error());
+        }
+        const auto songs = parser->parse_songs(reply->response.body, *arena);
+        if (!songs || songs->empty()) {
+            return halt(PageError::NotFound, "not in the catalog");
+        }
+        PageEvent event;
+        event.kind = PageEventKind::Track;
+        event.track = track_of(songs->front(), song.id);
+        report(song, std::move(event));
         return {};
     }
 
